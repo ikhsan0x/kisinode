@@ -1,10 +1,10 @@
 # Hasil benchmark ML-DSA-44
 
-Tahap 0 dari [rencana](PLAN.md). **Status: belum selesai**, karena belum ada angka dari HP asli.
+Tahap 0 dari [rencana](PLAN.md). **Status: belum selesai.** Satu HP sudah diukur dan lolos dengan jarak jauh, tetapi HP kelas bawah belum ada.
 
 ## Cara mengukur di HP
 
-**Browser.** Buka halaman `/bench`, tekan Mulai, tunggu ±15 detik, lalu salin hasilnya.
+**Browser.** Buka <https://kisinode.kevincode.space/bench>, tekan Mulai, tunggu ±15 detik, lalu salin hasilnya.
 
 **Native.** Unduh artefak `kisi-bench-<abi>` dari GitHub Actions, lalu dengan HP tersambung USB:
 
@@ -22,10 +22,11 @@ Median dalam milidetik. Isi satu baris per perangkat.
 
 | Perangkat | Cara | Sign | Verifikasi 1 blok | Bukti final |
 |---|---|---|---|---|
+| HP A: tipe belum dicatat, 6 inti, 8 GB, Android 17 | Browser (Chrome 159) | 0,54 | 4,5 | 1,6 |
 | HP kelas bawah | Browser | | | |
 | HP kelas bawah | Native | | | |
-| HP kelas menengah | Browser | | | |
-| HP kelas menengah | Native | | | |
+
+Dibanding batas di bawah, HP A 370x lebih cepat untuk sign, 130x untuk satu blok, dan 190x untuk bukti final. Median dan p95 hampir sama (4,55 dan 4,58 ms untuk satu blok), jadi hasilnya stabil.
 
 Batas lulus yang diusulkan, untuk HP kelas bawah:
 
@@ -64,8 +65,8 @@ Halaman `/bench` juga dijalankan di Chromium 159 sampai selesai. Angkanya berada
 ## Kesimpulan sementara
 
 1. **`opt-level = 3` untuk semua target.** Di WASM, `"z"` 2,5-3x lebih lambat dan hanya menghemat 16 KB setelah gzip.
-2. **SIMD di WASM belum diaktifkan.** Median rasio per putaran 9-20% lebih cepat, tetapi hanya menang di 6-8 dari 9 putaran. Diputuskan setelah ada angka HP.
-3. **Hambatan utama kemungkinan besar bandwidth, bukan CPU.** Satu blok penuh butuh ±8 ms dari jatah 6.000 ms. HP yang 50x lebih lambat pun masih memenuhi batas di atas.
+2. **SIMD di WASM tidak diaktifkan.** Median rasio per putaran 9-20% lebih cepat, tetapi tidak konsisten, dan sisa waktu CPU sudah sangat besar.
+3. **Hambatan utama adalah bandwidth, bukan CPU.** Di HP A, satu blok penuh butuh 4,5 ms dari jatah 6.000 ms, yaitu kurang dari 0,1% waktu satu inti. HP yang 100x lebih lambat pun masih memenuhi batas.
 4. **Simpan public key yang sudah diurai.** Verifikasi dengan kunci tersimpan sekitar 2x lebih cepat, sehingga validator sebaiknya menyimpan kunci validator lain di memori.
 
 ## Catatan metode
