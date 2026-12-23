@@ -1,0 +1,17 @@
+[package]
+name = "kisi-bench"
+description = "ML-DSA benchmark that runs the same cases natively and in a browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+kisi-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

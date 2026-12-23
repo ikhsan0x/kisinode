@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned so that every target (native, Android, WASM) builds with one compiler
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"
