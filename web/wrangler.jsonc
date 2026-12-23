@@ -1,0 +1,10 @@
+{
+	"$schema": "https://unpkg.com/wrangler/config-schema.json",
+	"name": "kisinode",
+	"compatibility_date": "2026-12-01",
+	// Static files only, so requests are free. The signaling Worker is added in phase 3
+	"assets": {
+		"directory": "./build",
+		"not_found_handling": "404-page"
+	}
+}
