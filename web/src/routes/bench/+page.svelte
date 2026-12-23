@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import {
 		CASE_LABELS,
@@ -12,15 +13,20 @@
 
 	const formatter = new Intl.NumberFormat('id-ID', { maximumSignificantDigits: 3 });
 
-	let status = $state<'idle' | 'running' | 'done' | 'error'>('idle');
+	// The prerendered HTML shows up before the scripts do. Until they run, a tap
+	// would be lost, so the button starts out disabled
+	let status = $state<'loading' | 'idle' | 'running' | 'done' | 'error'>('loading');
 	let progress = $state('');
 	let results = $state<Measurement[]>([]);
 	let report = $state('');
 	let copyLabel = $state('Salin hasil');
 	let worker: Worker | undefined;
 
-	// Leaving the page must not keep a core busy
-	$effect(() => () => worker?.terminate());
+	onMount(() => {
+		status = 'idle';
+		// Leaving the page must not keep a core busy
+		return () => worker?.terminate();
+	});
 
 	function start() {
 		worker?.terminate();
@@ -86,8 +92,8 @@
 		Mengukur ML-DSA-44, tanda tangan post-quantum yang dipakai Kisinode. Butuh sekitar 15 detik.
 		Agar hasilnya adil, matikan mode hemat baterai dan biarkan halaman ini terbuka.
 	</p>
-	<button class="button" onclick={start} disabled={status === 'running'}>
-		{status === 'idle' ? 'Mulai' : 'Ulangi'}
+	<button class="button" onclick={start} disabled={status === 'loading' || status === 'running'}>
+		{status === 'loading' ? 'Memuat…' : status === 'idle' ? 'Mulai' : 'Ulangi'}
 	</button>
 	<p role="status" class={{ error: status === 'error' }}>{progress}</p>
 

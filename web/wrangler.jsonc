@@ -2,6 +2,10 @@
 	"$schema": "https://unpkg.com/wrangler/config-schema.json",
 	"name": "kisinode",
 	"compatibility_date": "2026-12-01",
+	"routes": [{ "pattern": "kisinode.kevincode.space", "custom_domain": true }],
+	// Browsers tie stored data to the hostname, so serve the site from one only
+	"workers_dev": false,
+	"preview_urls": false,
 	// Static files only, so requests are free. The signaling Worker is added in phase 3
 	"assets": {
 		"directory": "./build",

@@ -229,6 +229,8 @@ Tidak menghambat Tahap 0 sampai 4:
 - Angka final unbonding dan masa checkpoint
 - Bentuk eksperimen hadiah untuk node non-staker
 
+Harus diputuskan sebelum wallet dirilis ke publik: domain tetap (bagian 15).
+
 ## 12. Aturan pengerjaan
 
 - Komentar kode ditulis dalam bahasa Inggris
@@ -309,13 +311,14 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 
 | Bagian | Tempat | Batas gratis |
 |---|---|---|
-| Web | Workers static assets | Request tanpa batas |
+| Web | Workers static assets, `kisinode.kevincode.space` | Request tanpa batas |
 | Signaling | Worker + Durable Objects | 100 ribu request/hari; 20 pesan WebSocket masuk dihitung 1 request |
 | Relay | TURN Cloudflare | 1.000 GB/bulan, lalu $0,05/GB |
 | Indexer explorer | D1 | 100 ribu baris tulis/hari, 5 GB |
 
 - Signaling **wajib** memakai WebSocket hibernation. Tanpa itu, koneksi yang diam tetap memakan kuota durasi.
 - Worker hanya mempertemukan peer; data blok lewat WebRTC.
+- **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase.
 - Satu transaksi menulis 3-4 baris di D1 (tabel dan indeks), jadi paket gratis cukup untuk ±25-33 ribu transaksi per hari. Di atas itu perlu Workers Paid ($5/bulan).
 
 ## 16. History per node
