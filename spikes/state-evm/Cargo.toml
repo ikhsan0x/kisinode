@@ -1,0 +1,29 @@
+[package]
+name = "kisi-spike-state-evm"
+description = "Phase 0b risk check: revm and jmt give the same state root natively and in WASM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+hex-literal = "1"
+jmt = { version = "=0.12.0", default-features = false, features = ["std"] }
+kisi-core.workspace = true
+# No features at all, on every target. The defaults pick C libraries for some
+# precompiles on native only, and "std" links a random number generator that the
+# EVM never needs and that does not build for wasm32
+revm = { version = "=43.0.3", default-features = false }
+wasm-bindgen.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
+
+[lints]
+workspace = true

@@ -9,15 +9,19 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - `core/` must be deterministic: no clock, no randomness, no floats, no iteration over `HashMap`. Callers pass such values in.
 - Crypto crates are pinned with `=`. Upgrade one only together with a full native and WASM test run.
 - Amounts are `u128` with 18 decimals. In JavaScript use `BigInt`, and a string in JSON.
+- Use `revm` with no features on every target, and sort its state changes before hashing them. See `docs/PHASE-0B.md`.
+- Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 
 ## Commands
+
+`spikes/` is not in the default members. Pass `--workspace` or `-p` to include it.
 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p kisi-core --target wasm32-unknown-unknown   # needs wasm-bindgen-cli 0.2.130
+cargo test -p kisi-core -p kisi-spike-state-evm --target wasm32-unknown-unknown   # needs wasm-bindgen-cli 0.2.130
 cargo audit
 cd web && npm run wasm && npm run check && npm run build
 ```

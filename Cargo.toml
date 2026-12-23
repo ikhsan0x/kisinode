@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["core", "bench", "wasm"]
+members = ["core", "bench", "wasm", "spikes/state-evm", "spikes/webrtc"]
+# Spikes pull in large dependency trees, so plain cargo commands skip them
+default-members = ["core", "bench", "wasm"]
 
 [workspace.package]
 version = "0.0.0"

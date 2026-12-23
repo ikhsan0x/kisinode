@@ -31,7 +31,7 @@ Di luar cakupan awal: bridge, listing exchange, MetaMask, agregasi signature.
 
 Yang post-quantum adalah tanda tangan transaksi, blok, dan suara. Yang belum tentu:
 
-- **Enkripsi antar node.** WebRTC memakai DTLS, dan pertukaran kunci hybrid ML-KEM bergantung pada dukungan kedua sisi. Data rantai memang publik dan keasliannya dijamin tanda tangan, jadi dampaknya terbatas pada privasi lalu lintas.
+- **Enkripsi antar node belum post-quantum.** Versi `webrtc` yang dirilis memakai DTLS 1.2 dengan ECDHE biasa. DTLS 1.3 dengan X25519MLKEM768 sudah dikerjakan di hulu, tetapi belum dirilis. Data rantai memang publik dan keasliannya dijamin tanda tangan, jadi dampaknya terbatas pada privasi lalu lintas.
 - **Alamat 20 byte.** Dipertahankan demi EVM. Margin keamanannya terhadap pencarian tabrakan lebih kecil daripada hash 32 byte.
 
 ## 2. Stack
@@ -57,6 +57,8 @@ Catatan:
 - `ml-dsa` menyatakan sendiri **belum pernah diaudit independen**. Ini alasan utama proyek tidak boleh memegang nilai nyata.
 - `jmt` memakai `digest` 0.10, sedangkan `sha3` 0.12 memakai 0.11. Trait `SimpleHasher` ditulis manual, dan `jmt` dibungkus trait sendiri supaya bisa diganti.
 - API crate `webrtc` belum stabil. Semua akses jaringan lewat trait `Transport`: browser memakai `RTCPeerConnection`, Android dan server memakai crate yang sama.
+- Pesan `webrtc` dibatasi 64 KB secara bawaan. Kedua sisi menyetel 256 KB, dan crate `rtc` dikunci di versi yang sama.
+- `revm` dipakai **tanpa fitur apa pun** di semua target, supaya native dan WASM menjalankan kode yang sama.
 - IndexedDB bersifat async, sedangkan `core/` sinkron. Node web menyimpan data kerja di memori dan menulis snapshot di belakang layar.
 
 ### Kenapa tetap ML-DSA-44
@@ -96,7 +98,8 @@ Semua nilai ini masuk ke genesis, bukan ditulis mati di kode.
 | Waktu slot | 6 detik |
 | Ukuran blok maks. | 100 KB (termasuk signature) |
 | Kapasitas | ±39 transfer per blok, 6,5 TPS. Transaksi pertama sebuah akun membawa public key: ±25 per blok |
-| Gas limit | maks. 30 juta per blok, target 15 juta (perlu benchmark) |
+| Gas limit | maks. 30 juta per blok, target 15 juta. Di server: ±100 ms per blok penuh (native) |
+| Precompile ML-DSA-44 | 35.000 gas (usul) |
 | Validator | maks. 32, cadangan 8-16 |
 | Finalisasi | tiap 10 blok (sekitar 60 detik atau lebih) |
 | Epoch | devnet 10 menit, testnet publik 6 jam |
@@ -123,6 +126,8 @@ Saldo disimpan sebagai `u128`. Di JavaScript **wajib** `BigInt`, dan di JSON sel
 - Validator yang sudah precommit terkunci di checkpoint itu sampai melihat lebih dari 2/3 prevote untuk checkpoint lain di ronde yang lebih baru.
 - Timeout naik di setiap ronde yang gagal.
 
+**Penyebaran blok.** Blok dikirim sebagai header dan daftar hash transaksi (*compact block*), lalu penerima meminta transaksi yang belum dimiliki. Mengirim blok utuh memakan 1-2,5 detik per lompatan di jaringan seluler yang buruk.
+
 **Fork choice.** Rantai terpanjang yang memuat blok final terakhir. Blok final tidak pernah dibatalkan.
 
 **Saat finalisasi macet.** Jika 100 blok belum final, produksi melambat menjadi 1 blok per 60 detik. Finalisasi berhenti jika lebih dari 1/3 bobot offline, dan ini memang pilihan: rantai berhenti final, bukan bercabang.
@@ -139,7 +144,7 @@ Aplikasi membawa checkpoint tepercaya. Node yang offline kurang dari 14 hari men
 
 - Field `sig_type` untuk ganti algoritma (1 = ML-DSA-44, 2 = cadangan ML-DSA-65)
 - Field `chain_id` dan `nonce` mencegah transaksi dipakai ulang di jaringan lain atau dua kali
-- Setiap jenis tanda tangan memakai `context` FIPS 204 berbeda (`KISI-v1/tx`, `/block`, `/prevote`, `/precommit`), sehingga prevote tidak bisa dipakai sebagai precommit
+- Setiap jenis tanda tangan memakai `context` FIPS 204 berbeda (`KISI-v1/tx`, `/block`, `/prevote`, `/precommit`, `/contract`), sehingga prevote tidak bisa dipakai sebagai precommit
 - Alamat 20 byte dari hash public key pertama
 - Public key disimpan sekali di state
 - Signature dipisah dari data transaksi agar bisa dipangkas
@@ -198,7 +203,7 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 | Banyak HP offline | Cadangan validator, node jangkar, pemulihan bobot |
 | Chain split | Satu verifier di semua target, digest hasil dipin di test, `fips204` sebagai pembanding |
 | Bug library kripto | Versi dikunci tepat, `cargo audit` di CI, `sig_type` |
-| `webrtc` atau `revm` tidak cocok di target | Diuji lebih awal di Tahap 0b |
+| `webrtc` berubah atau tidak cocok di HP | Lolos di Chromium ([Tahap 0b](PHASE-0B.md)); dibungkus trait `Transport`, diuji di HP pada Tahap 3 |
 | Kuota boros | Validator pakai Wi-Fi, pengguna lain light node |
 | Terpusat di server sendiri | Batasi porsi validator milik tim |
 | Play Store menolak | Jalur utama APK langsung (bagian 14) |
@@ -209,7 +214,7 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 | Tahap | Isi | Selesai jika |
 |---|---|---|
 | 0 | Benchmark ML-DSA di HP dan browser | Waktu sign/verify tercatat di minimal 1 HP kelas bawah dan 1 kelas menengah |
-| 0b | Uji risiko: `webrtc` native ke Chromium, `revm` dan `jmt` di wasm32 | Pesan 100 KB sampai utuh; state root sama di native dan WASM |
+| 0b | Uji risiko: `webrtc` native ke Chromium, `revm` dan `jmt` di wasm32 | **Selesai**, lihat [hasilnya](PHASE-0B.md) |
 | 1 | Wallet dan transaksi | Vektor ACVP dan Wycheproof lulus di native dan WASM |
 | 2 | Ledger 1 node | State root sama di semua target |
 | 3 | P2P dan sinkronisasi | 2 browser + 1 HP sinkron |
@@ -351,6 +356,7 @@ bench/      Rust: ML-DSA benchmark, native and browser
 wasm/       Rust: browser bindings
 web/        SvelteKit
 docs/       Plan and measurements
+spikes/     Phase 0b risk checks, removed once the real code covers them
 node/       Rust: full node and archive        (phase 2)
 signaling/  Cloudflare Worker                  (phase 3)
 android/    Kotlin app                         (phase 3)

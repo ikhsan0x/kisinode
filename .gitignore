@@ -2,3 +2,6 @@
 
 # Local index built by code-review-graph
 /.code-review-graph
+
+# Playwright, installed on demand for spikes/browser-check.cjs
+/spikes/node_modules

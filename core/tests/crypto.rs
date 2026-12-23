@@ -148,6 +148,6 @@ fn output_is_identical_on_every_target() {
         .collect();
     assert_eq!(
         digest,
-        "b1a76dad1fac51db424356c2f399236c7675c23b69a2c1b22694d2338b22d810"
+        "20be5f448154603250edc4a894505c9a0a72f45aded8823435e3f4635b882c53"
     );
 }
