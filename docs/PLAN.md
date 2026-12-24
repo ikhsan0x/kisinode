@@ -424,35 +424,54 @@ android/    Kotlin app                         (phase 3)
 
 ### Logo
 
-Konsep: heksagon (kisi/lattice) dengan huruf K yang tersusun dari node. Berkas: `web/src/lib/assets/logo.svg`.
+Konsep: coin dengan satu heksagon (kisi/lattice) yang terbelah garis kisinya sendiri. Belahannya membentuk huruf K. Berkas: `web/src/lib/assets/logo.svg`.
 
 | Elemen | Spesifikasi (grid 512 x 512) |
 |---|---|
-| Heksagon | Pusat (256,256), radius 200, sudut atas, garis 20 |
-| Batang K | (181,146) ke (181,366), garis 28 |
-| Lengan K | (331,146), (181,256), (331,366), garis 28 |
-| Node | 5 lingkaran radius 22 di ujung dan pertemuan |
+| Lingkaran | Pusat (256,256), radius 256, violet |
+| Heksagon | Pusat (256,256), radius 194, sudut di atas, putih |
+| Belahan | Lebar 34, dari pusat ke atas, bawah, kanan atas, dan kanan bawah |
+| Sudut | Dibulatkan 5 |
 
-| Warna | Hex |
-|---|---|
-| Navy (latar) | #0B1020 |
-| Teal (K, node) | #2EE6C5 |
-| Violet (heksagon) | #7C6CFF |
-
-- Ruang kosong minimal 40 satuan di sekeliling logo
 - Jangan diregangkan, diputar, atau diberi bayangan
-- Sediakan versi satu warna untuk notification icon
-- Adaptive icon: perkecil logo agar berada di safe zone
+- Satu warna (ikon notifikasi, cetak): heksagonnya saja, tanpa lingkaran
+- Ikon aplikasi: latar violet penuh, heksagon diperkecil ke 86% supaya berada di safe zone
+- Sudah dibandingkan dengan 16 logo coin besar, tetapi **belum dicek ke merek dagang terdaftar**. Lakukan sebelum rilis publik
+
+### Warna
+
+| Peran | Gelap | Terang |
+|---|---|---|
+| Latar | #0B1020 | #F3F5FB |
+| Panel | #141B31 | #FFFFFF |
+| Teks | #E8ECF8 | #0B1020 |
+| Aksi utama | #2EE6C5 | #0A7A68 |
+| Blok | #2EE6C5 | #0E9F86 |
+| Transaksi pengguna | #7C6CFF | #6554F0 |
+| Logo | #6C5CFF | #6C5CFF |
+
+Huruf: Atkinson Hyperlegible Next dan Mono, karena 0/O dan 1/l tidak tertukar. Itu penting untuk alamat dan 24 kata. Disajikan dari situs sendiri, bukan dari Google.
+
+### Aplikasi
+
+Design layar untuk web dan APK sudah disetujui. Yang perlu diingat saat membuatnya:
+
+- **Kisi blok:** satu heksagon untuk satu slot 6 detik. Pengguna melihat kirimannya masuk blok, lalu final. Status "final" baru ditampilkan setelah Tahap 4, karena sebelum itu belum ada finalitas.
+- **Tab utama:** Beranda, Peta, Node, Jelajah. Pengaturan ada di pojok kanan atas.
+- **Peta node** hanya sampai tingkat kota dan hanya memuat node yang mengizinkan. Pengaturannya **mati sejak awal**.
+- **Koin uji** diambil sekali sehari dari kas komunitas (Tahap 5).
+- **Tema** gelap, terang, atau ikut perangkat. **Bahasa** Indonesia dan Inggris; 24 kata rahasia selalu Inggris.
+- **Ganti kunci** tidak menolong jika 24 kata yang bocor, karena kunci baru diturunkan dari kata yang sama. Tampilan harus menyarankan wallet baru.
+- **Pembaruan di dalam aplikasi** hanya untuk APK yang diunduh langsung. Versi Play Store diperbarui lewat Play.
 
 ### Animasi pembuka (3 detik)
 
 | Waktu (detik) | Gerakan |
 |---|---|
-| 0,0 - 1,0 | Heksagon tergambar |
-| 0,8 - 1,8 | Huruf K tergambar |
-| 1,4 - 2,1 | Node muncul berurutan |
-| 2,0 - 2,5 | Teks "Kisinode" |
-| 2,4 - 2,9 | Slogan |
+| 0,0 - 0,8 | Lingkaran dan heksagon utuh muncul |
+| 0,8 - 1,8 | Garis kisi membelah heksagon sampai huruf K terbaca |
+| 1,8 - 2,4 | Teks "Kisinode" |
+| 2,3 - 2,9 | Slogan |
 
 - Implementasi: Jetpack Compose Canvas di APK (dikerjakan saat tahap pembuatan APK)
 - Tampil setelah splash sistem Android, hanya saat cold start
