@@ -48,7 +48,8 @@ enum Command {
         #[command(flatten)]
         network: NetworkOptions,
     },
-    /// Ikut jaringan uji publik. Tidak perlu menyiapkan apa pun.
+    /// Ikut jaringan uji publik. Tidak perlu menyiapkan apa pun. Tanpa --peer,
+    /// menghubungi semua node publik.
     Join {
         /// Folder data node. Dibuat jika belum ada.
         #[arg(default_value = "kisinode-data")]

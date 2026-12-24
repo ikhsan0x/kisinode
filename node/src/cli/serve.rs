@@ -82,10 +82,9 @@ pub fn join(dir: &Path, listen: SocketAddr, mut network: network::Config) -> Res
             .and_then(|()| std::fs::write(&path, public.genesis.get()))
             .with_context(|| format!("tidak bisa menulis {}", path.display()))?;
     }
-    for node in public.nodes {
-        if !network.peers.contains(&node) {
-            network.peers.push(node);
-        }
+    // A public node names the others itself, or it would try to reach itself
+    if network.peers.is_empty() {
+        network.peers = public.nodes;
     }
     run(dir, None, listen, network)
 }
