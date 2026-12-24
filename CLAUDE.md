@@ -6,6 +6,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 
 - Write code comments in English. User-facing text and docs are Indonesian.
 - Git pull and commit happen only in Claude Cloud.
+- Commit under the name and email of the first commit on `main`, unsigned. Never add `Co-Authored-By`, session links or any other mention of an AI tool to commits or pull requests.
 - `core/` must be deterministic: no clock, no randomness, no floats, no iteration over `HashMap`. Callers pass such values in.
 - Crypto crates are pinned with `=`. Upgrade one only together with a full native and WASM test run.
 - Pinned values in `core/tests/` are promises to users and nodes. If one changes, the encoding, addresses or key derivation changed. Never update it just to make a test pass.
