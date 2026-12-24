@@ -6,9 +6,10 @@
 
 Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang berjalan di browser dan ponsel Android. Bukan produk investasi.
 
-**Status:** Tahap 3b selesai. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji sudah berjalan di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) dengan satu validator dan satu node cadangan. Aplikasi Android belum ada.
+**Status:** Tahap 4 selesai. Setiap blok disetujui lebih dari dua pertiga validator sebelum dicatat, jadi kiriman langsung final. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji berjalan di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) dengan empat validator. Smart contract dan aplikasi Android belum ada.
 
 - [Rencana proyek](docs/PLAN.md)
+- [Cara validator menyepakati blok](docs/CONSENSUS.md)
 - [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
 - [Hasil uji risiko](docs/PHASE-0B.md)
 
@@ -31,7 +32,7 @@ cargo install --path node
 kisinode join
 ```
 
-Node ini menyimpan semua blok di folder `kisinode-data`, tetapi tidak memproduksi blok. Dengan Docker: `docker build -f deploy/Dockerfile -t kisinode .`, lalu `docker run kisinode join-network`.
+Node ini menyimpan semua blok di folder `kisinode-data`, tetapi tidak ikut memberi suara. Kalau folder itu berisi jaringan lama, pakai folder lain: `kisinode join folder-baru`. Dengan Docker: `docker build -f deploy/Dockerfile -t kisinode .`, lalu `docker run kisinode join-network`.
 
 ### Mengukur jaringan
 
@@ -69,6 +70,28 @@ kisinode wallet create teman.kisi
 kisinode wallet send saya.kisi kisi1... 1.5
 kisinode wallet show teman.kisi
 ```
+
+### Beberapa validator
+
+Setiap validator punya wallet sendiri. Kunci publiknya dikumpulkan di satu genesis, lalu `genesis.json` yang sama dipakai semua:
+
+```bash
+kisinode wallet key teman.kisi                                    # mencetak kunci publik
+kisinode init empat --wallet saya.kisi --validator 01ab... --validator 01cd... --validator 01ef...
+kisinode run empat --wallet saya.kisi --p2p 0.0.0.0:5475
+kisinode run folder-teman --wallet teman.kisi --p2p 0.0.0.0:5475 --peer ws://192.168.1.5:5475
+```
+
+Dengan empat validator, satu boleh mati. Jangan pernah menjalankan wallet validator yang sama di dua tempat.
+
+### Memindahkan saldo ke jaringan baru
+
+```bash
+kisinode export jaringan-lama > saldo.json      # saat node-nya mati
+kisinode init jaringan-baru --wallet saya.kisi --state saldo.json
+```
+
+Nonce ikut pindah, jadi transaksi lama tidak bisa diulang di jaringan baru. Riwayat transaksi tidak ikut.
 
 ### Wallet di browser
 

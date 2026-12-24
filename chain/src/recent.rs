@@ -5,11 +5,12 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_core::{
     Action, Address, Amount, Transaction, TransactionBody,
     block::{Block, Header},
-    crypto::{Hash, Signature},
+    consensus::Certificate,
+    crypto::Hash,
     state::{StateStore, StateUpdate},
 };
 
-use crate::Storage;
+use crate::{Storage, keeps_certificate};
 
 /// Entries to write, or to delete where the value is `None`.
 pub type Changes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
@@ -32,6 +33,12 @@ enum Table {
     Own = 5,
     /// Id to a transaction of the user that is not in a block yet.
     Waiting = 6,
+    /// Height to certificate.
+    Certificates = 7,
+    /// Height to the numbers of the validators that signed the certificate.
+    Signers = 8,
+    /// Votes of this validator, only while it decides on the next block.
+    Ballot = 9,
 }
 
 impl Table {
@@ -191,6 +198,9 @@ impl RecentStore {
             let (key, len) = oldest
                 .map(|(key, block)| (key.clone(), block.len()))
                 .expect("there is more than one block");
+            for table in [Table::Certificates, Table::Signers] {
+                self.delete(table.key(&[&key[1..]]));
+            }
             self.delete(key);
             self.blocks -= 1;
             self.block_bytes -= len;
@@ -217,10 +227,6 @@ impl Storage for RecentStore {
         }
     }
 
-    fn signature(&self, height: u64) -> Result<Option<Signature>> {
-        Ok(self.block(height)?.map(|block| block.signature))
-    }
-
     fn block(&self, height: u64) -> Result<Option<Block>> {
         let bytes = self
             .entries
@@ -234,14 +240,44 @@ impl Storage for RecentStore {
         Ok(height.map_or(1, |height| u64::from_be_bytes(*height)))
     }
 
+    fn certificate(&self, height: u64) -> Result<Option<Certificate>> {
+        let key = Table::Certificates.key(&[&height.to_be_bytes()]);
+        self.entries
+            .get(&key)
+            .map(|bytes| decode(bytes))
+            .transpose()
+    }
+
+    fn signers(&self, height: u64) -> Result<Option<Vec<u16>>> {
+        let key = Table::Signers.key(&[&height.to_be_bytes()]);
+        self.entries
+            .get(&key)
+            .map(|bytes| decode(bytes))
+            .transpose()
+    }
+
     fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()> {
         self.put(Table::Genesis.key(&[]), encode(header));
         self.write_state(update);
         Ok(())
     }
 
-    fn append(&mut self, block: &Block, update: StateUpdate) -> Result<()> {
+    fn append(
+        &mut self,
+        block: &Block,
+        certificate: Option<&Certificate>,
+        update: StateUpdate,
+    ) -> Result<()> {
+        let previous = block.header.height.saturating_sub(1);
+        if !keeps_certificate(previous) {
+            self.delete(Table::Certificates.key(&[&previous.to_be_bytes()]));
+        }
         let height = block.header.height.to_be_bytes();
+        if let Some(certificate) = certificate {
+            let signers: Vec<u16> = certificate.signers().collect();
+            self.put(Table::Certificates.key(&[&height]), encode(certificate));
+            self.put(Table::Signers.key(&[&height]), encode(&signers));
+        }
         let bytes = encode(block);
         self.blocks += 1;
         self.block_bytes += bytes.len();
@@ -276,6 +312,17 @@ impl Storage for RecentStore {
             self.delete(key[9..].to_vec());
             self.delete(key);
         }
+        Ok(())
+    }
+
+    fn ballot(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.entries.get(&Table::Ballot.key(&[])).cloned())
+    }
+
+    /// Only safe once the caller has written the changes. Browsers do that too
+    /// late, which is one reason why they cannot be validators.
+    fn save_ballot(&mut self, ballot: &[u8]) -> Result<()> {
+        self.put(Table::Ballot.key(&[]), ballot.to_vec());
         Ok(())
     }
 }

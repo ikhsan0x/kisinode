@@ -36,6 +36,7 @@ const SLOTS = 78;
 type Output = [peer: number, action: Uint8Array<ArrayBuffer> | string][];
 
 let genesis = '';
+let upgrades = '';
 let storage: Storage;
 let wallet: StoredWallet | undefined;
 let node: WebNode | undefined;
@@ -85,7 +86,7 @@ async function write(): Promise<void> {
 // --- Node -------------------------------------------------------------------
 
 async function start(address: string): Promise<void> {
-	const create = async () => new WebNode(genesis, address, await storage.chain(), random(16));
+	const create = async () => new WebNode(genesis, upgrades, address, await storage.chain(), random(16));
 	try {
 		node = await create();
 	} catch (error) {
@@ -202,8 +203,8 @@ type Handlers = {
 };
 
 const handlers: Handlers = {
-	async open(json) {
-		genesis = json;
+	async open(...rules) {
+		[genesis, upgrades] = rules;
 		await init();
 		storage = await Storage.open();
 		wallet = await storage.wallet();

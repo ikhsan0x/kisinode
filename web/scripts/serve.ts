@@ -79,7 +79,8 @@ if (import.meta.main) {
 		process.exit(1);
 	}
 	// Only in the build, so that a private network never ends up in the repository
-	const network = { genesis: await Bun.file(genesisFile).json(), nodes: [node], iceServers: [] };
+	const genesis = await Bun.file(genesisFile).json();
+	const network = { genesis, upgrades: [], nodes: [node], iceServers: [] };
 	await Bun.write(join(web, 'build/network.json'), JSON.stringify(network));
 	await serve(8787);
 	console.log('http://localhost:8787/app');

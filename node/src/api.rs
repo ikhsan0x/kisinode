@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use kisi_chain::{Storage, SubmitError, hex, unhex};
+use kisi_chain::{Storage, SubmitError, explorer::signers, hex, unhex};
 use kisi_core::{
     Action, Address, MAX_TRANSACTION_LEN, Transaction, TransactionBody, block::Header,
     crypto::Hash, ledger::InvalidTransaction,
@@ -37,6 +37,14 @@ pub struct Status {
     pub peers: usize,
     /// Whether this node still has to catch up with its peers.
     pub syncing: bool,
+    /// Number of validators that decide on the next block.
+    pub validators: usize,
+    /// Whether this node is one of them.
+    pub is_validator: bool,
+    /// Version of the rules for the next block.
+    pub version: u32,
+    /// Whether the network follows rules that this program does not know.
+    pub outdated: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -60,6 +68,9 @@ pub struct BlockInfo {
     pub parent: String,
     pub state_root: String,
     pub proposer: String,
+    /// Validators whose signatures came with the block. Empty if this node learned
+    /// from a later block that this one is final.
+    pub signers: Vec<String>,
     pub gas_used: u64,
     pub base_fee: String,
     pub transactions: Vec<String>,
@@ -166,10 +177,10 @@ async fn status(State(node): State<SharedNode>) -> Reply<Status> {
     let (peers, syncing) = (node.peers(), node.is_syncing());
     run(node, move |node| {
         let tip = node.tip();
-        let rules = &node.genesis().rules;
+        let rules = node.spec().rules_at(tip.slot + 1);
         Ok(Status {
             chain_id: node.genesis().chain_id,
-            genesis: hex(&node.genesis().hash()),
+            genesis: hex(&node.spec().hash()),
             height: tip.height,
             slot: tip.slot,
             block: hex(&tip.id()),
@@ -182,6 +193,10 @@ async fn status(State(node): State<SharedNode>) -> Reply<Status> {
             waiting_transactions: node.waiting(),
             peers,
             syncing,
+            validators: node.validators().keys().len(),
+            is_validator: node.is_validator(),
+            version: node.spec().version_at(tip.slot + 1),
+            outdated: node.is_outdated(),
         })
     })
     .await
@@ -220,6 +235,7 @@ async fn block(State(node): State<SharedNode>, Path(height): Path<String>) -> Re
         };
         let header = header.ok_or_else(|| ApiError::not_found("Blok tidak ditemukan."))?;
         let ids = node.store().transaction_ids(header.height)?;
+        let signers = signers(node, &header)?;
         Ok(BlockInfo {
             id: hex(&header.id()),
             height: header.height,
@@ -228,6 +244,7 @@ async fn block(State(node): State<SharedNode>, Path(height): Path<String>) -> Re
             parent: hex(&header.parent),
             state_root: hex(&header.state_root),
             proposer: header.proposer.to_string(),
+            signers: signers.iter().map(Address::to_string).collect(),
             gas_used: header.gas_used,
             base_fee: header.base_fee.to_string(),
             transactions: ids.iter().map(|id| hex(id)).collect(),

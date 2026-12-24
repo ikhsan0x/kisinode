@@ -90,6 +90,18 @@ Aplikasi web utuh di Chromium 159, container yang sama, 24 Desember 2026. Node b
 
 Semua blok penuh, jadi batasnya adalah ukuran blok. Dengan slot 6 detik itu berarti 6,3 TPS. Komputernya sendiri menandatangani ±2.500 dan memeriksa ±1.800 transaksi per detik.
 
+### Empat validator
+
+Jaringan lokal, slot 2 detik, 24 Desember 2026. 120 alamat, sekali bolak-balik, 240 transaksi. Selama itu validator 2, 3, dan 4 dibunuh bergantian (`kill -9`) dan dinyalakan lagi 3 detik kemudian.
+
+| Arah | Transaksi per blok | Blok | Konfirmasi (median) |
+|---|---|---|---|
+| Ke alamat baru | 6, lalu 38 | 4 | 1 slot |
+| Balik, dengan public key | 25 | 5 | 3 slot |
+
+- Tidak ada slot yang terbuang, dan keempatnya berakhir di blok yang sama.
+- Di simulasi dengan jeda 20-200 ms per pesan, satu kiriman final di semua node dalam waktu di bawah 1,5 detik kalau pengusulnya sedang mendapat giliran.
+
 ## Kesimpulan sementara
 
 1. **`opt-level = 3` untuk semua target.** Di WASM, `"z"` 2,5-3x lebih lambat dan hanya menghemat 16 KB setelah gzip.

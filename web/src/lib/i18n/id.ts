@@ -38,7 +38,8 @@ export const id = {
 		useHere: 'Pakai di tab ini',
 		crashedTitle: 'Node berhenti',
 		crashed: 'Terjadi kesalahan yang tidak terduga. Koin Anda aman, karena tercatat di jaringan.',
-		reload: 'Muat ulang'
+		reload: 'Muat ulang',
+		outdated: 'Jaringan sudah memakai versi baru. Muat ulang supaya node ini bisa ikut lagi.'
 	},
 	passkey: {
 		create: 'Buat wallet dengan passkey',
@@ -164,7 +165,7 @@ export const id = {
 		id: 'ID transaksi',
 		time: 'Waktu',
 		notFound: 'Transaksi tidak ditemukan di perangkat ini.',
-		finality: 'Kepastian final belum ada di versi ini. Itu datang bersama jaringan dengan banyak validator.',
+		finality: 'Final. Lebih dari dua pertiga validator sudah menyetujui bloknya, jadi transaksi ini tidak bisa dibatalkan oleh siapa pun.',
 		pending: 'Menunggu',
 		value: 'Jumlah',
 		fee: 'Biaya',
@@ -273,10 +274,13 @@ export const id = {
 		proposed: 'Blok dibuat',
 		transactions: 'Transaksi dimuat',
 		earned: 'Biaya diterima',
-		newest: 'Blok terakhir',
+		lastSeen: 'Terakhir terlihat di blok',
+		missing: 'Tidak terlihat',
+		quorum: (n: number) => `${n} suara mengesahkan blok`,
 		howTitle: 'Cara kerjanya',
 		how: [
-			'Validator bergiliran membuat blok, satu giliran setiap slot. Semua node lain memeriksa hasilnya, termasuk node Anda.',
+			'Validator bergiliran mengusulkan blok, satu giliran setiap slot. Yang lain memeriksanya lalu memberi suara. Blok baru tercatat, dan langsung final, setelah lebih dari dua pertiga setuju.',
+			'Kalau satu validator mati, gilirannya terlewat dan yang lain melanjutkan. Kalau sepertiga atau lebih mati, rantai menunggu sampai mereka kembali. Koin tidak pernah hilang karenanya.',
 			'Blok hanya dibuat kalau ada transaksi. Jadi lama tanpa blok tidak berarti validator mati.',
 			'Daftar validator masih ditetapkan sejak awal jaringan. Mendaftar dengan staking datang di tahap berikutnya.'
 		]
@@ -294,7 +298,12 @@ export const id = {
 		gasOf: (used: string, limit: string) => `${used} dari ${limit} juta`,
 		baseFee: 'Biaya dasar',
 		fees: 'Total biaya',
-		after: (n: string) => (n === '0' ? 'Tercatat, blok terbaru' : `Tercatat, ${n} blok sesudahnya`),
+		after: (n: string) => (n === '0' ? 'Final, blok terbaru' : `Final, ${n} blok sesudahnya`),
+		signers: 'Disahkan oleh',
+		signersOf: (signed: number, all: number) => `${signed} dari ${all} validator`,
+		provenBy: (height: string) => `Lewat blok ${height}`,
+		validatorsRoot: 'Root validator',
+		version: 'Versi aturan',
 		slot: 'Slot',
 		count: 'Jumlah transaksi',
 		value: 'Total dikirim',
@@ -304,7 +313,7 @@ export const id = {
 		transactionsRoot: 'Root transaksi',
 		witnessRoot: 'Root tanda tangan',
 		signedWith: 'Algoritma',
-		proofNote: 'Setiap root adalah sidik jari. Kalau satu angka saja di blok ini diubah, root-nya berubah dan tanda tangan pengusul tidak cocok lagi.',
+		proofNote: 'Setiap root adalah sidik jari. Kalau satu angka saja di blok ini diubah, ID bloknya berubah dan tanda tangan para validator tidak cocok lagi.',
 		proof: 'Bukti',
 		id: 'ID blok',
 		root: 'State root',
@@ -400,7 +409,7 @@ export const id = {
 		frequent: 'Sering ditanyakan',
 		questions: [
 			['Apa arti warna heksagon?', 'Satu heksagon adalah satu slot, yaitu 6 detik di jaringan. Terisi berarti ada blok, ungu berarti blok itu memuat transaksi Anda, dan redup berarti tidak ada transaksi pada saat itu.'],
-			['Kapan kiriman saya tercatat?', 'Biasanya dalam 6 sampai 12 detik. Kalau Anda menutup tab sebelum itu, kirimannya dilanjutkan saat Kisinode dibuka lagi.'],
+			['Kapan kiriman saya tercatat?', 'Biasanya dalam 2 sampai 10 detik, dan sejak itu tidak bisa dibatalkan. Kalau Anda menutup tab sebelum itu, kirimannya dilanjutkan saat Kisinode dibuka lagi.'],
 			['Perangkat saya hilang. Bagaimana?', 'Buka Kisinode di perangkat lain, pilih "Saya punya 24 kata", lalu ketik catatan Anda. Tanpa 24 kata, wallet tidak bisa dipulihkan oleh siapa pun.'],
 			['Kenapa node harus menyusul?', 'Node di browser berhenti saat tab ditutup. Saat dibuka lagi, ia mengambil blok yang terlewat dan memeriksanya satu per satu.'],
 			['Apakah KISI bernilai uang?', 'Tidak. KISI adalah koin uji untuk belajar, dan jaringannya bisa diulang dari awal sewaktu-waktu.']

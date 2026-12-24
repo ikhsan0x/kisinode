@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 use kisi_core::{
-    Action, Address, Amount, Genesis, GenesisError, Rules, Transaction, TransactionBody,
-    TransactionError,
+    Action, Address, Amount, ChainSpec, Genesis, GenesisError, Rules, Transaction, TransactionBody,
+    TransactionError, Upgrade, ValidatorSet,
     block::{BLOCK_OVERHEAD, Block, Header},
     crypto::{PublicKey, SecretKey, sha3_256},
     ledger::{
-        BlockError, InvalidTransaction, Ledger, Proposal, genesis_block, intrinsic_gas,
-        next_base_fee, propose_block, verify_block,
+        BlockError, InvalidTransaction, Ledger, NewBlock, build_block, genesis_block,
+        intrinsic_gas, next_base_fee, verify_block,
     },
     state::MemoryStore,
     wallet::{Account, SeedPhrase},
@@ -39,7 +39,7 @@ fn validator() -> Address {
 
 /// A chain with one validator that keeps its state in memory.
 struct Chain {
-    genesis: Genesis,
+    spec: ChainSpec,
     store: MemoryStore,
     tip: Header,
 }
@@ -55,35 +55,40 @@ impl Chain {
             start_time: 1_800_000_000,
             rules,
             community_pool: POOL,
-            validators: vec![validator_key().public_key()],
+            validators: vec![validator_key().public_key()].into(),
             balances,
+            nonces: vec![],
         };
-        let mut store = MemoryStore::default();
-        let (tip, update) = genesis_block(&genesis, &store).unwrap();
-        store.write(update);
-        Self {
-            genesis,
-            store,
-            tip,
-        }
+        Self::with_spec(ChainSpec::new(genesis, vec![]).unwrap())
     }
 
-    fn propose(&self, slot: u64, txs: Vec<Transaction>) -> Proposal {
-        propose_block(&self.genesis, &self.tip, &self.store, slot, txs).unwrap()
+    fn with_spec(spec: ChainSpec) -> Self {
+        let mut store = MemoryStore::default();
+        let (tip, update) = genesis_block(&spec, &store).unwrap();
+        store.write(update);
+        Self { spec, store, tip }
+    }
+
+    fn build(&self, slot: u64, txs: Vec<Transaction>) -> NewBlock {
+        build_block(&self.spec, &self.tip, &self.store, slot, txs).unwrap()
     }
 
     fn verify(&self, block: &Block) -> Result<(), BlockError> {
-        verify_block(&self.genesis, &self.tip, &self.store, block).map(|_| ())
+        verify_block(&self.spec, &self.tip, &self.store, block).map(|_| ())
     }
 
     /// Adds a block with exactly these transactions, checked like a block that
     /// came from another node.
     fn add(&mut self, txs: Vec<Transaction>) -> Block {
-        let proposal = self.propose(self.tip.slot + 1, txs.clone());
-        assert_eq!(proposal.rejected, []);
-        assert_eq!(proposal.transactions, txs);
-        let (block, _) = proposal.sign(&validator_key(), &[0; 32]);
-        let update = verify_block(&self.genesis, &self.tip, &self.store, &block).unwrap();
+        self.add_in(self.tip.slot + 1, txs)
+    }
+
+    fn add_in(&mut self, slot: u64, txs: Vec<Transaction>) -> Block {
+        let new = self.build(slot, txs.clone());
+        assert_eq!(new.rejected, []);
+        assert_eq!(new.block.transactions, txs);
+        let block = new.block;
+        let update = verify_block(&self.spec, &self.tip, &self.store, &block).unwrap();
         self.store.write(update);
         self.tip = block.header.clone();
         block
@@ -99,9 +104,9 @@ impl Chain {
 
     /// Reason why `tx` cannot go into the next block.
     fn reject(&self, tx: Transaction) -> InvalidTransaction {
-        let proposal = self.propose(self.tip.slot + 1, vec![tx]);
-        assert!(proposal.transactions.is_empty());
-        proposal.rejected[0].1
+        let new = self.build(self.tip.slot + 1, vec![tx]);
+        assert!(new.block.transactions.is_empty());
+        new.rejected[0].1
     }
 }
 
@@ -177,14 +182,14 @@ fn history_is_identical_on_every_target() {
     let hex = |hash: [u8; 32]| hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert_eq!(
         [
-            hex(chain.genesis.hash()),
+            hex(chain.spec.hash()),
             hex(chain.tip.state_root),
             hex(chain.tip.id())
         ],
         [
-            "b9e48ff707eeeeb4ebd0b4a56cb73d1d2cab1deb5292921f52d9d328d34ac9c8",
+            "17312a67b8d567df425efadf412120cffc2c6b024451999b61188a3846df5bc2",
             "7b7cebb4da51c6fdb7b46da3df7ddb3951287c8303ffd2b1494a47e1e7522a43",
-            "f8694170ce118c49e53343c42f263826dacbe57c89c43431f824ca76f7918066"
+            "9d4118d0b45f9982093bedc19e81b1a34129d56df34a75ce73cdaba29ea1a32d"
         ]
     );
 }
@@ -259,10 +264,10 @@ fn rejected_transactions_leave_no_trace() {
     ];
     let [first, second] = good.clone();
     let [b0, b1, b2, b3] = bad;
-    let mixed = chain.propose(1, vec![b0, first, b1, b2, b3, second]);
-    let clean = chain.propose(1, good.to_vec());
+    let mixed = chain.build(1, vec![b0, first, b1, b2, b3, second]);
+    let clean = chain.build(1, good.to_vec());
     assert_eq!(mixed.rejected.len(), 4);
-    assert_eq!(mixed.header, clean.header);
+    assert_eq!(mixed.block.header, clean.block.header);
 }
 
 #[test]
@@ -273,16 +278,12 @@ fn a_block_is_rejected_after_any_change() {
         transfer(&alice, 0, bob.address(), "1"),
         transfer(&alice, 1, bob.address(), "2"),
     ];
-    let (block, _) = chain.propose(3, txs).sign(&validator_key(), &[0; 32]);
+    let block = chain.build(3, txs).block;
     assert!(chain.verify(&block).is_ok());
 
-    // The proposer itself lies, so the signature is always valid
     let lie = |change: &dyn Fn(&mut Block)| {
         let mut changed = block.clone();
         change(&mut changed);
-        let id = changed.header.id();
-        let domain = kisi_core::crypto::Domain::BlockProposal;
-        changed.signature = validator_key().sign(domain, &id, &[0; 32]);
         chain.verify(&changed).unwrap_err()
     };
     let other = Amount::from_units(2_000_000_000);
@@ -295,6 +296,21 @@ fn a_block_is_rejected_after_any_change() {
         BlockError::WrongParent
     ));
     assert!(matches!(lie(&|b| b.header.slot = 0), BlockError::WrongSlot));
+    assert!(matches!(
+        lie(&|b| b.header.version = 2),
+        BlockError::WrongVersion {
+            expected: 1,
+            found: 2
+        }
+    ));
+    assert!(matches!(
+        lie(&|b| b.header.validators_root[0] ^= 1),
+        BlockError::WrongValidators
+    ));
+    assert!(matches!(
+        lie(&|b| b.header.results_root[0] ^= 1),
+        BlockError::WrongResult
+    ));
     assert!(matches!(
         lie(&|b| b.header.proposer = POOL),
         BlockError::WrongProposer
@@ -327,27 +343,14 @@ fn a_block_is_rejected_after_any_change() {
         lie(&|b| b.transactions.swap(0, 1)),
         BlockError::WrongRoot
     ));
-
-    // Someone else signs an otherwise perfect block
-    let mut stolen = block.clone();
-    stolen.signature = SecretKey::ml_dsa_44(&[1; 32]).sign(
-        kisi_core::crypto::Domain::BlockProposal,
-        &block.header.id(),
-        &[0; 32],
-    );
-    assert!(matches!(
-        chain.verify(&stolen),
-        Err(BlockError::Signature(_))
-    ));
 }
 
 #[test]
 fn a_proposer_cannot_include_an_invalid_transaction() {
     let (alice, bob) = (account(0), account(1));
     let chain = Chain::new(vec![(alice.address(), kisi("100"))]);
-    let (mut block, _) = chain
-        .propose(1, vec![transfer(&alice, 0, bob.address(), "1")])
-        .sign(&validator_key(), &[0; 32]);
+    let txs = vec![transfer(&alice, 0, bob.address(), "1")];
+    let mut block = chain.build(1, txs).block;
     // Rebuild the roots honestly around a transaction with a forged signature
     let forged = transfer(&account(3), 0, bob.address(), "1").signature;
     block.transactions[0].signature = forged;
@@ -358,8 +361,6 @@ fn a_proposer_cannot_include_an_invalid_transaction() {
     .unwrap();
     let leaf = kisi_core::crypto::tagged_hash("KISI-v1/witness", &[&witness]);
     block.header.witness_root = kisi_core::merkle_root(&[leaf]);
-    let domain = kisi_core::crypto::Domain::BlockProposal;
-    block.signature = validator_key().sign(domain, &block.header.id(), &[0; 32]);
     assert!(matches!(
         chain.verify(&block),
         Err(BlockError::Transaction { index: 0, .. })
@@ -374,11 +375,11 @@ fn blocks_fill_up_by_size_and_by_gas_together() {
     let fee_before = chain.tip.base_fee;
 
     let txs: Vec<_> = (1..=45).map(|n| transfer(&alice, n, POOL, "0.1")).collect();
-    let proposal = chain.propose(chain.tip.slot + 1, txs.clone());
-    assert_eq!(proposal.transactions, txs[..38]);
+    let new = chain.build(chain.tip.slot + 1, txs.clone());
+    assert_eq!(new.block.transactions, txs[..38]);
     // The rest did not fit, but is still valid
-    assert_eq!(proposal.rejected, []);
-    let (block, update) = proposal.sign(&validator_key(), &[0; 32]);
+    assert_eq!(new.rejected, []);
+    let (block, update) = (new.block, new.update);
     let len = borsh::to_vec(&block).unwrap().len();
     assert_eq!(len, BLOCK_OVERHEAD + 38 * 2_539);
     assert!(len <= 100_000);
@@ -387,7 +388,7 @@ fn blocks_fill_up_by_size_and_by_gas_together() {
     chain.store.write(update);
     chain.tip = block.header;
     // Full blocks make the next one more expensive
-    let next = next_base_fee(&chain.genesis, &chain.tip, chain.tip.slot + 1);
+    let next = next_base_fee(&chain.spec, &chain.tip, chain.tip.slot + 1);
     assert!(next > fee_before, "{next:?}");
 }
 
@@ -401,7 +402,7 @@ fn the_base_fee_follows_demand() {
         slot: 10,
         ..chain.tip.clone()
     };
-    let next = |header: &Header, slot: u64| next_base_fee(&chain.genesis, header, slot).units();
+    let next = |header: &Header, slot: u64| next_base_fee(&chain.spec, header, slot).units();
 
     let high = 800_000_000_000;
     assert_eq!(next(&header(high, 30_000_000), 11), high + high / 8);
@@ -416,9 +417,10 @@ fn the_base_fee_follows_demand() {
 
     // Must return at once even for a slot in the far future, also where
     // rounding stops the fee from falling any further
-    let mut genesis = chain.genesis.clone();
+    let mut genesis = chain.spec.genesis().clone();
     genesis.rules.min_base_fee = Amount::from_units(1);
-    let stuck = next_base_fee(&genesis, &header(100, 0), u64::MAX);
+    let spec = ChainSpec::new(genesis, vec![]).unwrap();
+    let stuck = next_base_fee(&spec, &header(100, 0), u64::MAX);
     assert!(stuck.units() < 8);
 }
 
@@ -461,7 +463,7 @@ fn money_is_neither_created_nor_destroyed() {
     for round in 0..12u8 {
         let mut txs = Vec::new();
         let mut fees = 0;
-        let base_fee = next_base_fee(&chain.genesis, &chain.tip, chain.tip.slot + 1).units();
+        let base_fee = next_base_fee(&chain.spec, &chain.tip, chain.tip.slot + 1).units();
         for i in 0..6u8 {
             let random = sha3_256(&[&[round, i]]);
             let from = usize::from(random[0]) % people.len();
@@ -473,7 +475,7 @@ fn money_is_neither_created_nor_destroyed() {
             let tx = sender.sign(body, nonces[from] == 0, &random);
             nonces[from] += 1;
 
-            let gas = intrinsic_gas(&chain.genesis.rules, tx.encode().len());
+            let gas = intrinsic_gas(&chain.spec.genesis().rules, tx.encode().len());
             let fee = u128::from(gas) * (base_fee + u128::from(random[3]));
             fees += fee;
             *model.get_mut(&sender.address()).unwrap() -= value + fee;
@@ -492,21 +494,23 @@ fn money_is_neither_created_nor_destroyed() {
 
 #[test]
 fn a_broken_genesis_is_refused() {
-    let genesis = Chain::new(vec![(POOL, kisi("1"))]).genesis;
+    let genesis = Chain::new(vec![(POOL, kisi("1"))]).spec.genesis().clone();
     let check = |change: &dyn Fn(&mut Genesis)| {
         let mut changed = genesis.clone();
         change(&mut changed);
-        changed.check()
+        ChainSpec::new(changed, vec![]).map(|_| ())
     };
     assert_eq!(check(&|_| ()), Ok(()));
-    assert_eq!(
-        check(&|g| g.validators.clear()),
-        Err(GenesisError::NoValidators)
-    );
-    assert_eq!(
-        check(&|g| g.balances.push((POOL, kisi("1")))),
-        Err(GenesisError::DuplicateBalance)
-    );
+    let key = |i: u8| SecretKey::ml_dsa_44(&[i; 32]).public_key();
+    for validators in [vec![], vec![key(1), key(1)], (0..33).map(key).collect()] {
+        assert_eq!(
+            check(&|g| g.validators = validators.clone().into()),
+            Err(GenesisError::InvalidValidators)
+        );
+    }
+    let duplicate = Err(GenesisError::DuplicateAddress);
+    assert_eq!(check(&|g| g.balances.push((POOL, kisi("1")))), duplicate);
+    assert_eq!(check(&|g| g.nonces = vec![(POOL, 1); 2]), duplicate);
     assert_eq!(
         check(&|g| g.balances.push((validator(), Amount::TOTAL_SUPPLY))),
         Err(GenesisError::TooMuchMoney)
@@ -517,4 +521,143 @@ fn a_broken_genesis_is_refused() {
     assert_eq!(check(&|g| g.rules.community_percent = 101), invalid);
     assert_eq!(check(&|g| g.rules.max_block_len = 100), invalid);
     assert_eq!(check(&|g| g.rules.min_base_fee = Amount::ZERO), invalid);
+}
+
+/// Someone who moves to a new network with the same chain id keeps the nonce.
+#[test]
+fn old_transactions_cannot_be_repeated_on_a_new_network() {
+    let (alice, bob) = (account(0), account(1));
+    let old = transfer(&alice, 0, bob.address(), "1");
+    let mut genesis = Chain::new(vec![(alice.address(), kisi("5"))])
+        .spec
+        .genesis()
+        .clone();
+    genesis.nonces = vec![(alice.address(), 1), (bob.address(), 7)];
+    let mut chain = Chain::with_spec(ChainSpec::new(genesis, vec![]).unwrap());
+    assert_eq!(
+        chain.reject(old),
+        InvalidTransaction::NonceTooLow { expected: 1 }
+    );
+    assert_eq!(chain.ledger().account(bob.address()).unwrap().nonce, 7);
+    // The new network does not know the key yet
+    let body = body(&alice, 1, bob.address(), kisi("1"));
+    chain.add(vec![alice.sign(body, true, &[0; 32])]);
+    assert_eq!(chain.balance(bob.address()), kisi("1"));
+}
+
+fn upgraded(upgrades: Vec<Upgrade>) -> Result<ChainSpec, GenesisError> {
+    let genesis = Chain::new(vec![(account(0).address(), kisi("100"))])
+        .spec
+        .genesis()
+        .clone();
+    ChainSpec::new(genesis, upgrades)
+}
+
+#[test]
+fn upgrades_change_the_rules_from_their_slot_on() {
+    let expensive = Rules {
+        min_base_fee: Amount::from_units(7_000_000_000),
+        ..Rules::default()
+    };
+    let new_validator = SecretKey::ml_dsa_44(&[0xbb; 32]).public_key();
+    let spec = upgraded(vec![
+        Upgrade {
+            slot: 10,
+            rules: Some(expensive.clone()),
+            validators: None,
+        },
+        Upgrade {
+            slot: 20,
+            rules: None,
+            validators: Some(vec![new_validator.clone()].into()),
+        },
+    ])
+    .unwrap();
+    let versions = [0, 9, 10, 19, 20, 99].map(|slot| spec.version_at(slot));
+    assert_eq!(versions, [1, 1, 2, 2, 3, 3]);
+    assert_eq!(*spec.rules_at(9), Rules::default());
+    assert_eq!(*spec.rules_at(20), expensive);
+
+    let mut chain = Chain::with_spec(spec.clone());
+    let new_address = Address::from_first_key(&new_validator);
+    let pay = |nonce| transfer(&account(0), nonce, POOL, "1");
+    let mut headers = Vec::new();
+    for (nonce, slot) in [9, 10, 20, 21].into_iter().enumerate() {
+        headers.push(chain.add_in(slot, vec![pay(nonce as u64)]).header);
+    }
+    let fees = headers.iter().map(|header| header.base_fee.units());
+    let floor = 1_000_000_000;
+    assert_eq!(
+        fees.collect::<Vec<_>>(),
+        [floor, 7 * floor, 7 * floor, 7 * floor]
+    );
+    // The old validators still decide on the first block after the change,
+    // because its parent is older
+    let proposers = headers.iter().map(|header| header.proposer);
+    assert_eq!(
+        proposers.collect::<Vec<_>>(),
+        [validator(), validator(), validator(), new_address]
+    );
+    let set = spec.validators_with_root(&headers[3].validators_root);
+    assert_eq!(set.unwrap().keys(), [new_validator]);
+    assert_eq!(spec.validators_with_root(&[0; 32]), None);
+}
+
+/// A node that missed an update must notice it instead of blaming the others.
+#[test]
+fn an_outdated_node_recognizes_newer_rules() {
+    let upgrade = Upgrade {
+        slot: 5,
+        rules: Some(Rules::default()),
+        validators: None,
+    };
+    let new = Chain::with_spec(upgraded(vec![upgrade]).unwrap());
+    let old = Chain::with_spec(upgraded(vec![]).unwrap());
+    assert_eq!(old.spec.hash(), new.spec.hash());
+    assert_eq!(old.spec.fingerprint(4), new.spec.fingerprint(4));
+    assert_ne!(old.spec.fingerprint(5), new.spec.fingerprint(5));
+
+    let tx = || vec![transfer(&account(0), 0, POOL, "1")];
+    assert!(old.verify(&new.build(4, tx()).block).is_ok());
+    assert!(matches!(
+        old.verify(&new.build(5, tx()).block),
+        Err(BlockError::WrongVersion {
+            expected: 1,
+            found: 2
+        })
+    ));
+}
+
+#[test]
+fn broken_upgrades_are_refused() {
+    let at = |slot| Upgrade {
+        slot,
+        rules: None,
+        validators: None,
+    };
+    let invalid = Some(GenesisError::InvalidUpgrades);
+    assert!(upgraded(vec![at(1), at(2)]).is_ok());
+    assert_eq!(upgraded(vec![at(0)]).err(), invalid);
+    assert_eq!(upgraded(vec![at(2), at(2)]).err(), invalid);
+    let mut faster = at(1);
+    faster.rules = Some(Rules {
+        slot_seconds: 3,
+        ..Rules::default()
+    });
+    assert_eq!(upgraded(vec![faster]).err(), invalid);
+    let mut broken = at(1);
+    broken.rules = Some(Rules {
+        gas_target: 0,
+        ..Rules::default()
+    });
+    assert_eq!(
+        upgraded(vec![broken]).err(),
+        Some(GenesisError::InvalidRules)
+    );
+    let mut nobody = at(1);
+    nobody.validators = Some(ValidatorSet::from(vec![]));
+    assert_eq!(
+        upgraded(vec![nobody]).err(),
+        Some(GenesisError::InvalidValidators)
+    );
 }

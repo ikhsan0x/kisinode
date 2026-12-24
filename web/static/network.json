@@ -19,6 +19,7 @@
 			"kisi10es67c2j065agah4mf5f42luqppm8gx0l7sgyg": "1000000"
 		}
 	},
+	"upgrades": [],
 	"nodes": [
 		"wss://node.kevincode.space",
 		"wss://node2.kevincode.space"

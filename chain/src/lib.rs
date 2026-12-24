@@ -9,19 +9,21 @@ pub mod genesis_file;
 mod mempool;
 mod node;
 mod recent;
+mod round;
 mod transfer;
 mod view;
 
 use anyhow::Result;
 use kisi_core::{
     block::{Block, Header},
-    crypto::Signature,
+    consensus::Certificate,
     state::{StateStore, StateUpdate},
 };
 
 pub use mempool::{Pending, PoolError};
 pub use node::{Node, SubmitError};
 pub use recent::{Changes, OwnTransaction, RecentStore};
+pub use round::Fault;
 pub use transfer::{Fee, Position, suggested_fee, transfer, transfer_gas};
 pub use view::ChainView;
 
@@ -29,27 +31,47 @@ pub use view::ChainView;
 ///
 /// Errors mean that the storage itself failed, after which the node must stop.
 pub trait Storage: StateStore {
-    /// Blocks whose state stays available. Phase 4 needs it to switch between
-    /// branches that are not final yet.
+    /// Blocks whose state stays available, for example to look up old balances.
     const KEPT_STATES: u64;
 
     fn header(&self, height: u64) -> Result<Option<Header>>;
     /// Header of the newest block, or `None` if there is not even block 0.
     fn tip(&self) -> Result<Option<Header>>;
-    /// Signature of the proposer. `None` for block 0 and unknown blocks.
-    fn signature(&self, height: u64) -> Result<Option<Signature>>;
-    /// A complete block as it was signed, or `None` if it is not available.
+    /// A complete block, or `None` if it is not available.
     fn block(&self, height: u64) -> Result<Option<Block>>;
     /// Every block from this height up to the tip is available.
     fn first_block(&self) -> Result<u64>;
+    /// Proof that this block and all before it are final. Only kept where
+    /// [`keeps_certificate`] says so, and for the newest block.
+    fn certificate(&self, height: u64) -> Result<Option<Certificate>>;
+    /// Numbers of the validators in the certificate with which this block arrived.
+    /// Stays available, unlike the certificate itself.
+    fn signers(&self, height: u64) -> Result<Option<Vec<u16>>>;
 
     /// Writes block 0.
     fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()>;
     /// Writes a block and its state in one step, so that a crash at any moment
-    /// leaves either both or neither.
-    fn append(&mut self, block: &Block, update: StateUpdate) -> Result<()>;
+    /// leaves either both or neither. Also drops the certificate of the block
+    /// before, unless it has to be kept.
+    fn append(
+        &mut self,
+        block: &Block,
+        certificate: Option<&Certificate>,
+        update: StateUpdate,
+    ) -> Result<()>;
     /// Drops state that only versions before `oldest` need.
     fn prune_state(&mut self, oldest: u64) -> Result<()>;
+
+    /// What this validator must not forget about its votes, see [`Node::vote_with`].
+    fn ballot(&self) -> Result<Option<Vec<u8>>>;
+    /// Must not return before the data is safe from a crash.
+    fn save_ballot(&mut self, ballot: &[u8]) -> Result<()>;
+}
+
+/// Whether the certificate of this block is kept forever. The others are only
+/// needed until the next block, since that one confirms all before it.
+pub fn keeps_certificate(height: u64) -> bool {
+    height.is_multiple_of(kisi_net::BATCH)
 }
 
 pub fn hex(bytes: &[u8]) -> String {

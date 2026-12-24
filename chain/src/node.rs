@@ -1,26 +1,38 @@
 use anyhow::{Context, Result, ensure};
+use kisi_consensus::Memory;
 use kisi_core::{
-    Address, Amount, Genesis, Transaction,
+    Address, Amount, ChainSpec, Genesis, Transaction,
     block::{Block, Header},
-    crypto::{Hash, SecretKey},
+    consensus::Certificate,
+    crypto::Hash,
     ledger::{
         BlockError, InvalidTransaction, Ledger, genesis_block, intrinsic_gas, next_base_fee,
-        propose_block, verify_block,
+        verify_block,
     },
-    state::Account,
+    state::{Account, StateUpdate},
 };
+use kisi_net::Message;
 
 use crate::{
-    Storage,
+    Fault, Storage,
     mempool::{Mempool, Pending, PoolError},
+    round::{Round, Signer},
 };
 
 /// The chain of one node together with the transactions waiting for a block.
 pub struct Node<S> {
-    genesis: Genesis,
-    store: S,
-    tip: Header,
-    mempool: Mempool,
+    pub(crate) spec: ChainSpec,
+    pub(crate) store: S,
+    pub(crate) tip: Header,
+    pub(crate) mempool: Mempool,
+    /// The vote on the block after the tip.
+    pub(crate) round: Round,
+    /// Set if this node is a validator.
+    pub(crate) signer: Option<Signer>,
+    /// Own votes and proposals that the network has to send.
+    pub(crate) outbox: Vec<Message>,
+    pub(crate) faults: Vec<Fault>,
+    pub(crate) outdated: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -37,13 +49,12 @@ pub enum SubmitError {
 
 impl<S: Storage> Node<S> {
     /// Continues the chain in `store`, or starts it with block 0.
-    pub fn with_store(genesis: Genesis, mut store: S) -> Result<Self> {
-        genesis.check()?;
+    pub fn with_store(spec: ChainSpec, mut store: S) -> Result<Self> {
         let tip = match store.tip()? {
             Some(tip) => {
                 let first = store.header(0)?.context("block 0 is missing")?;
                 ensure!(
-                    first.parent == genesis.hash(),
+                    first.parent == spec.hash(),
                     "the stored chain belongs to another genesis"
                 );
                 ensure!(
@@ -53,21 +64,36 @@ impl<S: Storage> Node<S> {
                 tip
             }
             None => {
-                let (header, update) = genesis_block(&genesis, &store)?;
+                let (header, update) = genesis_block(&spec, &store)?;
                 store.append_genesis(&header, update)?;
                 header
             }
         };
         Ok(Self {
-            genesis,
+            round: Round::new(&spec, &tip, None, tip.slot, Memory::default()),
+            spec,
             store,
             tip,
             mempool: Mempool::default(),
+            signer: None,
+            outbox: Vec::new(),
+            faults: Vec::new(),
+            outdated: false,
         })
     }
 
+    pub fn spec(&self) -> &ChainSpec {
+        &self.spec
+    }
+
     pub fn genesis(&self) -> &Genesis {
-        &self.genesis
+        self.spec.genesis()
+    }
+
+    /// Whether the validators follow rules that this program does not know. It
+    /// can then no longer keep up, and has to be updated.
+    pub fn is_outdated(&self) -> bool {
+        self.outdated
     }
 
     pub fn store(&self) -> &S {
@@ -104,7 +130,7 @@ impl<S: Storage> Node<S> {
 
     /// Lowest base fee that the next block can have.
     pub fn base_fee(&self) -> Amount {
-        next_base_fee(&self.genesis, &self.tip, self.tip.slot + 1)
+        next_base_fee(&self.spec, &self.tip, self.tip.slot + 1)
     }
 
     pub fn account(&self, address: Address) -> Result<Account> {
@@ -126,7 +152,7 @@ impl<S: Storage> Node<S> {
     /// Checks a transaction and queues it for the next block.
     pub fn submit(&mut self, tx: Transaction) -> Result<Hash, SubmitError> {
         let body = &tx.body;
-        let rules = &self.genesis.rules;
+        let rules = self.spec.rules_at(self.tip.slot + 1);
         let gas = intrinsic_gas(rules, tx.encode().len());
         if gas > rules.gas_limit {
             return Err(SubmitError::TooLargeForBlock);
@@ -158,7 +184,7 @@ impl<S: Storage> Node<S> {
         if !body.action.is_supported() {
             return Err(InvalidTransaction::ContractsNotSupported.into());
         }
-        tx.verify(self.genesis.chain_id, pending.key.as_ref())
+        tx.verify(self.genesis().chain_id, pending.key.as_ref())
             .map_err(InvalidTransaction::from)?;
 
         let id = body.id();
@@ -166,49 +192,32 @@ impl<S: Storage> Node<S> {
         Ok(id)
     }
 
-    /// Produces, stores and returns the block for `slot`.
-    ///
-    /// Returns `None` if there is nothing to include, if the slot has already
-    /// passed, or if it is another validator's turn.
-    /// `randomness` must never be used twice.
-    pub fn produce(
+    /// Checks and stores the next block. The caller has to make sure that it is
+    /// final, and that the certificate, if there is one, proves it.
+    pub fn import(
         &mut self,
-        slot: u64,
-        key: &SecretKey,
-        randomness: &[u8; 32],
-    ) -> Result<Option<Block>> {
-        let my_turn = *self.genesis.proposer(slot) == key.public_key();
-        if !my_turn || slot <= self.tip.slot || self.mempool.len() == 0 {
-            return Ok(None);
-        }
-        let candidates = self
-            .mempool
-            .best(next_base_fee(&self.genesis, &self.tip, slot));
-        let proposal = propose_block(&self.genesis, &self.tip, &self.store, slot, candidates)?;
-        for (id, _) in &proposal.rejected {
-            self.mempool.remove(id);
-        }
-        if proposal.transactions.is_empty() {
-            return Ok(None);
-        }
-        let (block, update) = proposal.sign(key, randomness);
-        // Stored before anyone else can see it. A validator that forgets its last
-        // block could sign a second one for the same slot, which looks like fraud
-        self.append(&block, update)?;
-        Ok(Some(block))
-    }
-
-    /// Checks and stores a block that another node produced. The caller has to
-    /// make sure that it is not from the future.
-    pub fn import(&mut self, block: &Block) -> Result<(), BlockError> {
-        let update = verify_block(&self.genesis, &self.tip, &self.store, block)?;
-        self.append(block, update)?;
+        block: &Block,
+        certificate: Option<&Certificate>,
+    ) -> Result<(), BlockError> {
+        // A validator has already checked it when it was proposed
+        let update = match self.round.take_candidate(&block.header.id()) {
+            Some((candidate, update)) if candidate == *block => update,
+            _ => verify_block(&self.spec, &self.tip, &self.store, block)?,
+        };
+        self.append(block, certificate, update)?;
         Ok(())
     }
 
-    fn append(&mut self, block: &Block, update: kisi_core::state::StateUpdate) -> Result<()> {
-        self.store.append(block, update)?;
+    pub(crate) fn append(
+        &mut self,
+        block: &Block,
+        certificate: Option<&Certificate>,
+        update: StateUpdate,
+    ) -> Result<()> {
+        self.store.append(block, certificate, update)?;
         self.tip = block.header.clone();
+        let (signer, slot) = (self.signer.as_ref(), self.round.slot());
+        self.round = Round::new(&self.spec, &self.tip, signer, slot, Memory::default());
         for tx in &block.transactions {
             self.mempool.advance(tx.body.sender, tx.body.nonce + 1);
         }
@@ -216,5 +225,19 @@ impl<S: Storage> Node<S> {
             self.store.prune_state(oldest)?;
         }
         Ok(())
+    }
+
+    /// The newest block that comes with a proof, and that proof. Slightly older
+    /// than the tip while the node catches up.
+    pub fn certified_tip(&self) -> Result<Option<(Header, Certificate)>> {
+        let tip = self.tip.height;
+        for height in [tip, tip - tip % kisi_net::BATCH] {
+            if let Some(certificate) = self.store.certificate(height)?
+                && let Some(header) = self.store.header(height)?
+            {
+                return Ok(Some((header, certificate)));
+            }
+        }
+        Ok(None)
     }
 }

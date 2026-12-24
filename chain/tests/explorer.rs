@@ -1,13 +1,15 @@
 //! What an explorer shows has to agree with the ledger.
 
 use kisi_chain::{
-    Fee, Node, Position, RecentStore,
+    Fee, Node, Position, RecentStore, Storage,
     explorer::{BlockSummary, Explorer},
     transfer,
 };
 use kisi_core::{
-    Address, Amount, Genesis, Rules,
+    Address, Amount, ChainSpec, Genesis, Rules,
+    consensus::{Ballot, Certificate, Vote, VoteKind},
     crypto::SecretKey,
+    ledger::build_block,
     wallet::{Account, SeedPhrase},
 };
 
@@ -31,18 +33,21 @@ fn new_node(max_blocks: usize) -> Node<RecentStore> {
         start_time: START,
         rules: Rules::default(),
         community_pool: Address::from_bytes([0xcc; 20]),
-        validators: vec![key(1).public_key(), key(2).public_key()],
+        validators: vec![key(1).public_key(), key(2).public_key()].into(),
         balances: vec![(account(0).address(), "1000".parse().unwrap())],
+        nonces: vec![],
     };
+    let spec = ChainSpec::new(genesis, vec![]).unwrap();
     let store = RecentStore::new(account(5).address(), max_blocks);
-    Node::with_store(genesis, store).unwrap()
+    Node::with_store(spec, store).unwrap()
 }
 
-/// Sends `tips.len()` transfers with these tips to account 1 in one block.
-fn block(node: &mut Node<RecentStore>, slot: u64, tips: &[u128]) {
+/// Sends `tips.len()` transfers with these tips to account 1 in one block. Both
+/// validators accept it if it is `signed`.
+fn add(node: &mut Node<RecentStore>, slot: u64, tips: &[u128], signed: bool) {
     let sender = account(0);
     let nonce = node.account(sender.address()).unwrap().nonce;
-    for (nonce, tip) in (nonce..).zip(tips) {
+    let txs = (nonce..).zip(tips).map(|(nonce, tip)| {
         let position = Position {
             chain_id: 1,
             nonce,
@@ -53,13 +58,32 @@ fn block(node: &mut Node<RecentStore>, slot: u64, tips: &[u128]) {
             tip: Amount::from_units(*tip),
         };
         let value = (account(1).address(), Amount::ONE_KISI);
-        let rules = node.genesis().rules.clone();
-        let tx = transfer(&sender, position, &rules, value, fee, &[7; 32]);
-        node.submit(tx).unwrap();
-    }
-    let proposer = key(1 + (slot % 2) as u8);
-    let block = node.produce(slot, &proposer, &[slot as u8; 32]).unwrap();
-    assert_eq!(block.unwrap().transactions.len(), tips.len());
+        transfer(&sender, position, &Rules::default(), value, fee, &[7; 32])
+    });
+    let txs: Vec<_> = txs.collect();
+    let new = build_block(node.spec(), node.tip(), node.store(), slot, txs).unwrap();
+    assert_eq!(new.block.transactions.len(), tips.len());
+    let ballot = Ballot {
+        height: new.block.header.height,
+        slot,
+        block: new.block.header.id(),
+    };
+    let network = node.spec().hash();
+    let sign = |number| {
+        let signer = (number, &key(1 + number as u8));
+        let vote = Vote::sign(VoteKind::Precommit, ballot, &network, signer, &[0; 32]);
+        (number, vote.signature)
+    };
+    let certificate = Certificate {
+        slot,
+        signatures: vec![sign(0), sign(1)],
+    };
+    node.import(&new.block, signed.then_some(&certificate))
+        .unwrap();
+}
+
+fn block(node: &mut Node<RecentStore>, slot: u64, tips: &[u128]) {
+    add(node, slot, tips, true);
 }
 
 #[test]
@@ -101,7 +125,7 @@ fn validators_earn_exactly_what_the_ledger_pays() {
     }
     let mut explorer = Explorer::default();
     explorer.update(&node).unwrap();
-    let validators = explorer.validators(node.genesis());
+    let validators = explorer.validators(node.validators());
     let found: Vec<_> = validators
         .iter()
         .map(|v| (v.blocks, v.transactions, v.newest))
@@ -116,6 +140,26 @@ fn validators_earn_exactly_what_the_ledger_pays() {
         let account = node.account(validator.address).unwrap();
         assert_eq!(validator.earned, account.balance);
     }
+}
+
+#[test]
+fn tells_which_validators_are_still_there() {
+    let mut node = new_node(100);
+    let mut explorer = Explorer::default();
+    // An odd slot belongs to the second validator. Nobody can tell who signed a
+    // block that came without a certificate
+    for (slot, signed) in [(1, false), (2, true), (4, false)] {
+        add(&mut node, slot, &[1], signed);
+    }
+    explorer.update(&node).unwrap();
+    let seen = explorer.validators(node.validators());
+    let seen: Vec<_> = seen.iter().map(|validator| validator.last_seen).collect();
+    assert_eq!(seen, [Some(3), Some(2)]);
+    let signers = explorer.blocks().values().map(|block| block.signers.len());
+    assert_eq!(signers.collect::<Vec<_>>(), [0, 2, 0]);
+    // Certificates are temporary, unlike the names of those who signed
+    assert_eq!(node.store().certificate(2).unwrap(), None);
+    assert_eq!(node.store().signers(2).unwrap(), Some(vec![0, 1]));
 }
 
 #[test]

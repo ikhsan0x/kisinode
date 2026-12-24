@@ -81,33 +81,33 @@ Konsekuensi yang diterima:
 | Validator | APK `arm64-v8a`, PC, VPS | Validasi, usul blok, voting |
 | Archive / bootstrap | PC atau VPS | Riwayat penuh, pintu masuk jaringan |
 
-Sampai Tahap 4 belum ada bukti final yang bisa dipercaya light node. Karena itu node di browser untuk sementara **memeriksa penuh setiap blok** sejak blok pertama, lalu hanya menyimpan state terkini dan 1.000 blok terakhir. Itu cukup untuk jaringan uji kecil, tetapi node baru harus menemukan minimal satu server yang menyimpan semua blok.
+Bukti final sudah ada sejak Tahap 4, tetapi node di browser untuk sementara masih **memeriksa penuh setiap blok** sejak blok pertama, lalu hanya menyimpan state terkini dan 1.000 blok terakhir. Itu cukup untuk jaringan uji kecil. Node baru harus menemukan minimal satu server yang menyimpan semua blok, sampai ada snapshot (Tahap 7).
 
 ### Cara light node tetap ringan
 
-Satu bukti final berisi 22 suara, yaitu ±55 KB. Finalisasi terjadi 1.440 kali per hari, jadi mengambil semuanya menghabiskan ±80 MB/hari. Maka:
+Rencana untuk Tahap 7. Satu sertifikat dengan 32 validator berisi 22 suara, yaitu ±53 KB. Kalau setiap slot berisi blok, mengambil semuanya menghabiskan ±760 MB/hari. Maka:
 
-1. Header diikuti **tanpa signature**. Setiap header memuat hash header sebelumnya, jadi satu bukti final mengesahkan semua header di belakangnya.
-2. Bukti final diambil tiap 10 menit, atau segera saat pengguna menunggu transaksinya sendiri.
+1. Header diikuti **tanpa sertifikat**. Setiap header memuat hash header sebelumnya, jadi satu sertifikat mengesahkan semua header di belakangnya.
+2. Sertifikat diambil tiap 10 menit, atau segera saat pengguna menunggu transaksinya sendiri.
 3. Bukti pergantian validator diambil sekali per epoch.
 
-Totalnya ±14 MB/hari jika terus terbuka.
+Totalnya ±12 MB/hari jika terus terbuka.
 
 ## 4. Parameter
 
-Semua nilai ini masuk ke genesis, bukan ditulis mati di kode.
+Semua nilai ini masuk ke genesis, bukan ditulis mati di kode. Kecuali lama slot, semuanya bisa diganti lewat [upgrade](CONSENSUS.md#aturan-yang-bisa-diperbarui) tanpa mengulang jaringan.
 
 | Parameter | Nilai |
 |---|---|
 | Waktu slot | 6 detik |
-| Ukuran blok maks. | 100 KB (termasuk signature) |
+| Ukuran blok maks. | 100 KB (termasuk signature transaksi, tidak termasuk sertifikat) |
 | Kapasitas | 38 transfer per blok, 6,3 TPS. Transaksi pertama sebuah akun membawa public key: ±25 per blok |
 | Gas limit | maks. 30 juta per blok, target 15 juta. Di server: ±100 ms per blok penuh (native) |
 | Harga ukuran | 300 gas per byte (= batas gas dibagi ukuran blok) |
 | Biaya dasar terendah | 10^-9 KISI per gas, jadi satu transfer ±0,0008 KISI |
 | Precompile ML-DSA-44 | 35.000 gas (usul) |
-| Validator | maks. 32, cadangan 8-16 |
-| Finalisasi | tiap 10 blok (sekitar 60 detik atau lebih) |
+| Validator | maks. 32, cadangan 8-16. Jaringan uji: 4 |
+| Finalisasi | setiap blok, biasanya di bawah 2 detik setelah diusulkan |
 | Epoch | devnet 10 menit, testnet publik 6 jam |
 | Checkpoint tepercaya / unbonding | 14 hari / 21 hari (usul) |
 | Desimal KISI | 18 |
@@ -119,49 +119,38 @@ Biaya dasar naik jika blok di atas target dan turun jika di bawahnya, paling ban
 - **Setiap byte dikenai gas.** Yang terbatas di rantai ini adalah ukuran blok. Dengan harga Ethereum, blok yang penuh berisi transfer hanya memakai 5% dari target gas, sehingga biaya justru turun saat jaringan padat.
 - **Slot yang dilewati dihitung sebagai blok kosong.** Tanpa ini, biaya yang terlalu mahal tidak pernah turun: tidak ada transaksi, tidak ada blok, tidak ada perubahan.
 
-Biaya tidak dibakar. 30% masuk kas komunitas dan sisanya ke pengusul blok (dibagi ke semua staker mulai Tahap 5).
+Biaya tidak dibakar. 30% masuk kas komunitas dan sisanya ke pengusul blok (dibagi ke semua staker mulai Tahap 6).
 
 Saldo disimpan sebagai `u128`. Di JavaScript **wajib** `BigInt`, dan di JSON selalu berupa string.
 
 ## 5. Konsensus
 
-- Proof of Stake, set validator berganti per epoch
-- Produksi blok terpisah dari finalisasi (mirip GRANDPA)
-- Finalisasi BFT dua tahap (prevote dan precommit), butuh lebih dari 2/3 bobot
-- Slashing hanya untuk kecurangan (tanda tangan ganda)
-- Offline: kehilangan reward, lalu dikeluarkan dari set
+Aturan lengkapnya ada di **[CONSENSUS.md](CONSENSUS.md)**. Ringkasnya:
 
-**Genesis.** Belum ada coin saat genesis, jadi jaringan mulai dengan validator berizin berbobot sama. Perpindahan ke stake terbuka dilakukan di Tahap 5.
+- **Setiap blok disetujui lebih dari 2/3 validator sebelum dicatat**, jadi blok yang tercatat langsung final. Rantai tidak pernah bercabang dan tidak ada blok yang dibatalkan.
+- Satu slot adalah satu ronde: usul, *prevote*, *precommit*. Aturannya mengikuti Tendermint.
+- Kalau 1/3 validator atau lebih mati, rantai berhenti sampai mereka kembali. Ini pilihan yang disengaja: berhenti, bukan bercabang.
+- Tanpa transaksi tidak ada usulan dan tidak ada suara.
+- Aturan dan daftar validator bisa diganti di slot tertentu tanpa mengulang jaringan.
 
-**Pengusul blok.** Urutan acak berbobot per epoch. Seed-nya hash blok final terakhir dari epoch sebelumnya. Batasan yang diketahui: pengusul terakhir bisa sedikit memengaruhi seed. Diterima untuk testnet.
+Rancangan sebelumnya memisahkan produksi blok dari finalisasi tiap 10 blok (mirip GRANDPA). Itu diganti pada 24 Desember 2026, karena memaksa setiap node, termasuk browser dan nanti EVM, bisa membatalkan blok yang sudah dijalankan.
 
-**Finalisasi.** Yang divoting adalah checkpoint di ketinggian kelipatan 10.
+**Sekarang.** 4 validator berizin dengan bobot sama. Perpindahan ke stake terbuka dilakukan di Tahap 6: set berganti per epoch, urutan pengusul diacak menurut bobot, tanda tangan ganda dihukum, dan validator yang lama mati dikeluarkan dari set.
 
-- Setiap ronde: prevote, lalu precommit jika prevote untuk checkpoint yang sama melewati 2/3.
-- Validator yang sudah precommit terkunci di checkpoint itu sampai melihat lebih dari 2/3 prevote untuk checkpoint lain di ronde yang lebih baru.
-- Timeout naik di setiap ronde yang gagal.
+**Penyebaran blok.** Blok dan usulan dikirim sebagai header dan daftar hash transaksi (*compact block*), lalu penerima meminta transaksi yang belum dimiliki. Mengirim blok utuh memakan 1-2,5 detik per lompatan di jaringan seluler yang buruk.
 
-**Penyebaran blok.** Blok dikirim sebagai header dan daftar hash transaksi (*compact block*), lalu penerima meminta transaksi yang belum dimiliki. Mengirim blok utuh memakan 1-2,5 detik per lompatan di jaringan seluler yang buruk.
-
-**Fork choice.** Rantai terpanjang yang memuat blok final terakhir. Blok final tidak pernah dibatalkan.
-
-**Saat finalisasi macet.** Jika 100 blok belum final, produksi melambat menjadi 1 blok per 60 detik. Finalisasi berhenti jika lebih dari 1/3 bobot offline, dan ini memang pilihan: rantai berhenti final, bukan bercabang.
-
-**Saat tidak ada transaksi.** Slot dilewati dan voting tidak dijalankan. Ini penting: suara menghabiskan ±7 GB per 30 hari walaupun rantai kosong.
-
-Status transaksi: **Pending -> Masuk blok -> Final**. Hal penting menunggu Final.
+Status transaksi: **Menunggu -> Final**.
 
 ### Protokol antar node
 
 Kode: `net/`. Crate ini hanya memutuskan apa yang dikirim, tanpa membuka koneksi atau membaca jam, sehingga kode yang sama dipakai untuk WebSocket, WebRTC, dan simulasi.
 
-- **Perkenalan** memuat hash genesis dan header terbaru **beserta tanda tangan validator**. Tanpa bukti itu, siapa pun bisa mengaku punya rantai lebih panjang, dan validator akan berhenti memproduksi blok untuk menunggunya.
-- **Mengejar ketinggalan:** 16 blok per permintaan dari satu node. Perkenalan juga memuat blok tertua yang masih disimpan, karena browser dan HP melupakan blok lama. Node baru hanya meminta dari node yang masih punya semuanya. Node yang diam lebih dari 10 detik diputus, lalu dicoba node lain.
+- **Perkenalan** memuat hash genesis, sidik jari aturan yang berlaku, dan header terbaru **beserta sertifikatnya**. Tanpa bukti itu, siapa pun bisa mengaku punya rantai lebih panjang, dan validator akan berhenti mengusul untuk menunggunya.
+- **Mengejar ketinggalan:** paling banyak 16 blok per permintaan dari satu node, didahului header dan satu sertifikat yang mengesahkan semuanya. Perkenalan juga memuat blok tertua yang masih disimpan, karena browser dan HP melupakan blok lama. Node baru hanya meminta dari node yang masih punya semuanya. Node yang diam lebih dari 10 detik diputus, lalu dicoba node lain.
 - **Transaksi:** ditawarkan lewat ID, dan hanya diminta dari satu node sekaligus.
 - **Pelanggaran** (tanda tangan palsu, pesan rusak, blok dari masa depan) memutus koneksi dan memblokir IP-nya 10 menit.
-- **Validator yang tertinggal tidak memproduksi blok**, supaya rantai tidak bercabang.
-
-Batasan sampai Tahap 4: node tidak bisa pindah cabang. Jaringan dengan beberapa validator bisa macet jika dua blok muncul bersamaan, jadi untuk sekarang pakai satu validator.
+- **Usulan dan suara** hanya dikirim ke node server. Browser menerima blok yang sudah final beserta sertifikatnya.
+- **Suara yang datang terlalu awal** (untuk blok sesudah berikutnya) ditahan sebentar sampai blok sebelumnya selesai.
 
 ### Node di browser
 
@@ -196,7 +185,7 @@ Kode: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `c
 | Badan (117 byte untuk transfer) | `chain_id`, `nonce`, pengirim, `gas_limit`, `max_fee_per_gas`, `max_tip_per_gas`, aksi | Selamanya |
 | Saksi (2.422 byte) | Signature, dan public key hanya di transaksi pertama sebuah akun | Dipangkas setelah final |
 
-- Aksi: `Call` (transfer atau panggil kontrak), `Create` (deploy kontrak), `RotateKey` (ganti kunci). Aksi staking ditambah di Tahap 5.
+- Aksi: `Call` (transfer atau panggil kontrak), `Create` (deploy kontrak), `RotateKey` (ganti kunci). Aksi staking ditambah di Tahap 6.
 - ID transaksi adalah hash dari badan saja, dan ID itulah yang ditandatangani. Node yang sudah memangkas signature tetap bisa menghitungnya.
 - Setiap transaksi hanya punya satu bentuk byte yang sah. Public key **wajib ada** jika ledger belum mengenalnya, dan **wajib tidak ada** jika sudah, supaya orang lain tidak bisa mengubah ukuran transaksi.
 - `chain_id` dan `nonce` mencegah transaksi dipakai ulang di jaringan lain atau dua kali.
@@ -216,7 +205,7 @@ Kode: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `c
 - **Passkey (web).** Wallet bisa dibuat tanpa password. 24 katanya diturunkan dari rahasia 32 byte di dalam passkey: `SHA3-256(tag, keluaran PRF)`. Lihat [Passkey](#passkey) di bawah.
 - Penurunan kunci: `SHA3-256(tag, seed BIP-39, sig_type, nomor akun, nomor rotasi)`. Tidak ada penurunan dari public key seperti BIP-32, karena ML-DSA tidak mendukungnya dengan aman. Akibatnya kata yang sama **tidak** membuka akun di wallet blockchain lain, dan sebaliknya.
 - Brankas (web dan ekspor file): Argon2id 64 MiB, 3 putaran, lalu XChaCha20-Poly1305. Password minimal 8 karakter. Biaya Argon2 tersimpan di brankas, sehingga bisa dinaikkan nanti tanpa merusak brankas lama.
-- Android: kunci dibungkus Keystore (Tahap 3).
+- Android: kunci dibungkus Keystore (Tahap 9).
 
 `core/` tidak pernah membaca jam atau angka acak. Nilai seperti itu diberikan pemanggil, supaya hasilnya sama di semua target.
 
@@ -262,23 +251,23 @@ Passkey memberi 32 byte rahasia lewat ekstensi PRF dari WebAuthn, dan hanya sete
 
 ## 8. Penyimpanan dan data
 
-Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
+Asumsi: 100 ribu transaksi per hari (±7 per slot, jadi semua slot berisi blok) dan 32 validator.
 
 | Data | Perkiraan |
 |---|---|
-| Transaksi, validator | 7,6 GB per 30 hari |
-| Suara, validator | 7,0 GB per 30 hari |
-| Header dan signature pengusul | 1,2 GB per 30 hari |
-| **Total bersih** | **15,8 GB per 30 hari** |
-| Dengan overhead gossip 1,5-3x | 24-47 GB per 30 hari |
-| Light node yang selalu terbuka | ±0,4 GB per 30 hari |
+| Transaksi | 7,6 GB per 30 hari |
+| Suara, setiap suara sampai sekali | 68 GB per 30 hari |
+| Header | 0,1 GB per 30 hari |
+| Suara dengan 4 validator | 8,5 GB per 30 hari |
+| Disimpan server: sertifikat tiap 16 blok | 1,4 GB per 30 hari, bisa dipangkas |
 | Arsip setelah pruning | ±9 GB per tahun, belum termasuk state |
 
+- **Suara setiap blok lebih mahal** daripada rancangan lama (7 GB, saat finalisasi hanya tiap 10 blok). Untuk server itu masih wajar, tetapi untuk validator di HP terlalu banyak. Sebelum validator HP dibuka, salah satu dari ini harus dipilih: slot lebih panjang, validator lebih sedikit, atau HP hanya menjadi light node.
 - HP validator: sekitar 100-250 MB dengan pruning, **selama jumlah akun di bawah ±100 ribu**. Setiap akun menyimpan public key 1.312 byte, jadi 100 ribu akun sudah ±140 MB.
 - Karena itu pembuatan akun butuh deposit kecil yang kembali saat akun dihapus.
 - Memproses satu blok penuh, termasuk menulis ke SQLite dengan 100 ribu akun: ±9 ms di server.
 - Transaksi yang masih menunggu hanya ada di memori. Jika node mati, pengirim harus mengirim ulang.
-- Suara disebar dengan pola "tawarkan dulu, kirim jika diminta" supaya tidak terkirim berulang.
+- Mulai Tahap 6 suara disebar dengan pola "tawarkan dulu, kirim jika diminta", supaya tidak terkirim berulang.
 
 ## 9. Risiko
 
@@ -286,9 +275,10 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 |---|---|
 | Sybil pada kas komunitas | Batas klaim faucet per perangkat, Turnstile di web |
 | Banyak HP offline | Cadangan validator, node jangkar, pemulihan bobot |
-| Chain split | Satu verifier di semua target, digest hasil dipin di test, `fips204` sebagai pembanding |
+| Chain split | Satu verifier di semua target, digest hasil dipin di test, `fips204` sebagai pembanding, aturan suara dicoba di semua urutan kejadian |
+| 1/3 validator mati | Rantai menunggu, tidak bercabang. Validator tersebar di beberapa penyedia |
 | Bug library kripto | Versi dikunci tepat, `cargo audit` di CI, `sig_type` |
-| `webrtc` berubah atau tidak cocok di HP | Lolos di Chromium ([Tahap 0b](PHASE-0B.md)); dibungkus trait `Transport`, diuji di HP pada Tahap 3 |
+| `webrtc` berubah atau tidak cocok di HP | Lolos di Chromium ([Tahap 0b](PHASE-0B.md)); dibungkus trait `Transport`, diuji di HP bersama APK |
 | Kuota boros | Validator pakai Wi-Fi, pengguna lain light node |
 | Terpusat di server sendiri | Batasi porsi validator milik tim |
 | Play Store menolak | Jalur utama APK langsung (bagian 14) |
@@ -304,22 +294,24 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 | 2 | Ledger 1 node | **Selesai**: state root sama di native, WASM, dan SQLite |
 | 3a | P2P antar node server | **Selesai**: node baru mengejar seluruh rantai, transaksi dan blok menyebar lewat node perantara |
 | 3b | Node di browser | **Selesai**: browser yang hanya punya WebRTC mengejar seluruh rantai dari browser lain, dan wallet web mengirim koin |
-| 3c | APK Android | 2 browser + 1 HP sinkron |
-| 4 | Konsensus dan finalisasi | Simulasi deterministik lulus (node mati, jaringan pecah, validator curang), lalu diulang di jaringan asli |
-| 5 | Staking, reward, kas komunitas | Total emisi simulasi tepat 1B |
-| 6 | Explorer dan testnet publik | Berjalan 30 hari, pemakaian data terukur |
-| 7 | `revm` dan Solidity | Deploy dan panggil kontrak berhasil |
+| 4a | Aturan yang bisa diperbarui | **Selesai**: simulasi melewati upgrade, node lama berhenti rapi lalu menyusul setelah diperbarui |
+| 4b | Banyak validator dan finalisasi | Simulasi deterministik lulus (node mati, jaringan pecah, validator curang), lalu 4 validator asli tetap jalan saat 1 dimatikan |
+| 5 | `revm`, Solidity, dan RPC | ERC-20 dideploy dari web dan terbaca lewat ethers, viem, atau `cast` |
+| 6 | Staking, reward, slashing, faucet | Total emisi simulasi tepat 1B |
+| 7 | Explorer publik, snapshot, Chainlist | Berjalan 30 hari, pemakaian data terukur |
 | 8 | Audit dan evaluasi | Temuan kritis ditutup |
+| 9 | APK Android | 2 browser + 1 HP sinkron |
 
-Tahap 0b ditarik ke depan karena kegagalannya mengubah arsitektur, bukan sekadar kode.
+Tahap 0b ditarik ke depan karena kegagalannya mengubah arsitektur, bukan sekadar kode. APK (dulu 3c) digeser ke akhir pada 24 Desember 2026, dan Solidity (dulu 7) ditarik ke depan, supaya chain stabil dulu.
 
 ## 11. Keputusan yang masih terbuka
 
-Tidak menghambat Tahap 3 dan 4:
+Diputuskan paling lambat di Tahap 6:
 
 - Stake minimum dan besar deposit akun
 - Angka final unbonding dan masa checkpoint
 - Bentuk eksperimen hadiah untuk node non-staker
+- Validator di HP: lihat biaya suara di bagian 8
 
 Harus diputuskan sebelum wallet dirilis ke publik: domain tetap (bagian 15).
 
@@ -455,7 +447,7 @@ Node web harus bisa sinkron ulang jika IndexedDB terhapus. Ini kejadian biasa: S
 
 - Explorer internal: di web (SvelteKit) dan APK, membaca data lokal. Berisi TPS, median harga gas, isi blok, transaksi per menit, blok dan transaksi terbaru, halaman alamat, dan halaman validator. Semua dihitung dari blok yang tersimpan di perangkat, jadi di browser hanya mencakup blok terbaru
 - **Arti angkanya.** TPS dihitung dari slot yang sudah selesai dalam 60 detik terakhir. Median harga gas (biaya dasar + tip) diambil dari ±100 transaksi terakhir, dan ditulis dalam Gwei: 1 Gwei = 0,000000001 KISI
-- **Halaman validator** menampilkan daftar dari genesis: blok, transaksi, dan biaya yang diterima. Blok hanya dibuat jika ada transaksi, jadi tidak ada angka "slot terlewat" sebelum Tahap 4
+- **Halaman validator** menampilkan blok, transaksi, biaya yang diterima, dan blok terakhir yang ia buat atau tanda tangani. Yang tidak muncul di 20 blok terakhir ditandai "Tidak terlihat". Tidak ada angka "slot terlewat", karena slot tanpa transaksi memang kosong
 - Explorer publik: `/explorer`, data dari indexer D1 atau full node
 - Full node: program Rust terpisah (`node/`, perintah `kisinode`) yang memakai `core/`. Menyimpan semua blok, dan state 1.000 blok terakhir
 - API lokal: HTTP + JSON di `127.0.0.1:5474`. Nominal selalu string
@@ -474,7 +466,8 @@ Node web harus bisa sinkron ulang jika IndexedDB terhapus. Ini kejadian biasa: S
 ## 18. Struktur repo
 
 ```
-core/       Rust: consensus, validation, crypto, wallet
+core/       Rust: blocks, transactions, votes, crypto, wallet
+consensus/  Rust: when to vote and what is final, no clock, network or storage
 net/        Rust: peer-to-peer protocol, no sockets
 chain/      Rust: blocks, state and waiting transactions of any node
 node/       Rust: full node, local API, command line wallet
@@ -483,7 +476,7 @@ wasm/       Rust: browser bindings
 web/        SvelteKit site and wallet, and the signaling Worker in web/worker
 docs/       Plan and measurements
 spikes/     Phase 0b risk checks, removed once the real code covers them
-android/    Kotlin app                         (phase 3)
+android/    Kotlin app                         (phase 9)
 ```
 
 ## 19. Identitas merek
@@ -526,10 +519,10 @@ Huruf: Atkinson Hyperlegible Next dan Mono, karena 0/O dan 1/l tidak tertukar. I
 
 Design layar untuk web dan APK sudah disetujui. Yang perlu diingat saat membuatnya:
 
-- **Kisi blok:** satu heksagon untuk satu slot 6 detik. Pengguna melihat kirimannya masuk blok, lalu final. Status "final" baru ditampilkan setelah Tahap 4, karena sebelum itu belum ada finalitas.
+- **Kisi blok:** satu heksagon untuk satu slot 6 detik. Pengguna melihat kirimannya masuk blok, lalu final. Status "final" tampil sejak Tahap 4, karena sebelum itu belum ada finalitas.
 - **Tab utama:** Beranda, Peta, Node, Jelajah. Pengaturan ada di pojok kanan atas.
 - **Peta node** hanya sampai tingkat kota dan hanya memuat node yang mengizinkan. Pengaturannya **mati sejak awal**.
-- **Koin uji** diambil sekali sehari dari kas komunitas (Tahap 5).
+- **Koin uji** diambil sekali sehari dari kas komunitas (Tahap 6).
 - **Menu bawah** ada di semua halaman setelah wallet dibuat, dan lebar semua halaman sama (480 px), termasuk explorer.
 - **Hitung mundur** saat mengirim dihitung dari jadwal slot berikutnya ditambah 1 detik perjalanan, dan ditambah satu slot untuk setiap blok penuh yang mengantre di depan.
 - **Kecepatan node** adalah waktu bolak-balik Ping dan Pong di protokol, diukur tiap 10 detik.

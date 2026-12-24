@@ -1,4 +1,5 @@
 mod bench;
+mod export;
 mod serve;
 mod wallet;
 
@@ -21,28 +22,13 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Membuat jaringan uji baru dengan satu validator.
-    Init {
-        /// Folder data node.
-        dir: PathBuf,
-        /// Wallet yang menjadi validator.
-        #[arg(long)]
-        wallet: PathBuf,
-        /// Alamat yang memegang saldo awal. Bawaannya wallet validator.
-        #[arg(long)]
-        owner: Option<String>,
-        /// Nomor jaringan.
-        #[arg(long, default_value_t = 5474)]
-        chain_id: u64,
-        /// Lama satu slot dalam detik.
-        #[arg(long, default_value_t = 6)]
-        slot_seconds: u64,
-    },
+    /// Membuat jaringan uji baru.
+    Init(serve::InitOptions),
     /// Menjalankan node.
     Run {
         /// Folder data node.
         dir: PathBuf,
-        /// Wallet validator. Tanpa ini, node tidak memproduksi blok.
+        /// Wallet validator. Tanpa ini, node hanya mengikuti.
         #[arg(long)]
         wallet: Option<PathBuf>,
         #[command(flatten)]
@@ -54,8 +40,17 @@ enum Command {
         /// Folder data node. Dibuat jika belum ada.
         #[arg(default_value = "kisinode-data")]
         dir: PathBuf,
+        /// Wallet validator. Tanpa ini, node hanya mengikuti.
+        #[arg(long)]
+        wallet: Option<PathBuf>,
         #[command(flatten)]
         network: NetworkOptions,
+    },
+    /// Mencetak saldo dan nonce semua akun, untuk `init --state` di jaringan baru.
+    /// Node-nya harus sedang mati.
+    Export {
+        /// Folder data node.
+        dir: PathBuf,
     },
     /// Mengukur jaringan: mengirim ke banyak alamat baru, lalu balik lagi.
     Bench(bench::Options),
@@ -101,19 +96,18 @@ impl NetworkOptions {
 
 pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Init {
-            dir,
-            wallet,
-            owner,
-            chain_id,
-            slot_seconds,
-        } => serve::init(&dir, &wallet, owner.as_deref(), chain_id, slot_seconds),
+        Command::Init(options) => serve::init(&options),
         Command::Run {
             dir,
             wallet,
             network,
         } => serve::run(&dir, wallet.as_deref(), network.listen, network.config()),
-        Command::Join { dir, network } => serve::join(&dir, network.listen, network.config()),
+        Command::Join {
+            dir,
+            wallet,
+            network,
+        } => serve::join(&dir, wallet.as_deref(), network.listen, network.config()),
+        Command::Export { dir } => export::run(&dir),
         Command::Bench(options) => bench::run(&options),
         Command::Wallet(command) => wallet::run(command),
     }

@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Subcommand;
-use kisi_chain::{Position, suggested_fee, transfer};
+use kisi_chain::{Position, genesis_file, suggested_fee, transfer};
 use kisi_core::{
     Address, Amount, Rules, Transaction,
     wallet::{Account, MIN_PASSWORD_CHARS, SeedPhrase, Vault, VaultError, VaultRandomness},
@@ -39,6 +39,8 @@ pub enum Command {
         #[command(flatten)]
         api: Api,
     },
+    /// Menampilkan kunci publik, untuk didaftarkan sebagai validator.
+    Key { file: PathBuf },
     /// Mengirim KISI.
     Send {
         file: PathBuf,
@@ -63,6 +65,10 @@ pub fn run(command: Command) -> Result<()> {
         Command::Create { file } => create(&file),
         Command::Restore { file } => restore(&file),
         Command::Show { file, api } => show(&file, &api),
+        Command::Key { file } => {
+            println!("{}", genesis_file::key_to_text(&open(&file)?.public_key()));
+            Ok(())
+        }
         Command::Send {
             file,
             to,

@@ -41,7 +41,8 @@ export const en: Messages = {
 		useHere: 'Use this tab',
 		crashedTitle: 'The node has stopped',
 		crashed: 'Something unexpected happened. Your coins are safe, because the network keeps them.',
-		reload: 'Reload'
+		reload: 'Reload',
+		outdated: 'The network already uses a new version. Reload, so that this node can take part again.'
 	},
 	passkey: {
 		create: 'Create a wallet with a passkey',
@@ -167,7 +168,7 @@ export const en: Messages = {
 		id: 'Transaction ID',
 		time: 'Time',
 		notFound: 'This device does not know the transaction.',
-		finality: 'This version has no finality yet. It comes with a network of many validators.',
+		finality: 'Final. More than two thirds of the validators have accepted the block, so nobody can undo this transaction.',
 		pending: 'Waiting',
 		value: 'Amount',
 		fee: 'Fee',
@@ -276,10 +277,13 @@ export const en: Messages = {
 		proposed: 'Blocks made',
 		transactions: 'Transactions included',
 		earned: 'Fees earned',
-		newest: 'Newest block',
+		lastSeen: 'Last seen in block',
+		missing: 'Not seen',
+		quorum: (n) => `${n} votes accept a block`,
 		howTitle: 'How it works',
 		how: [
-			'Validators take turns to make blocks, one turn per slot. All other nodes check the result, yours included.',
+			'Validators take turns to propose blocks, one turn per slot. The others check the block and vote. It is recorded, and final at once, when more than two thirds agree.',
+			'If one validator is down, its turn is skipped and the others go on. If a third or more are down, the chain waits until they are back. No coins are ever lost because of that.',
 			'Blocks are only made if there are transactions. So a long time without blocks does not mean that a validator is down.',
 			'The list of validators was fixed when the network started. Signing up by staking comes in a later phase.'
 		]
@@ -297,7 +301,12 @@ export const en: Messages = {
 		gasOf: (used, limit) => `${used} of ${limit} million`,
 		baseFee: 'Base fee',
 		fees: 'Total fees',
-		after: (n) => (n === '0' ? 'Included, newest block' : `Included, ${n} blocks since`),
+		after: (n) => (n === '0' ? 'Final, newest block' : `Final, ${n} blocks since`),
+		signers: 'Accepted by',
+		signersOf: (signed, all) => `${signed} of ${all} validators`,
+		provenBy: (height) => `Through block ${height}`,
+		validatorsRoot: 'Validators root',
+		version: 'Version of the rules',
 		slot: 'Slot',
 		count: 'Number of transactions',
 		value: 'Total sent',
@@ -307,7 +316,7 @@ export const en: Messages = {
 		transactionsRoot: 'Transactions root',
 		witnessRoot: 'Signatures root',
 		signedWith: 'Algorithm',
-		proofNote: 'Each root is a fingerprint. Changing a single digit in this block would change its root, and the signature of the proposer would no longer fit.',
+		proofNote: 'Each root is a fingerprint. Changing a single digit in this block would change its ID, and the signatures of the validators would no longer fit.',
 		proof: 'Proof',
 		id: 'Block ID',
 		root: 'State root',
@@ -403,7 +412,7 @@ export const en: Messages = {
 		frequent: 'Common questions',
 		questions: [
 			['What do the hexagons mean?', 'One hexagon is one slot, which is 6 seconds of the network. Filled means that there is a block, violet that the block holds a transaction of yours, and dim that nothing happened at that time.'],
-			['When is my transfer recorded?', 'Usually within 6 to 12 seconds. If you close the tab before that, it continues when you open Kisinode again.'],
+			['When is my transfer recorded?', 'Usually within 2 to 10 seconds, and it cannot be undone from then on. If you close the tab before that, it continues when you open Kisinode again.'],
 			['I lost my device. What now?', 'Open Kisinode on another device, choose "I have 24 words" and type your notes. Without the 24 words, nobody can restore the wallet.'],
 			['Why does the node have to catch up?', 'A node in the browser stops when you close the tab. When you open it again, it fetches the blocks it missed and checks them one by one.'],
 			['Is KISI worth money?', 'No. KISI is a test coin for learning, and the network may start over at any time.']

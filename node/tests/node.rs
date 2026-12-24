@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, path::Path};
 
 use kisi_chain::{Changes, PoolError, RecentStore, Storage, SubmitError, genesis_file};
 use kisi_core::{
-    Action, Address, Amount, Genesis, Rules, Transaction, TransactionBody, TransactionError,
+    Action, Address, Amount, ChainSpec, Genesis, Rules, Transaction, TransactionBody,
+    TransactionError, Upgrade,
     block::Block,
     crypto::SecretKey,
     ledger::{InvalidTransaction, verify_block},
@@ -27,24 +28,38 @@ fn genesis() -> Genesis {
         start_time: 1_800_000_000,
         rules: Rules::default(),
         community_pool: POOL,
-        validators: vec![validator().public_key()],
+        validators: vec![validator().public_key()].into(),
         balances: vec![
             (account(0).address(), "1000".parse().unwrap()),
             (account(1).address(), "1000".parse().unwrap()),
         ],
+        nonces: vec![],
     }
 }
 
+fn spec() -> ChainSpec {
+    ChainSpec::new(genesis(), vec![]).unwrap()
+}
+
+/// A validator that decides alone.
 fn node() -> Node {
-    Node::with_store(genesis(), Store::in_memory().unwrap()).unwrap()
+    let mut node = Node::with_store(spec(), Store::in_memory().unwrap()).unwrap();
+    node.vote_with(validator(), [0; 32]).unwrap();
+    node
 }
 
 fn open(genesis: Genesis, path: &Path) -> anyhow::Result<Node> {
-    Node::with_store(genesis, Store::open(path)?)
+    let spec = ChainSpec::new(genesis, vec![])?;
+    let mut node = Node::with_store(spec, Store::open(path)?)?;
+    node.vote_with(validator(), [0; 32])?;
+    Ok(node)
 }
 
 fn produce(node: &mut Node, slot: u64) -> Option<Block> {
-    node.produce(slot, &validator(), &[0; 32]).unwrap()
+    let before = node.tip().height;
+    node.tick(slot, true).unwrap();
+    let height = node.tip().height;
+    (height > before).then(|| node.store().block(height).unwrap().unwrap())
 }
 
 fn transfer(sender: &Account, nonce: u64, value: &str) -> Transaction {
@@ -80,14 +95,14 @@ fn sqlite_and_memory_agree_on_every_block() {
     grow(&mut node, 30);
 
     let mut memory = MemoryStore::default();
-    let (mut parent, update) = kisi_core::ledger::genesis_block(node.genesis(), &memory).unwrap();
+    let (mut parent, update) = kisi_core::ledger::genesis_block(node.spec(), &memory).unwrap();
     memory.write(update);
     let mut follower = self::node();
     for height in 1..=30 {
         let block = node.store().block(height).unwrap().unwrap();
-        let update = verify_block(node.genesis(), &parent, &memory, &block).unwrap();
+        let update = verify_block(node.spec(), &parent, &memory, &block).unwrap();
         memory.write(update);
-        follower.import(&block).unwrap();
+        follower.import(&block, None).unwrap();
         parent = block.header;
     }
     assert_eq!(parent, *node.tip());
@@ -114,16 +129,16 @@ fn a_browser_continues_from_what_it_has_saved() {
     for height in 1..=40 {
         // Closes the tab after every single block
         let store = RecentStore::load(me, KEPT, disk.clone());
-        let mut browser = kisi_chain::Node::with_store(genesis(), store).unwrap();
+        let mut browser = kisi_chain::Node::with_store(spec(), store).unwrap();
         assert_eq!(browser.tip().height, height - 1);
         let block = server.store().block(height).unwrap().unwrap();
-        browser.import(&block).unwrap();
+        browser.import(&block, None).unwrap();
         browser.store_mut().prune_state(height).unwrap();
         save(&mut disk, browser.store_mut().take_changes());
         assert_eq!(browser.store_mut().take_changes(), Changes::new());
     }
     let store = RecentStore::load(me, KEPT, disk.clone());
-    let browser = kisi_chain::Node::with_store(genesis(), store).unwrap();
+    let browser = kisi_chain::Node::with_store(spec(), store).unwrap();
     assert_eq!(browser.tip(), server.tip());
     assert_eq!(browser.store().first_block().unwrap(), 33);
     assert_eq!(browser.account(me).unwrap(), server.account(me).unwrap());
@@ -137,10 +152,11 @@ fn a_browser_continues_from_what_it_has_saved() {
     // Another network or damaged data must not go unnoticed
     let mut other = genesis();
     other.start_time += 1;
+    let other = ChainSpec::new(other, vec![]).unwrap();
     let load = |disk| RecentStore::load(me, KEPT, disk);
     assert!(kisi_chain::Node::with_store(other, load(disk.clone())).is_err());
     disk.retain(|key, _| key[0] != 2);
-    assert!(kisi_chain::Node::with_store(genesis(), load(disk)).is_err());
+    assert!(kisi_chain::Node::with_store(spec(), load(disk)).is_err());
 }
 
 #[test]
@@ -154,11 +170,11 @@ fn a_transaction_is_kept_until_a_block_includes_it() {
     txs.iter().rev().for_each(|tx| store.keep_waiting(tx));
     assert_eq!(store.kept_waiting().unwrap(), txs);
 
-    let mut browser = kisi_chain::Node::with_store(genesis(), store).unwrap();
+    let mut browser = kisi_chain::Node::with_store(spec(), store).unwrap();
     server.submit(txs[0].clone()).unwrap();
     server.submit(txs[1].clone()).unwrap();
     let block = produce(&mut server, 1).unwrap();
-    browser.import(&block).unwrap();
+    browser.import(&block, None).unwrap();
     assert_eq!(browser.store().kept_waiting().unwrap(), txs[2..]);
     browser.store_mut().drop_waiting(&txs[2].body.id());
     assert_eq!(browser.store().kept_waiting().unwrap(), []);
@@ -212,11 +228,11 @@ fn pruning_keeps_the_latest_state_usable() {
 
     // Replays the chain into a store that forgets everything but one version
     let mut store = Store::in_memory().unwrap();
-    let (mut parent, update) = kisi_core::ledger::genesis_block(node.genesis(), &store).unwrap();
+    let (mut parent, update) = kisi_core::ledger::genesis_block(node.spec(), &store).unwrap();
     store.append_genesis(&parent, update).unwrap();
     for block in &blocks {
-        let update = verify_block(node.genesis(), &parent, &store, block).unwrap();
-        store.append(block, update).unwrap();
+        let update = verify_block(node.spec(), &parent, &store, block).unwrap();
+        store.append(block, None, update).unwrap();
         store.prune_state(block.header.height).unwrap();
         parent = block.header.clone();
     }
@@ -230,7 +246,8 @@ fn pruning_keeps_the_latest_state_usable() {
     assert_eq!(values, 6);
     assert!(all_values > 100);
 
-    let mut pruned = Node::with_store(genesis(), store).unwrap();
+    let mut pruned = Node::with_store(spec(), store).unwrap();
+    pruned.vote_with(validator(), [0; 32]).unwrap();
     grow(&mut pruned, 3);
     assert_eq!(pruned.tip().height, height + 3);
 }
@@ -296,14 +313,60 @@ fn a_waiting_rotation_changes_the_expected_key() {
 }
 
 #[test]
-fn no_block_without_transactions_or_out_of_turn() {
+fn no_block_without_transactions_or_by_a_stranger() {
     let mut node = node();
     assert!(produce(&mut node, 1).is_none());
     node.submit(transfer(&account(0), 0, "1")).unwrap();
-    let stranger = SecretKey::ml_dsa_44(&[1; 32]);
-    assert!(node.produce(1, &stranger, &[0; 32]).unwrap().is_none());
+    node.vote_with(SecretKey::ml_dsa_44(&[1; 32]), [0; 32])
+        .unwrap();
+    assert!(!node.is_validator());
+    assert!(produce(&mut node, 2).is_none());
     assert_eq!(node.waiting(), 1);
-    assert!(produce(&mut node, 1).is_some());
+    node.vote_with(validator(), [0; 32]).unwrap();
+    assert!(produce(&mut node, 2).is_some());
+}
+
+/// One of four validators, which can vote but not decide.
+fn one_of_four(path: &Path) -> Node {
+    let keys = (0..4).map(|i| SecretKey::ml_dsa_44(&[0xaa + i; 32]).public_key());
+    let mut genesis = genesis();
+    genesis.validators = keys.collect::<Vec<_>>().into();
+    open(genesis, path).unwrap()
+}
+
+/// The disk has to know about a vote before anyone else does.
+#[test]
+fn a_validator_remembers_its_vote_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chain.sqlite");
+    let mut node = one_of_four(&path);
+    node.submit(transfer(&account(0), 0, "1")).unwrap();
+    // Slot 4 belongs to validator 0
+    assert!(produce(&mut node, 4).is_none());
+    let first = node.round_block();
+    assert!(first.is_some());
+    drop(node);
+
+    // The same slot, but other transactions. A second proposal or vote would be
+    // proof of fraud
+    let mut node = one_of_four(&path);
+    node.submit(transfer(&account(1), 0, "1")).unwrap();
+    assert!(produce(&mut node, 4).is_none());
+    assert_eq!(node.round_block(), None);
+    produce(&mut node, 8);
+    assert!(node.round_block().is_some_and(|new| Some(new) != first));
+}
+
+/// Every sixteenth certificate proves all blocks before it.
+#[test]
+fn only_some_certificates_are_kept() {
+    let mut node = node();
+    grow(&mut node, 35);
+    let kept = (0..=35).filter(|height| node.store().certificate(*height).unwrap().is_some());
+    assert_eq!(kept.collect::<Vec<_>>(), [16, 32, 35]);
+    let signers = (1..=35).map(|height| node.store().signers(height).unwrap());
+    assert!(signers.into_iter().all(|signers| signers == Some(vec![0])));
+    assert_eq!(node.certified_tip().unwrap().unwrap().0, *node.tip());
 }
 
 #[test]
@@ -313,4 +376,40 @@ fn a_genesis_file_keeps_the_hash() {
     let json = genesis_file::to_json(&original).unwrap();
     assert_eq!(genesis_file::parse(&json).unwrap().hash(), original.hash());
     assert!(genesis_file::parse(&json.replace("gas_target", "gas_tarjet")).is_err());
+    assert!(!json.contains("nonces"));
+
+    original.nonces = vec![(account(0).address(), 3)];
+    let json = genesis_file::to_json(&original).unwrap();
+    assert_eq!(genesis_file::parse(&json).unwrap(), original);
+}
+
+#[test]
+fn upgrades_are_read_from_a_file() {
+    let key = genesis_file::key_to_text(&validator().public_key());
+    let json = format!(
+        r#"[
+            {{"slot": 5, "validators": ["{key}"]}},
+            {{"slot": 9, "rules": {{
+                "slot_seconds": 6, "max_block_len": 100000, "gas_limit": 30000000,
+                "gas_target": 15000000, "gas_per_byte": 300,
+                "min_base_fee": "0.000000001", "community_percent": 30
+            }}}}
+        ]"#
+    );
+    let expected = [
+        Upgrade {
+            slot: 5,
+            rules: None,
+            validators: Some(vec![validator().public_key()].into()),
+        },
+        Upgrade {
+            slot: 9,
+            rules: Some(Rules::default()),
+            validators: None,
+        },
+    ];
+    assert_eq!(genesis_file::parse_upgrades(&json).unwrap(), expected);
+    assert_eq!(genesis_file::parse_upgrades("[]").unwrap(), []);
+    // A typo must not silently leave out a rule
+    assert!(genesis_file::parse_upgrades(&json.replace("rules", "rule")).is_err());
 }

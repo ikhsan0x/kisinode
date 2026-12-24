@@ -1,15 +1,20 @@
-use std::{net::SocketAddr, path::Path, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use kisi_chain::{genesis_file, hex};
-use kisi_core::{Address, Amount, Genesis, Rules, crypto::SecretKey, crypto::tagged_hash};
+use kisi_chain::genesis_file;
+use kisi_core::{Address, ChainSpec, Genesis, Rules, crypto::tagged_hash};
 use kisinode::{Explain, Node, SharedNode, Store, api, network, random, unix_time};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::wallet;
+use super::{export::Accounts, wallet};
 
 const GENESIS_FILE: &str = "genesis.json";
+/// Optional, for networks other than the public one.
+const UPGRADES_FILE: &str = "upgrades.json";
 const DATABASE_FILE: &str = "chain.sqlite";
 
 /// The public test network, exactly as the website uses it.
@@ -18,45 +23,88 @@ const PUBLIC_NETWORK: &str = include_str!("../../../web/static/network.json");
 #[derive(Deserialize)]
 struct PublicNetwork {
     genesis: Box<RawValue>,
+    upgrades: Box<RawValue>,
     nodes: Vec<String>,
+}
+
+fn public_network() -> Result<PublicNetwork> {
+    Ok(serde_json::from_str(PUBLIC_NETWORK)?)
 }
 
 /// Starting balance of the only account in a new test network.
 const INITIAL_BALANCE: &str = "1000000";
 
-pub fn init(
-    dir: &Path,
-    wallet: &Path,
-    owner: Option<&str>,
+#[derive(clap::Args)]
+pub struct InitOptions {
+    /// Folder data node.
+    dir: PathBuf,
+    /// Wallet yang menjadi validator.
+    #[arg(long, required_unless_present = "validators")]
+    wallet: Option<PathBuf>,
+    /// Kunci publik validator lain, dari `kisinode wallet key`. Boleh diulang.
+    #[arg(long = "validator", value_name = "KUNCI")]
+    validators: Vec<String>,
+    /// Alamat yang memegang saldo awal. Bawaannya wallet validator.
+    #[arg(long, required_unless_present_any = ["wallet", "state"])]
+    owner: Option<String>,
+    /// Saldo dan nonce dari jaringan lama, hasil `kisinode export`.
+    #[arg(long, conflicts_with = "owner")]
+    state: Option<PathBuf>,
+    /// Nomor jaringan.
+    #[arg(long, default_value_t = 5474)]
     chain_id: u64,
+    /// Lama satu slot dalam detik.
+    #[arg(long, default_value_t = 6)]
     slot_seconds: u64,
-) -> Result<()> {
-    let path = dir.join(GENESIS_FILE);
+}
+
+pub fn init(options: &InitOptions) -> Result<()> {
+    let path = options.dir.join(GENESIS_FILE);
     ensure!(!path.exists(), "{} sudah ada", path.display());
+    let owner = options.owner.as_deref().map(str::parse::<Address>);
     let owner = owner
-        .map(|text| text.parse::<Address>())
         .transpose()
         .map_err(|error| anyhow!(error.explain()))?;
-    let account = wallet::open(wallet)?;
-    let owner = owner.unwrap_or_else(|| account.address());
-    let balance: Amount = INITIAL_BALANCE.parse()?;
+    let account = options.wallet.as_deref().map(wallet::open).transpose()?;
+    let own_key = account.iter().map(|account| Ok(account.public_key()));
+    let keys = options.validators.iter();
+    let keys = keys.map(|key| genesis_file::key_from_text(key).context("kunci validator salah"));
+    let validators = own_key.chain(keys).collect::<Result<Vec<_>>>()?;
+
+    let (balances, nonces) = match &options.state {
+        Some(state) => {
+            let accounts = Accounts::read(state)?;
+            (accounts.balances()?, accounts.nonces()?)
+        }
+        None => {
+            let owner = owner.or(account.map(|account| account.address()));
+            let owner = owner.context("pakai --owner atau --wallet")?;
+            println!("Saldo awal {INITIAL_BALANCE} KISI untuk {owner}");
+            (vec![(owner, INITIAL_BALANCE.parse()?)], Vec::new())
+        }
+    };
     let genesis = Genesis {
-        chain_id,
+        chain_id: options.chain_id,
         start_time: unix_time().as_secs(),
         rules: Rules {
-            slot_seconds,
+            slot_seconds: options.slot_seconds,
             ..Rules::default()
         },
         community_pool: community_pool(),
-        validators: vec![account.public_key()],
-        balances: vec![(owner, balance)],
+        validators: validators.into(),
+        balances,
+        nonces,
     };
-    genesis.check()?;
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(&path, genesis_file::to_json(&genesis)?)
+    let json = genesis_file::to_json(&genesis)?;
+    let count = genesis.validators.keys().len();
+    ChainSpec::new(genesis, vec![])?;
+    std::fs::create_dir_all(&options.dir)?;
+    std::fs::write(&path, json)
         .with_context(|| format!("tidak bisa menulis {}", path.display()))?;
-    println!("Jaringan uji dibuat di {}", dir.display());
-    println!("Saldo awal {balance} KISI untuk {owner}");
+    println!(
+        "Jaringan uji dengan {count} validator dibuat di {}",
+        options.dir.display()
+    );
     Ok(())
 }
 
@@ -67,13 +115,20 @@ fn community_pool() -> Address {
 }
 
 /// Runs a node of the public test network, which needs no preparation.
-pub fn join(dir: &Path, listen: SocketAddr, mut network: network::Config) -> Result<()> {
-    let public: PublicNetwork = serde_json::from_str(PUBLIC_NETWORK)?;
+pub fn join(
+    dir: &Path,
+    wallet: Option<&Path>,
+    listen: SocketAddr,
+    mut network: network::Config,
+) -> Result<()> {
+    let public = public_network()?;
     let genesis = genesis_file::parse(public.genesis.get())?;
     let path = dir.join(GENESIS_FILE);
     if path.exists() {
+        // An older file may be unreadable by now, which means the same
+        let same = read_genesis(&path).is_ok_and(|found| found.hash() == genesis.hash());
         ensure!(
-            read_genesis(&path)?.hash() == genesis.hash(),
+            same,
             "{} berisi jaringan lain. Pakai folder lain",
             dir.display()
         );
@@ -86,7 +141,7 @@ pub fn join(dir: &Path, listen: SocketAddr, mut network: network::Config) -> Res
     if network.peers.is_empty() {
         network.peers = public.nodes;
     }
-    run(dir, None, listen, network)
+    run(dir, wallet, listen, network)
 }
 
 fn read_genesis(path: &Path) -> Result<Genesis> {
@@ -95,25 +150,53 @@ fn read_genesis(path: &Path) -> Result<Genesis> {
     genesis_file::parse(&json).with_context(|| format!("isi {} salah", path.display()))
 }
 
+/// The rules of the network in this folder. For the public one, new versions of
+/// this program bring the upgrades with them.
+fn read_spec(dir: &Path) -> Result<ChainSpec> {
+    let genesis = read_genesis(&dir.join(GENESIS_FILE))?;
+    let public = public_network()?;
+    let path = dir.join(UPGRADES_FILE);
+    let upgrades = if genesis.hash() == genesis_file::parse(public.genesis.get())?.hash() {
+        genesis_file::parse_upgrades(public.upgrades.get())?
+    } else if path.exists() {
+        let json = std::fs::read_to_string(&path)?;
+        genesis_file::parse_upgrades(&json)
+            .with_context(|| format!("isi {} salah", path.display()))?
+    } else {
+        Vec::new()
+    };
+    ChainSpec::new(genesis, upgrades).with_context(|| format!("isi {} salah", dir.display()))
+}
+
+pub fn open(dir: &Path) -> Result<Node> {
+    let spec = read_spec(dir)?;
+    Node::with_store(spec, Store::open(&dir.join(DATABASE_FILE))?)
+}
+
 pub fn run(
     dir: &Path,
     wallet: Option<&Path>,
     listen: SocketAddr,
     network: network::Config,
 ) -> Result<()> {
-    let genesis = read_genesis(&dir.join(GENESIS_FILE))?;
     let key = wallet.map(wallet::open).transpose()?.map(|a| a.into_key());
-    let node = Node::with_store(genesis, Store::open(&dir.join(DATABASE_FILE))?)?;
+    let mut node = open(dir)?;
     println!("Blok terbaru: {}", node.tip().height);
-    tokio::runtime::Runtime::new()?.block_on(serve(node, key, listen, network))
+    let total = node.validators().keys().len();
+    if let Some(key) = key {
+        node.vote_with(key, random())?;
+        if node.is_validator() {
+            println!("Node ini salah satu dari {total} validator.");
+        } else {
+            println!("Wallet ini bukan validator di jaringan ini, jadi node hanya mengikuti.");
+        }
+    } else {
+        println!("Tanpa wallet validator, node ini hanya mengikuti {total} validator.");
+    }
+    tokio::runtime::Runtime::new()?.block_on(serve(node, listen, network))
 }
 
-async fn serve(
-    node: Node,
-    key: Option<SecretKey>,
-    listen: SocketAddr,
-    network: network::Config,
-) -> Result<()> {
+async fn serve(node: Node, listen: SocketAddr, network: network::Config) -> Result<()> {
     let node = SharedNode::new(node);
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -123,8 +206,7 @@ async fn serve(
     let server = axum::serve(listener, api::router(node.clone()));
     tokio::select! {
         result = server => result?,
-        result = network::run(node.clone(), network) => result?,
-        result = produce_blocks(node, key) => result?,
+        result = network::run(node, network) => result?,
         () = asked_to_stop() => println!("Berhenti."),
     }
     Ok(())
@@ -146,49 +228,4 @@ async fn asked_to_stop() {
     }
     #[cfg(not(unix))]
     let _ = interrupt.await;
-}
-
-/// Tries to produce a block at the start of every slot. Only returns on errors,
-/// after which the node cannot trust its own storage anymore.
-async fn produce_blocks(node: SharedNode, key: Option<SecretKey>) -> Result<()> {
-    let Some(key) = key else {
-        println!("Tanpa wallet validator: node ini tidak memproduksi blok.");
-        return std::future::pending().await;
-    };
-    let key = std::sync::Arc::new(key);
-    loop {
-        // In its own statement, or the node stays locked while this sleeps
-        let wait = until_next_slot(node.lock().genesis());
-        tokio::time::sleep(wait).await;
-        // A block on top of an old one would start a second branch
-        if node.is_syncing() {
-            continue;
-        }
-        let (node, key) = (node.clone(), key.clone());
-        let block = tokio::task::spawn_blocking(move || {
-            let mut node = node.lock();
-            match node.genesis().slot_at(unix_time().as_secs()) {
-                Some(slot) => node.produce(slot, &key, &random()),
-                None => Ok(None),
-            }
-        })
-        .await??;
-        if let Some(block) = block {
-            println!(
-                "Blok {} dengan {} transaksi: {}",
-                block.header.height,
-                block.transactions.len(),
-                hex(&block.header.id())
-            );
-        }
-    }
-}
-
-fn until_next_slot(genesis: &Genesis) -> Duration {
-    let now = unix_time();
-    let next = match genesis.slot_at(now.as_secs()) {
-        Some(slot) => genesis.slot_time(slot + 1),
-        None => genesis.start_time,
-    };
-    Duration::from_secs(next).saturating_sub(now)
 }

@@ -2,21 +2,26 @@ use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
     ChainView, Fee, Node, OwnTransaction, PoolError, Position, RecentStore, Storage, SubmitError,
-    explorer::{BlockSummary, Explorer, gas_price, paid_fee, receiver},
+    explorer::{BlockSummary, Explorer, gas_price, paid_fee, receiver, signers},
     genesis_file, hex, suggested_fee, transfer, transfer_gas, unhex,
 };
 use kisi_core::{
-    Action, Address, Amount, Transaction, TransactionBody,
+    Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionBody,
     block::Block,
     crypto::{Hash, PublicKey, Signature},
     ledger::{InvalidTransaction, intrinsic_gas, split_fees},
     wallet::{Account, SeedPhrase},
 };
-use kisi_net::{DisconnectReason, Engine, Output, PeerId};
+use kisi_net::{BATCH, DisconnectReason, Engine, Output, PeerId};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::{exactly, fail, wallet};
+
+/// A validator that neither built nor signed any of this many blocks is probably
+/// offline. One of four that works misses them all in one of 300 cases, even if
+/// its signatures always come too late.
+const MISSING_AFTER: u64 = 20;
 
 /// How many key changes to try when looking for the current key of an account.
 const MAX_ROTATIONS: u32 = 32;
@@ -61,6 +66,9 @@ struct Status {
     /// Peer and milliseconds until it answers.
     latencies: Vec<(PeerId, u64)>,
     syncing: bool,
+    /// Whether the network follows rules that this version of the site does not
+    /// know. It has to be loaded again then.
+    outdated: bool,
     waiting: usize,
     /// Changes whenever `history` does.
     history_version: u64,
@@ -108,8 +116,17 @@ struct BlockDetails {
     state_root: String,
     transactions_root: String,
     witness_root: String,
-    signature: String,
+    /// Fingerprint of the list of validators.
+    validators_root: String,
+    /// Version of the rules.
+    version: u32,
     proposer: String,
+    /// Validators whose signatures arrived with the block, and how many decided.
+    /// Nobody if this node learned from a later block that this one is final.
+    signers: Vec<String>,
+    validators: usize,
+    /// The block whose signatures prove this one, usually itself.
+    proven_by: u64,
     bytes: usize,
     gas_used: u64,
     base_fee: String,
@@ -195,6 +212,10 @@ struct ValidatorView {
     earned: String,
     /// Height and Unix time of its newest block.
     newest: Option<(u64, u64)>,
+    /// The same for the newest block that it built or signed.
+    last_seen: Option<(u64, u64)>,
+    /// Whether it had a chance to appear since then, and did not.
+    missing: bool,
     /// Whether the current slot is its turn.
     turn: bool,
 }
@@ -213,22 +234,31 @@ struct Place {
 impl WebNode {
     /// Continues from stored entries, given as an array of `[key, value]`. Fails
     /// with `damaged` if they are unusable, and the page has to start over.
+    /// `genesis` and `upgrades` are the parts of `network.json` with these names.
     /// Needs 16 random bytes.
     #[wasm_bindgen(constructor)]
     pub fn new(
         genesis: &str,
+        upgrades: &str,
         address: &str,
         entries: Vec<Array>,
         random: &[u8],
     ) -> Result<Self, JsError> {
-        let genesis = genesis_file::parse(genesis).map_err(|_| fail("bad_genesis"))?;
+        let spec = genesis_file::parse(genesis)
+            .and_then(|genesis| {
+                Ok(ChainSpec::new(
+                    genesis,
+                    genesis_file::parse_upgrades(upgrades)?,
+                )?)
+            })
+            .map_err(|_| fail("bad_genesis"))?;
         let address = wallet::parse_address(address)?;
         let bytes = |value: JsValue| Uint8Array::from(value).to_vec();
         let entries = entries
             .into_iter()
             .map(|entry| (bytes(entry.get(0)), bytes(entry.get(1))));
         let store = RecentStore::load(address, RecentStore::MAX_BLOCKS, entries);
-        let mut node = Node::with_store(genesis, store).map_err(|_| fail("damaged"))?;
+        let mut node = Node::with_store(spec, store).map_err(|_| fail("damaged"))?;
         for tx in node.store().kept_waiting().map_err(storage_error)? {
             let id = tx.body.id();
             match node.submit(tx) {
@@ -238,7 +268,7 @@ impl WebNode {
                 Err(_) => node.store_mut().drop_waiting(&id),
             }
         }
-        let engine = Engine::new(exactly(random)?, &ChainView::at(&mut node, 0));
+        let engine = Engine::new(exactly(random)?, false, &ChainView::at(&mut node, 0));
         Ok(Self {
             node,
             engine,
@@ -318,7 +348,7 @@ impl WebNode {
             nonce: pending.next_nonce,
             first: pending.key.is_none(),
         };
-        let rules = &self.node.genesis().rules;
+        let rules = self.next_rules();
         let tx = transfer(&account, position, rules, (to, value), self.fee()?, &random);
         let id = self.node.submit(tx.clone()).map_err(submit_error)?;
         self.node.store_mut().keep_waiting(&tx);
@@ -332,12 +362,13 @@ impl WebNode {
         let pending = self.pending()?;
         let balance = node.account(self.address).map_err(storage_error)?.balance;
         let available = balance.checked_sub(pending.reserved).unwrap_or_default();
-        let gas = transfer_gas(&genesis.rules, pending.key.is_none());
+        let rules = self.next_rules();
+        let gas = transfer_gas(rules, pending.key.is_none());
         let Fee { max, tip: extra } = self.fee()?;
         let price = node.base_fee().checked_add(extra).unwrap_or(max);
         let highest_fee = max.checked_mul(gas).unwrap_or(Amount::TOTAL_SUPPLY);
         json(&Status {
-            network: hex(&genesis.hash()),
+            network: hex(&node.spec().hash()),
             chain_id: genesis.chain_id,
             height: tip.height,
             time: genesis.slot_time(tip.slot),
@@ -346,13 +377,14 @@ impl WebNode {
             peers: self.engine.peer_count(),
             latencies: self.engine.latencies().collect(),
             syncing: self.is_syncing(),
+            outdated: node.is_outdated(),
             waiting: node.waiting(),
             history_version: node.store().own_version(),
             start_time: genesis.start_time,
             slot_seconds: genesis.rules.slot_seconds,
-            max_block_len: genesis.rules.max_block_len,
-            gas_limit: genesis.rules.gas_limit,
-            community_percent: genesis.rules.community_percent,
+            max_block_len: rules.max_block_len,
+            gas_limit: rules.gas_limit,
+            community_percent: rules.community_percent,
             address: self.address.to_string(),
             balance: balance.to_string(),
             available: available.to_string(),
@@ -447,7 +479,7 @@ impl WebNode {
             peak: activity.peak,
             median_gas_price: price.unwrap_or(self.node.base_fee()).to_string(),
             minutes: activity.minutes,
-            validators: genesis.validators.len(),
+            validators: self.node.validators().keys().len(),
         })
     }
 
@@ -456,17 +488,22 @@ impl WebNode {
         self.explorer.update(&self.node).map_err(storage_error)?;
         let genesis = self.node.genesis();
         let slot = genesis.slot_at((unix / 1_000.0) as u64).unwrap_or(0);
-        let turn = Address::from_first_key(genesis.proposer(slot));
+        let turn = self.node.validators().proposer_address(slot);
         let blocks = self.explorer.blocks();
-        let validators = self.explorer.validators(genesis).into_iter();
-        let validators = validators.map(|validator| ValidatorView {
+        let at = |height: Option<u64>| {
+            let height = height?;
+            Some((height, genesis.slot_time(blocks.get(&height)?.slot)))
+        };
+        let tip = self.node.tip().height;
+        let validators = self.explorer.validators(self.node.validators());
+        let validators = validators.into_iter().map(|validator| ValidatorView {
             address: validator.address.to_string(),
             blocks: validator.blocks,
             transactions: validator.transactions,
             earned: validator.earned.to_string(),
-            newest: validator
-                .newest
-                .and_then(|height| Some((height, genesis.slot_time(blocks.get(&height)?.slot)))),
+            newest: at(validator.newest),
+            last_seen: at(validator.last_seen),
+            missing: tip - validator.last_seen.unwrap_or(0) >= MISSING_AFTER,
             turn: validator.address == turn,
         });
         json(&validators.collect::<Vec<_>>())
@@ -475,37 +512,52 @@ impl WebNode {
     /// `null` if the block is unknown or no longer on this device.
     pub fn block(&self, height: f64) -> Result<String, JsError> {
         let block = self.node.store().block(height as u64);
-        let block = block.map_err(storage_error)?;
-        json(&block.map(|block| {
-            let header = &block.header;
-            let rules = &self.node.genesis().rules;
-            let summary = BlockSummary::of(&block, rules);
-            let (community, proposer) = split_fees(rules, summary.fees).unwrap_or_default();
-            let values = block.transactions.iter().map(|tx| tx.body.action.value());
-            let value = values.fold(Amount::ZERO, |sum, value| {
-                sum.checked_add(value).unwrap_or(sum)
-            });
-            BlockDetails {
-                height: header.height,
-                id: hex(&header.id()),
-                slot: header.slot,
-                time: self.node.genesis().slot_time(header.slot),
-                parent: hex(&header.parent),
-                state_root: hex(&header.state_root),
-                transactions_root: hex(&header.transactions_root),
-                witness_root: hex(&header.witness_root),
-                signature: signature_hex(&block.signature),
-                proposer: header.proposer.to_string(),
-                bytes: summary.bytes,
-                gas_used: header.gas_used,
-                base_fee: header.base_fee.to_string(),
-                fees: summary.fees.to_string(),
-                proposer_fees: proposer.to_string(),
-                community_fees: community.to_string(),
-                value: value.to_string(),
-                transactions: self.transactions_of(&block),
-            }
-        }))
+        let Some(block) = block.map_err(storage_error)? else {
+            return json(&None::<BlockDetails>);
+        };
+        let header = &block.header;
+        let rules = self.node.spec().rules_at(header.slot);
+        let summary = BlockSummary::of(&block, rules);
+        let (community, proposer) = split_fees(rules, summary.fees).unwrap_or_default();
+        let values = block.transactions.iter().map(|tx| tx.body.action.value());
+        let value = values.fold(Amount::ZERO, |sum, value| {
+            sum.checked_add(value).unwrap_or(sum)
+        });
+        let signers = signers(&self.node, header).map_err(storage_error)?;
+        let validators = self
+            .node
+            .spec()
+            .validators_with_root(&header.validators_root);
+        let proven_by = if signers.is_empty() {
+            let next = header.height.next_multiple_of(BATCH);
+            next.min(self.node.tip().height)
+        } else {
+            header.height
+        };
+        json(&BlockDetails {
+            height: header.height,
+            id: hex(&header.id()),
+            slot: header.slot,
+            time: self.node.genesis().slot_time(header.slot),
+            parent: hex(&header.parent),
+            state_root: hex(&header.state_root),
+            transactions_root: hex(&header.transactions_root),
+            witness_root: hex(&header.witness_root),
+            validators_root: hex(&header.validators_root),
+            version: header.version,
+            proposer: header.proposer.to_string(),
+            signers: signers.iter().map(Address::to_string).collect(),
+            validators: validators.map_or(0, |set| set.keys().len()),
+            proven_by,
+            bytes: summary.bytes,
+            gas_used: header.gas_used,
+            base_fee: header.base_fee.to_string(),
+            fees: summary.fees.to_string(),
+            proposer_fees: proposer.to_string(),
+            community_fees: community.to_string(),
+            value: value.to_string(),
+            transactions: self.transactions_of(&block),
+        })
     }
 
     /// Transactions of the user, newest first. Waiting ones come at the top.
@@ -535,12 +587,12 @@ impl WebNode {
         let address = wallet::parse_address(address)?;
         let account = self.node.account(address).map_err(storage_error)?;
         let genesis = self.node.genesis();
-        let mut keys = genesis.validators.iter();
+        let mut validators = self.node.validators().addresses();
         json(&AccountView {
             address: address.to_string(),
             balance: account.balance.to_string(),
             nonce: account.nonce,
-            role: if keys.any(|key| Address::from_first_key(key) == address) {
+            role: if validators.any(|validator| validator == address) {
                 Some("validator")
             } else {
                 (address == genesis.community_pool).then_some("community")
@@ -582,6 +634,11 @@ impl WebNode {
         letters.into_iter().collect()
     }
 
+    /// Rules for a transaction that is sent now.
+    fn next_rules(&self) -> &Rules {
+        self.node.spec().rules_at(self.node.tip().slot + 1)
+    }
+
     fn is_syncing(&self) -> bool {
         self.engine.best_height() > self.node.tip().height
     }
@@ -617,7 +674,10 @@ impl WebNode {
 
     fn describe(&self, body: &TransactionBody, place: Option<Place>) -> TransactionView {
         let genesis = self.node.genesis();
-        let fee = place.and_then(|at| paid_fee(body, at.base_fee, at.len, &genesis.rules));
+        let fee = place.and_then(|at| {
+            let rules = self.node.spec().rules_at(at.slot);
+            paid_fee(body, at.base_fee, at.len, rules)
+        });
         let price = place.and_then(|at| gas_price(body, at.base_fee));
         TransactionView {
             id: hex(&body.id()),
@@ -677,11 +737,15 @@ impl WebNode {
         len: usize,
         place: Option<Place>,
     ) -> TransactionDetails {
+        let spec = self.node.spec();
         TransactionDetails {
             view: self.describe(body, place),
             chain_id: body.chain_id,
             bytes: len,
-            gas_used: intrinsic_gas(&self.node.genesis().rules, len),
+            gas_used: intrinsic_gas(
+                place.map_or(self.next_rules(), |at| spec.rules_at(at.slot)),
+                len,
+            ),
             gas_limit: body.gas_limit,
             max_fee: body.max_fee_per_gas.to_string(),
             max_tip: body.max_tip_per_gas.to_string(),
@@ -731,6 +795,7 @@ fn output_to_js(output: Output) -> Array {
                 DisconnectReason::Duplicate => "duplicate",
                 DisconnectReason::Timeout => "timeout",
                 DisconnectReason::OtherBranch => "other_branch",
+                DisconnectReason::OtherRules => "other_rules",
                 DisconnectReason::Misbehaved(_) => "misbehaved",
             };
             Array::of2(&peer(id), &reason.into())

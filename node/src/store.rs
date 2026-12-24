@@ -1,24 +1,28 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use kisi_chain::Storage;
+use kisi_chain::{Storage, keeps_certificate};
 use kisi_core::{
     Transaction, TransactionBody,
     block::{Block, Header},
+    consensus::Certificate,
     crypto::{Hash, PublicKey, Signature},
     state::{StateStore, StateUpdate},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction as SqlTransaction, params};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
     CREATE TABLE blocks (
         height INTEGER PRIMARY KEY,
         id BLOB NOT NULL UNIQUE,
         header BLOB NOT NULL,
-        signature BLOB -- NULL for block 0
+        signers BLOB -- NULL if the block came without a certificate
     );
+    CREATE TABLE certificates (height INTEGER PRIMARY KEY, certificate BLOB NOT NULL);
+    -- One row: what this validator must not forget about its votes
+    CREATE TABLE ballot (id INTEGER PRIMARY KEY CHECK (id = 0), data BLOB NOT NULL);
     CREATE TABLE transactions (
         id BLOB PRIMARY KEY,
         height INTEGER NOT NULL,
@@ -68,9 +72,9 @@ impl Store {
 
     fn prepare(db: Connection) -> Result<Self> {
         db.pragma_update(None, "journal_mode", "WAL")?;
-        // Wait for the disk on every commit. A validator that forgets its last
-        // block after a power cut could sign a second one for the same slot,
-        // which looks like fraud and gets punished
+        // Wait for the disk on every commit. A validator that forgets its last vote
+        // after a power cut could vote for another block, which looks like fraud
+        // and helps to split the network
         db.pragma_update(None, "synchronous", "FULL")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
             0i64 => db.execute_batch(&format!(
@@ -141,9 +145,18 @@ impl Storage for Store {
             .transpose()
     }
 
-    fn signature(&self, height: u64) -> Result<Option<Signature>> {
+    fn certificate(&self, height: u64) -> Result<Option<Certificate>> {
         self.db
-            .prepare_cached("SELECT signature FROM blocks WHERE height = ?")?
+            .prepare_cached("SELECT certificate FROM certificates WHERE height = ?")?
+            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .optional()?
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
+    fn signers(&self, height: u64) -> Result<Option<Vec<u16>>> {
+        self.db
+            .prepare_cached("SELECT signers FROM blocks WHERE height = ?")?
             .query_row([sql(height)?], |row| row.get::<_, Option<Vec<u8>>>(0))
             .optional()?
             .flatten()
@@ -152,14 +165,8 @@ impl Storage for Store {
     }
 
     fn block(&self, height: u64) -> Result<Option<Block>> {
-        let row = self
-            .db
-            .prepare_cached("SELECT header, signature FROM blocks WHERE height = ?")?
-            .query_row([sql(height)?], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
-            })
-            .optional()?;
-        let Some((header, Some(signature))) = row else {
+        // Everybody can build block 0, so nobody asks for it
+        let Some(header) = self.header(height)?.filter(|_| height > 0) else {
             return Ok(None);
         };
         let mut query = self.db.prepare_cached(
@@ -181,9 +188,8 @@ impl Storage for Store {
             });
         }
         Ok(Some(Block {
-            header: decode(&header)?,
+            header,
             transactions,
-            signature: decode(&signature)?,
         }))
     }
 
@@ -198,9 +204,19 @@ impl Storage for Store {
         Ok(sql.commit()?)
     }
 
-    fn append(&mut self, block: &Block, update: StateUpdate) -> Result<()> {
+    fn append(
+        &mut self,
+        block: &Block,
+        certificate: Option<&Certificate>,
+        update: StateUpdate,
+    ) -> Result<()> {
         let tx = self.db.transaction()?;
-        insert_block(&tx, &block.header, Some(&block.signature))?;
+        insert_block(&tx, &block.header, certificate)?;
+        let previous = block.header.height.saturating_sub(1);
+        if !keeps_certificate(previous) {
+            tx.prepare_cached("DELETE FROM certificates WHERE height = ?")?
+                .execute([sql(previous)?])?;
+        }
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO transactions (id, height, position, body, witness)
@@ -237,20 +253,37 @@ impl Storage for Store {
         tx.execute("DELETE FROM stale_values WHERE version <= ?", [oldest])?;
         Ok(tx.commit()?)
     }
+
+    fn ballot(&self) -> Result<Option<Vec<u8>>> {
+        let mut query = self.db.prepare_cached("SELECT data FROM ballot")?;
+        Ok(query.query_row([], |row| row.get(0)).optional()?)
+    }
+
+    fn save_ballot(&mut self, ballot: &[u8]) -> Result<()> {
+        self.db
+            .prepare_cached("INSERT OR REPLACE INTO ballot (id, data) VALUES (0, ?)")?
+            .execute([ballot])?;
+        Ok(())
+    }
 }
 
 fn insert_block(
     tx: &SqlTransaction<'_>,
     header: &Header,
-    signature: Option<&Signature>,
+    certificate: Option<&Certificate>,
 ) -> Result<()> {
-    tx.prepare_cached("INSERT INTO blocks (height, id, header, signature) VALUES (?, ?, ?, ?)")?
+    let signers = certificate.map(|c| c.signers().collect::<Vec<u16>>());
+    tx.prepare_cached("INSERT INTO blocks (height, id, header, signers) VALUES (?, ?, ?, ?)")?
         .execute(params![
             sql(header.height)?,
             header.id(),
             borsh::to_vec(header)?,
-            signature.map(borsh::to_vec).transpose()?,
+            signers.map(|signers| borsh::to_vec(&signers)).transpose()?,
         ])?;
+    if let Some(certificate) = certificate {
+        tx.prepare_cached("INSERT INTO certificates (height, certificate) VALUES (?, ?)")?
+            .execute(params![sql(header.height)?, borsh::to_vec(certificate)?])?;
+    }
     Ok(())
 }
 

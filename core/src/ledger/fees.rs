@@ -1,7 +1,7 @@
 use crate::{
     Amount,
     block::Header,
-    genesis::{Genesis, Rules},
+    genesis::{ChainSpec, Rules},
 };
 
 /// Gas of the cheapest possible transaction, apart from its bytes.
@@ -24,8 +24,8 @@ pub fn split_fees(rules: &Rules, fees: Amount) -> Option<(Amount, Amount)> {
 }
 
 /// Base fee of a block in `slot` on top of `parent`.
-pub fn next_base_fee(genesis: &Genesis, parent: &Header, slot: u64) -> Amount {
-    let rules = &genesis.rules;
+pub fn next_base_fee(spec: &ChainSpec, parent: &Header, slot: u64) -> Amount {
+    let rules = spec.rules_at(slot);
     let mut fee = adjust(rules, parent.base_fee, parent.gas_used);
     // Skipped slots count as empty blocks. Otherwise a fee that nobody is willing
     // to pay would never fall again: no transactions, no blocks, no change
@@ -44,7 +44,7 @@ fn adjust(rules: &Rules, fee: Amount, gas_used: u64) -> Amount {
     let target = u128::from(rules.gas_target);
     let used = u128::from(gas_used);
     let units = fee.units();
-    // Genesis::check bounds the rules, and nobody could pay fees anywhere near
+    // ChainSpec::new bounds the rules, and nobody could pay fees anywhere near
     // the point where this saturates
     let change = |distance: u128| units.saturating_mul(distance) / target / MAX_CHANGE;
     let next = if used > target {

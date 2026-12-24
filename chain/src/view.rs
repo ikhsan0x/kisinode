@@ -2,12 +2,13 @@ use anyhow::Result;
 use kisi_core::{
     Transaction,
     block::{Block, Header},
-    crypto::{Hash, Signature},
-    ledger::{BlockError, InvalidTransaction, verify_header, verify_proposer},
+    consensus::{Certificate, Vote},
+    crypto::Hash,
+    ledger::{BlockError, InvalidTransaction},
 };
-use kisi_net::{Chain, ImportError, TransactionVerdict};
+use kisi_net::{Chain, ImportError, Message, NewProposal, Relevance, TransactionVerdict};
 
-use crate::{Node, Storage, SubmitError};
+use crate::{Node, Storage, SubmitError, round::check_certificate};
 
 /// A node at one moment in time, as the network engine sees it.
 pub struct ChainView<'a, S> {
@@ -22,64 +23,127 @@ impl<'a, S: Storage> ChainView<'a, S> {
         Self { node, now }
     }
 
-    fn check_time(&self, header: &Header) -> Result<(), ImportError> {
-        // One slot of tolerance, since no two clocks agree exactly
-        let current = self.node.genesis().slot_at(self.now).unwrap_or(0);
-        if header.slot > current + 1 {
-            return Err(ImportError::Invalid("block from the future".into()));
-        }
-        Ok(())
+    fn slot(&self) -> u64 {
+        self.node.genesis().slot_at(self.now).unwrap_or(0)
     }
-}
 
-fn import_error(error: BlockError) -> ImportError {
-    match error {
-        BlockError::Storage(error) => ImportError::Storage(error),
-        BlockError::WrongParent => ImportError::OtherBranch,
-        error => ImportError::Invalid(error.to_string()),
+    /// The validators have accepted something that this node does not understand.
+    fn outdated(&mut self) -> ImportError {
+        self.node.outdated = true;
+        ImportError::OtherRules
     }
 }
 
 impl<S: Storage> Chain for ChainView<'_, S> {
     fn genesis(&self) -> Hash {
-        self.node.genesis().hash()
+        self.node.spec().hash()
+    }
+
+    fn rules(&self) -> Hash {
+        self.node.spec().fingerprint(self.slot())
     }
 
     fn tip(&self) -> &Header {
         self.node.tip()
     }
 
+    fn header(&self, height: u64) -> Result<Option<Header>> {
+        self.node.store().header(height)
+    }
+
     fn block(&self, height: u64) -> Result<Option<Block>> {
-        if height > self.node.tip().height {
-            return Ok(None);
-        }
         self.node.store().block(height)
+    }
+
+    fn block_with_id(&self, id: &Hash) -> Result<Option<Block>> {
+        if let Some(block) = self.node.round.candidate(id) {
+            return Ok(Some(block.clone()));
+        }
+        let tip = self.node.tip().height;
+        for height in (tip.saturating_sub(2)..=tip).rev() {
+            let header = self.header(height)?;
+            if header.is_some_and(|header| header.id() == *id) {
+                return self.block(height);
+            }
+        }
+        Ok(None)
     }
 
     fn first_block(&self) -> Result<u64> {
         self.node.store().first_block()
     }
 
-    fn signed_tip(&self) -> Result<Option<(Header, Signature)>> {
-        let tip = self.node.tip();
-        let signature = self.node.store().signature(tip.height)?;
-        Ok(signature.map(|signature| (tip.clone(), signature)))
+    fn certified_tip(&self) -> Result<Option<(Header, Certificate)>> {
+        self.node.certified_tip()
     }
 
-    fn check_signature(&self, header: &Header, signature: &Signature) -> Result<(), ImportError> {
-        self.check_time(header)?;
-        verify_proposer(self.node.genesis(), header, signature).map_err(import_error)
+    fn certificate(&self, height: u64) -> Result<Option<Certificate>> {
+        self.node.store().certificate(height)
     }
 
-    fn check_header(&self, header: &Header, signature: &Signature) -> Result<(), ImportError> {
-        self.check_time(header)?;
-        let node = &self.node;
-        verify_header(node.genesis(), node.tip(), header, signature).map_err(import_error)
+    fn check_final(
+        &mut self,
+        header: &Header,
+        certificate: &Certificate,
+    ) -> Result<(), ImportError> {
+        // One slot of tolerance, since no two clocks agree exactly
+        if header.slot.max(certificate.slot) > self.slot() + 1 {
+            return Err(ImportError::Invalid("block from the future".into()));
+        }
+        let spec = self.node.spec();
+        check_certificate(spec, header, certificate)?;
+        if header.version != spec.version_at(header.slot) {
+            return Err(self.outdated());
+        }
+        Ok(())
     }
 
-    fn import(&mut self, block: &Block) -> Result<(), ImportError> {
-        self.check_time(&block.header)?;
-        self.node.import(block).map_err(import_error)
+    fn import(
+        &mut self,
+        block: &Block,
+        certificate: Option<&Certificate>,
+    ) -> Result<(), ImportError> {
+        match self.node.import(block, certificate) {
+            Ok(()) => Ok(()),
+            Err(BlockError::Storage(error)) => Err(ImportError::Storage(error)),
+            Err(BlockError::WrongParent) => Err(ImportError::OtherBranch),
+            // The peer has changed the transactions
+            Err(error @ BlockError::WrongRoot) => Err(ImportError::Invalid(error.to_string())),
+            // More than two thirds of the validators found it valid
+            Err(_) => Err(self.outdated()),
+        }
+    }
+
+    fn tick(&mut self, behind: bool) -> Result<()> {
+        let genesis = self.node.genesis();
+        let Some(slot) = genesis.slot_at(self.now) else {
+            return Ok(());
+        };
+        // The others need the second half of the slot to vote
+        let elapsed = self.now.saturating_sub(genesis.slot_time(slot));
+        let in_time = elapsed * 2 <= genesis.rules.slot_seconds;
+        let outdated = self.node.is_outdated();
+        self.node.tick(slot, in_time && !behind && !outdated)
+    }
+
+    fn check_proposal(&self, new: &NewProposal) -> Result<Relevance, ImportError> {
+        self.node.check_proposal(new)
+    }
+
+    fn consider(&mut self, new: NewProposal, block: Block) -> Result<()> {
+        self.node.consider(new, block)
+    }
+
+    fn vote(&mut self, vote: Vote) -> Result<Relevance, ImportError> {
+        self.node.add_vote(vote)
+    }
+
+    fn round(&self) -> Vec<Message> {
+        self.node.round.messages(self.node.tip().height + 1)
+    }
+
+    fn take_outbox(&mut self) -> Vec<Message> {
+        std::mem::take(&mut self.node.outbox)
     }
 
     fn waiting(&self, id: &Hash) -> Option<&Transaction> {

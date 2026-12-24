@@ -22,6 +22,8 @@ export interface Status {
 	/** Milliseconds until a peer answers. Missing until it was measured. */
 	latencies: [peer: number, ms: number][];
 	syncing: boolean;
+	/** The network follows rules that this version of the site does not know. */
+	outdated: boolean;
 	waiting: number;
 	/** Changes whenever the history does. */
 	historyVersion: number;
@@ -78,8 +80,17 @@ export interface BlockDetails {
 	stateRoot: string;
 	transactionsRoot: string;
 	witnessRoot: string;
-	signature: string;
+	/** Fingerprint of the list of validators. */
+	validatorsRoot: string;
+	/** Version of the rules. */
+	version: number;
 	proposer: string;
+	/** Validators whose signatures arrived with the block, and how many decided.
+	 * Nobody if this node learned from a later block that this one is final. */
+	signers: string[];
+	validators: number;
+	/** The block whose signatures prove this one, usually itself. */
+	provenBy: number;
 	bytes: number;
 	gasUsed: number;
 	baseFee: string;
@@ -141,6 +152,10 @@ export interface ValidatorView {
 	earned: string;
 	/** Height and Unix time of its newest block. */
 	newest: [height: number, time: number] | null;
+	/** The same for the newest block that it built or signed. */
+	lastSeen: [height: number, time: number] | null;
+	/** Whether it had a chance to appear since then, and did not. */
+	missing: boolean;
 	/** Whether the current slot is its turn. */
 	turn: boolean;
 }
@@ -148,7 +163,7 @@ export interface ValidatorView {
 /** What the page can ask the worker to do. Every call may fail with a code. */
 export interface NodeApi {
 	/** Opens the storage. Resolves to the wallet, if there is one. */
-	open(genesis: string): WalletInfo | null;
+	open(genesis: string, upgrades: string): WalletInfo | null;
 	newPhrase(): string;
 	checkPhrase(words: string): void;
 	suggestWords(prefix: string): string[];

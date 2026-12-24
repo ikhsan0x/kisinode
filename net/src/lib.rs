@@ -8,6 +8,7 @@ mod engine;
 mod message;
 
 pub use engine::{
-    Chain, DisconnectReason, Engine, ImportError, Output, PeerId, TransactionVerdict,
+    BATCH, Chain, DisconnectReason, Engine, ImportError, Output, PeerId, Relevance,
+    TransactionVerdict,
 };
-pub use message::{Hello, MAX_MESSAGE_LEN, Message, NewBlock};
+pub use message::{Hello, MAX_MESSAGE_LEN, Message, NewBlock, NewProposal};

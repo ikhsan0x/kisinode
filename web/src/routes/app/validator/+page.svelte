@@ -20,7 +20,11 @@
 		<Tiles
 			columns={2}
 			tiles={[
-				{ label: t().validator.active, value: formatInteger(validators.value.length) },
+				{
+					label: t().validator.active,
+					value: formatInteger(validators.value.length),
+					note: t().validator.quorum(Math.floor((validators.value.length * 2) / 3) + 1)
+				},
 				{ label: t().validator.slot, value: t().common.seconds(status.slotSeconds) },
 				{ label: t().validator.counted, value: formatInteger(blocks) },
 				{
@@ -35,7 +39,11 @@
 				<div class="head">
 					<Hexagon kind="b" size={22} />
 					<h2>{t().validator.number(i + 1)}</h2>
-					{#if validator.turn}<span class="turn small">{t().validator.turn}</span>{/if}
+					{#if validator.missing}
+						<span class="state missing small">{t().validator.missing}</span>
+					{:else if validator.turn}
+						<span class="state small">{t().validator.turn}</span>
+					{/if}
 				</div>
 				<p class="address"><AddressLink address={validator.address} copy /></p>
 				<dl class="numeric">
@@ -57,13 +65,13 @@
 						<dd>{formatAmount(validator.earned)} KISI</dd>
 					</div>
 					<div>
-						<dt class="small muted">{t().validator.newest}</dt>
+						<dt class="small muted">{t().validator.lastSeen}</dt>
 						<dd>
-							{#if validator.newest}
-								<a href="{resolve('/app/blok')}?n={validator.newest[0]}">
-									{formatInteger(validator.newest[0])}
+							{#if validator.lastSeen}
+								<a href="{resolve('/app/blok')}?n={validator.lastSeen[0]}">
+									{formatInteger(validator.lastSeen[0])}
 								</a>
-								<span class="muted">{formatAgo(validator.newest[1], app.now)}</span>
+								<span class="muted">{formatAgo(validator.lastSeen[1], app.now)}</span>
 							{:else}
 								–
 							{/if}
@@ -94,12 +102,16 @@
 		font-weight: 600;
 	}
 
-	.turn {
+	.state {
 		margin-left: auto;
 		padding: 2px 9px;
 		border-radius: 7px;
 		background: var(--cell);
 		font-weight: 600;
+	}
+
+	.missing {
+		color: var(--red);
 	}
 
 	.address {

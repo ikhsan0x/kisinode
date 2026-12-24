@@ -1,23 +1,28 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kisi_core::{
     Transaction,
     block::{Block, Header},
-    crypto::{Hash, Signature},
+    consensus::{Certificate, Vote},
+    crypto::{Hash, sha3_256},
 };
 
-use crate::message::{Hello, Message, NewBlock};
+use crate::message::{Hello, Message, NewBlock, NewProposal};
 
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 
-/// Blocks per request while catching up.
-const BATCH: u8 = 16;
+/// Most blocks per request while catching up. Every node keeps the certificates
+/// of the heights that this divides, so a request always ends at one of them.
+pub const BATCH: u64 = 16;
 /// Ids or transactions per message. A thousand ids are 32 KB.
 const MAX_IDS: usize = 1_000;
 /// Transactions per answer. Each has at most 64 KB, but a normal one 2.5 KB.
 const MAX_ANSWER_BYTES: usize = 128 * 1024;
 /// Remembered ids per peer. Forgetting one only costs a repeated offer.
 const MAX_KNOWN: usize = 10_000;
+/// Messages that may wait until this node has the block before. Enough for two
+/// slots with all votes of 32 validators.
+const MAX_EARLY: usize = 256;
 /// Invalid transactions a peer may send. Some are normal, because two nodes can
 /// be a block apart. Recovers by one per second.
 const MAX_BAD_TRANSACTIONS: u32 = 100;
@@ -41,20 +46,45 @@ pub type PeerId = u64;
 /// What the engine needs from the node it runs in.
 pub trait Chain {
     fn genesis(&self) -> Hash;
+    /// Fingerprint of the rules that apply now.
+    fn rules(&self) -> Hash;
     fn tip(&self) -> &Header;
+    fn header(&self, height: u64) -> anyhow::Result<Option<Header>>;
     /// A block with all transactions, or `None` if it is not available.
     fn block(&self, height: u64) -> anyhow::Result<Option<Block>>;
+    /// One of the newest blocks, or one that is being decided.
+    fn block_with_id(&self, id: &Hash) -> anyhow::Result<Option<Block>>;
     /// Every block from this height up to the tip is available.
     fn first_block(&self) -> anyhow::Result<u64>;
-    /// The tip with its signature, or `None` if there is only block 0.
-    fn signed_tip(&self) -> anyhow::Result<Option<(Header, Signature)>>;
-    /// Checks that a validator signed this header, and that it is not from the
-    /// future. Says nothing about the blocks before it.
-    fn check_signature(&self, header: &Header, signature: &Signature) -> Result<(), ImportError>;
-    /// Like `check_signature`, but the header also has to follow the tip.
-    fn check_header(&self, header: &Header, signature: &Signature) -> Result<(), ImportError>;
-    /// Checks and stores the block after the tip.
-    fn import(&mut self, block: &Block) -> Result<(), ImportError>;
+    /// Newest block that comes with a certificate, or `None` without any.
+    fn certified_tip(&self) -> anyhow::Result<Option<(Header, Certificate)>>;
+    fn certificate(&self, height: u64) -> anyhow::Result<Option<Certificate>>;
+    /// Checks that the validators have accepted this block, and that it is not
+    /// from the future. Says nothing about the blocks before it.
+    fn check_final(
+        &mut self,
+        header: &Header,
+        certificate: &Certificate,
+    ) -> Result<(), ImportError>;
+    /// Checks and stores the block after the tip. It is known to be final.
+    fn import(
+        &mut self,
+        block: &Block,
+        certificate: Option<&Certificate>,
+    ) -> Result<(), ImportError>;
+
+    /// Called several times per second. `behind` tells whether other nodes have
+    /// blocks that this one lacks.
+    fn tick(&mut self, behind: bool) -> anyhow::Result<()>;
+    /// Checks everything about a proposal that does not need its transactions.
+    fn check_proposal(&self, new: &NewProposal) -> Result<Relevance, ImportError>;
+    /// Handles a proposal that passed `check_proposal`, with its block.
+    fn consider(&mut self, new: NewProposal, block: Block) -> anyhow::Result<()>;
+    fn vote(&mut self, vote: Vote) -> Result<Relevance, ImportError>;
+    /// The current proposal and votes, for a validator that has just connected.
+    fn round(&self) -> Vec<Message>;
+    /// Own proposals and votes since the last call.
+    fn take_outbox(&mut self) -> Vec<Message>;
 
     /// A transaction that waits for a block.
     fn waiting(&self, id: &Hash) -> Option<&Transaction>;
@@ -69,8 +99,11 @@ pub trait Chain {
 pub enum ImportError {
     /// No honest node would send this.
     Invalid(String),
-    /// Belongs to another branch of the chain.
+    /// Does not fit to the blocks of this node, although it is final. Must never
+    /// happen unless a third of the validators cheat.
     OtherBranch,
+    /// Follows rules that this node does not know.
+    OtherRules,
     /// The storage failed. The node has to stop.
     Storage(anyhow::Error),
 }
@@ -83,6 +116,16 @@ pub enum TransactionVerdict {
     /// An earlier transaction of the same sender has not arrived yet.
     TooEarly,
     Invalid,
+}
+
+/// What to do with a proposal or vote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relevance {
+    /// Valid and new, so others may need it too.
+    New,
+    NotNeeded,
+    /// About the block after the next one. Matters soon.
+    Early,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,8 +145,10 @@ pub enum DisconnectReason {
     /// Connected to ourselves, or a second time to the same node.
     Duplicate,
     Timeout,
-    /// The peer follows another branch. Phase 4 decides which one wins.
+    /// The peer has other final blocks. See [`ImportError::OtherBranch`].
     OtherBranch,
+    /// One of the two nodes has to be updated.
+    OtherRules,
     /// The peer broke the protocol or sent something invalid.
     Misbehaved(String),
 }
@@ -111,11 +156,18 @@ pub enum DisconnectReason {
 /// Keeps one node in step with its peers.
 pub struct Engine {
     node: [u8; 16],
+    /// See [`Hello::votes`].
+    votes: bool,
     peers: BTreeMap<PeerId, Peer>,
     /// Blocks being downloaded to catch up.
     download: Option<Download>,
-    /// A new block that still lacks some transactions.
-    assembly: Option<Assembly>,
+    /// A new block and a proposal that still lack some transactions.
+    new_block: Option<Assembly<NewBlock>>,
+    proposal: Option<Assembly<NewProposal>>,
+    /// Proposals and votes that need the next block first, and the height of this
+    /// node when the last one came.
+    early: Vec<(PeerId, Message)>,
+    early_height: u64,
     /// Transactions on their way, and when to give up on them. Keeps the node
     /// from requesting the same one from every peer that offers it.
     requested: BTreeMap<Hash, u64>,
@@ -135,7 +187,10 @@ struct Peer {
     /// When to ask for all its waiting transactions. Happens only while this node
     /// is up to date, since it cannot judge them otherwise.
     ask_waiting: Option<u64>,
-    /// Transactions that it has, so there is no point in offering them.
+    /// Whether it wants proposals and votes.
+    votes: bool,
+    /// Transactions, proposals and votes that it has, so there is no point in
+    /// sending them.
     known: BTreeSet<Hash>,
     connected_at: u64,
     last_heard: u64,
@@ -150,17 +205,93 @@ struct Peer {
 
 struct Download {
     peer: PeerId,
-    next: u64,
-    last: u64,
+    /// Headers of the blocks that still have to arrive, and the proof for them.
+    /// `None` until that arrives.
+    proven: Option<(VecDeque<Header>, Certificate)>,
     deadline: u64,
 }
 
-struct Assembly {
+/// A block whose transactions are being collected. `T` is the message that
+/// announced it.
+struct Assembly<T> {
     peer: PeerId,
-    header: Header,
-    signature: Signature,
+    announced: T,
+    id: Hash,
     transactions: Vec<Option<Transaction>>,
+    /// Whether all of them were requested, instead of only the missing ones.
+    everything: bool,
     deadline: u64,
+}
+
+/// A message that names the transactions of a block.
+trait Announcement {
+    fn parts(&self) -> (&Header, &[Hash]);
+}
+
+impl Announcement for NewBlock {
+    fn parts(&self) -> (&Header, &[Hash]) {
+        (&self.header, &self.transactions)
+    }
+}
+
+impl Announcement for NewProposal {
+    fn parts(&self) -> (&Header, &[Hash]) {
+        (&self.header, &self.transactions)
+    }
+}
+
+impl<T: Announcement> Assembly<T> {
+    /// Starts with the transactions that this node already has.
+    fn new(peer: PeerId, announced: T, chain: &impl Chain, now: u64) -> Self {
+        let (header, ids) = announced.parts();
+        Self {
+            peer,
+            id: header.id(),
+            transactions: ids.iter().map(|id| chain.waiting(id).cloned()).collect(),
+            everything: false,
+            deadline: now + ANSWER_TIMEOUT_MS,
+            announced,
+        }
+    }
+
+    /// Fills the gaps with an answer from the peer.
+    fn fill(&mut self, answer: Vec<Transaction>) -> Result<(), Failure> {
+        let mut gaps = self.transactions.iter_mut().filter(|tx| tx.is_none());
+        for tx in answer {
+            let gap = gaps
+                .next()
+                .ok_or_else(|| misbehaved("more transactions than requested"))?;
+            *gap = Some(tx);
+        }
+        match gaps.next() {
+            Some(_) => Err(misbehaved("fewer transactions than requested")),
+            None => Ok(()),
+        }
+    }
+
+    /// The finished block, or the positions of the transactions to ask for.
+    fn collect(&mut self) -> Result<Result<Block, Vec<u16>>, Failure> {
+        let header = self.announced.parts().0;
+        let transactions: Vec<_> = self.transactions.iter().flatten().cloned().collect();
+        if transactions.len() == self.transactions.len() {
+            if header.commits_to(&transactions) {
+                return Ok(Ok(Block {
+                    header: header.clone(),
+                    transactions,
+                }));
+            }
+            // An id does not cover the signature. The sender may have signed the
+            // same transaction twice, and this node may hold the other version
+            if self.everything {
+                return Err(misbehaved("the block has other transactions"));
+            }
+            self.everything = true;
+            self.transactions.fill(None);
+        }
+        let positions = (0..).zip(&self.transactions);
+        let missing = positions.filter(|(_, tx)| tx.is_none());
+        Ok(Err(missing.map(|(i, _)| i).collect()))
+    }
 }
 
 /// Stops handling a message. `Storage` stops the whole node.
@@ -180,6 +311,7 @@ impl From<ImportError> for Failure {
         match error {
             ImportError::Invalid(reason) => Self::Peer(DisconnectReason::Misbehaved(reason)),
             ImportError::OtherBranch => Self::Peer(DisconnectReason::OtherBranch),
+            ImportError::OtherRules => Self::Peer(DisconnectReason::OtherRules),
             ImportError::Storage(error) => Self::Storage(error),
         }
     }
@@ -192,13 +324,17 @@ fn misbehaved(reason: &str) -> Failure {
 /// All methods take the time in milliseconds from any fixed starting point, and
 /// return what the caller has to do. An error means that the storage failed.
 impl Engine {
-    /// `node` has to be random. See [`Hello::node`].
-    pub fn new(node: [u8; 16], chain: &impl Chain) -> Self {
+    /// `node` has to be random. See [`Hello::node`] and [`Hello::votes`].
+    pub fn new(node: [u8; 16], votes: bool, chain: &impl Chain) -> Self {
         Self {
             node,
+            votes,
             peers: BTreeMap::new(),
             download: None,
-            assembly: None,
+            new_block: None,
+            proposal: None,
+            early: Vec::new(),
+            early_height: 0,
             requested: BTreeMap::new(),
             announced: chain.tip().id(),
             output: Vec::new(),
@@ -217,8 +353,8 @@ impl Engine {
         peers.filter_map(|(id, peer)| Some((*id, peer.latency?)))
     }
 
-    /// Whether some peer has blocks that this node lacks. A validator must not
-    /// propose then, because its block would start another branch.
+    /// Whether some peer has blocks that this node lacks. Nothing it could propose
+    /// or decide matters then.
     pub fn is_behind(&self, chain: &impl Chain) -> bool {
         let height = chain.tip().height;
         self.peers.values().any(|peer| peer.height > height)
@@ -244,6 +380,7 @@ impl Engine {
             node: None,
             height: 0,
             first_block: 0,
+            votes: false,
             ask_waiting: Some(now),
             known: BTreeSet::new(),
             connected_at: now,
@@ -258,8 +395,10 @@ impl Engine {
         let hello = Hello {
             version: VERSION,
             genesis: chain.genesis(),
+            rules: chain.rules(),
             node: self.node,
-            tip: chain.signed_tip()?,
+            votes: self.votes,
+            tip: chain.certified_tip()?,
             first_block: chain.first_block()?,
         };
         self.send(id, Message::Hello(hello));
@@ -287,16 +426,31 @@ impl Engine {
         // Messages may still arrive after the engine has dropped a peer
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.last_heard = now;
-            let result = Message::decode(bytes)
-                .ok_or_else(|| misbehaved("unreadable message"))
-                .and_then(|message| self.handle(id, message, chain, now));
-            match result {
-                Ok(()) => {}
-                Err(Failure::Peer(reason)) => self.disconnect(id, reason),
-                Err(Failure::Storage(error)) => return Err(error),
+            match Message::decode(bytes) {
+                Some(message) => self.try_to_handle(id, message, chain, now)?,
+                None => {
+                    let reason = DisconnectReason::Misbehaved("unreadable message".into());
+                    self.disconnect(id, reason);
+                }
             }
         }
         self.advance(chain, now)
+    }
+
+    /// Handles a message and drops the peer if there is something wrong with it.
+    fn try_to_handle(
+        &mut self,
+        id: PeerId,
+        message: Message,
+        chain: &mut impl Chain,
+        now: u64,
+    ) -> anyhow::Result<()> {
+        match self.handle(id, message, chain, now) {
+            Ok(()) => {}
+            Err(Failure::Peer(reason)) => self.disconnect(id, reason),
+            Err(Failure::Storage(error)) => return Err(error),
+        }
+        Ok(())
     }
 
     /// Has to be called several times per second. Spreads whatever the node
@@ -326,9 +480,12 @@ impl Engine {
             let peers = self.peers.values_mut();
             peers.for_each(|peer| peer.ask_waiting = Some(now));
         }
-        let download = self.download.as_ref().map(|d| (d.peer, d.deadline));
-        let assembly = self.assembly.as_ref().map(|a| (a.peer, a.deadline));
-        for (peer, deadline) in download.into_iter().chain(assembly) {
+        let deadlines = [
+            self.download.as_ref().map(|d| (d.peer, d.deadline)),
+            self.new_block.as_ref().map(|a| (a.peer, a.deadline)),
+            self.proposal.as_ref().map(|a| (a.peer, a.deadline)),
+        ];
+        for (peer, deadline) in deadlines.into_iter().flatten() {
             if now > deadline {
                 late.insert(peer);
             }
@@ -336,6 +493,8 @@ impl Engine {
         for id in late {
             self.disconnect(id, DisconnectReason::Timeout);
         }
+        let behind = self.is_behind(chain);
+        chain.tick(behind)?;
         self.advance(chain, now)
     }
 
@@ -351,7 +510,8 @@ impl Engine {
     fn forget(&mut self, id: PeerId) {
         self.peers.remove(&id);
         self.download.take_if(|download| download.peer == id);
-        self.assembly.take_if(|assembly| assembly.peer == id);
+        self.new_block.take_if(|assembly| assembly.peer == id);
+        self.proposal.take_if(|assembly| assembly.peer == id);
     }
 
     fn peer(&mut self, id: PeerId) -> &mut Peer {
@@ -380,36 +540,50 @@ impl Engine {
                     peer.latency = Some(now.saturating_sub(sent));
                 }
             }
-            Message::GetBlocks { from, count } => {
-                let end = from.saturating_add(count.min(BATCH).into());
-                for height in from..end {
-                    match chain.block(height)? {
-                        Some(block) => self.send(id, Message::Block(block)),
-                        None => break,
-                    }
+            Message::GetBlocks { from } => self.send_blocks(id, from, chain)?,
+            Message::Headers {
+                headers,
+                certificate,
+            } => self.on_headers(id, headers, certificate, chain, now)?,
+            Message::Block(block) => self.on_block(id, &block, chain, now)?,
+            Message::NewBlock(new) => self.on_new_block(id, new, chain, now)?,
+            Message::Proposal(ref new) => {
+                let key = key(&message);
+                remember(&mut self.peer(id).known, [key]);
+                match chain.check_proposal(new)? {
+                    Relevance::New => self.on_proposal(id, new.clone(), chain, now)?,
+                    Relevance::Early => self.keep_for_later(id, message, chain),
+                    Relevance::NotNeeded => {}
                 }
             }
-            Message::Block(block) => self.on_block(id, &block, chain, now)?,
-            Message::NewBlock(announcement) => self.on_new_block(id, announcement, chain, now)?,
-            Message::GetBlockTransactions { height, positions } => {
-                if let Some(block) = chain.block(height)? {
+            Message::Vote(ref vote) => {
+                let key = key(&message);
+                remember(&mut self.peer(id).known, [key]);
+                match chain.vote(vote.clone())? {
+                    Relevance::New => self.gossip(&message),
+                    Relevance::Early => self.keep_for_later(id, message, chain),
+                    Relevance::NotNeeded => {}
+                }
+            }
+            Message::GetBlockTransactions { block, positions } => {
+                if let Some(found) = chain.block_with_id(&block)? {
                     let transactions = positions
                         .iter()
-                        .map(|position| block.transactions.get(usize::from(*position)).cloned())
+                        .map(|position| found.transactions.get(usize::from(*position)).cloned())
                         .collect::<Option<Vec<_>>>()
-                        .filter(|found| found.len() <= block.transactions.len())
+                        .filter(|some| some.len() <= found.transactions.len())
                         .ok_or_else(|| misbehaved("asked for impossible transactions"))?;
                     let answer = Message::BlockTransactions {
-                        height,
+                        block,
                         transactions,
                     };
                     self.send(id, answer);
                 }
             }
             Message::BlockTransactions {
-                height,
+                block,
                 transactions,
-            } => self.on_block_transactions(id, height, transactions, chain)?,
+            } => self.on_block_transactions(id, block, transactions, chain)?,
             Message::GetWaiting => {
                 let ids = chain.waiting_ids();
                 for some in ids.chunks(MAX_IDS) {
@@ -467,7 +641,12 @@ impl Engine {
         Ok(())
     }
 
-    fn on_hello(&mut self, id: PeerId, hello: &Hello, chain: &impl Chain) -> Result<(), Failure> {
+    fn on_hello(
+        &mut self,
+        id: PeerId,
+        hello: &Hello,
+        chain: &mut impl Chain,
+    ) -> Result<(), Failure> {
         if hello.version != VERSION {
             return Err(Failure::Peer(DisconnectReason::OtherVersion));
         }
@@ -492,13 +671,100 @@ impl Engine {
             }
             self.disconnect(other, DisconnectReason::Duplicate);
         }
-        if let Some((header, signature)) = &hello.tip {
-            chain.check_signature(header, signature)?;
+        // Before the rules are compared, because this may prove that it is this
+        // node that has to be updated
+        if let Some((header, certificate)) = &hello.tip {
+            chain.check_final(header, certificate)?;
+            let ours = chain.header(header.height)?;
+            if ours.is_some_and(|ours| ours != *header) {
+                return Err(Failure::Peer(DisconnectReason::OtherBranch));
+            }
+        }
+        if hello.rules != chain.rules() {
+            return Err(Failure::Peer(DisconnectReason::OtherRules));
+        }
+        if hello.votes {
+            for message in chain.round() {
+                let key = key(&message);
+                remember(&mut self.peer(id).known, [key]);
+                self.send(id, message);
+            }
         }
         let peer = self.peer(id);
         peer.node = Some(hello.node);
+        peer.votes = hello.votes;
         peer.height = hello.tip.as_ref().map_or(0, |(header, _)| header.height);
         peer.first_block = hello.first_block;
+        Ok(())
+    }
+
+    /// Answers [`Message::GetBlocks`].
+    fn send_blocks(&mut self, id: PeerId, from: u64, chain: &impl Chain) -> Result<(), Failure> {
+        let tip = chain.tip().height;
+        if from == 0 || from > tip {
+            return Ok(());
+        }
+        let last = from.next_multiple_of(BATCH).min(tip);
+        let blocks = (from..=last).map(|height| chain.block(height));
+        let blocks: Option<Vec<Block>> = blocks.collect::<anyhow::Result<_>>()?;
+        let (Some(blocks), Some(certificate)) = (blocks, chain.certificate(last)?) else {
+            return Ok(());
+        };
+        let headers = blocks.iter().map(|block| block.header.clone()).collect();
+        let proof = Message::Headers {
+            headers,
+            certificate,
+        };
+        self.send(id, proof);
+        for block in blocks {
+            self.send(id, Message::Block(block));
+        }
+        Ok(())
+    }
+
+    /// The proof for blocks that were requested with [`Message::GetBlocks`].
+    fn on_headers(
+        &mut self,
+        id: PeerId,
+        headers: Vec<Header>,
+        certificate: Certificate,
+        chain: &mut impl Chain,
+        now: u64,
+    ) -> Result<(), Failure> {
+        let waiting = self.download.as_ref();
+        if !waiting.is_some_and(|d| d.peer == id && d.proven.is_none()) {
+            return Ok(());
+        }
+        let Some(last) = headers.last().filter(|_| headers.len() as u64 <= BATCH) else {
+            return Err(misbehaved("wrong number of headers"));
+        };
+        chain.check_final(last, &certificate)?;
+        let linked = headers.windows(2).all(|two| {
+            two[1].parent == two[0].id() && Some(two[1].height) == two[0].height.checked_add(1)
+        });
+        if !linked {
+            return Err(misbehaved("the headers are not a chain"));
+        }
+        // Votes may have brought some of these blocks in the meantime
+        let ours = chain.tip();
+        match headers.iter().find(|header| header.height > ours.height) {
+            None => {
+                self.download = None;
+                return Ok(());
+            }
+            Some(next) if next.height != ours.height + 1 => {
+                return Err(misbehaved("other headers than requested"));
+            }
+            Some(next) if next.parent != ours.id() => {
+                return Err(Failure::Peer(DisconnectReason::OtherBranch));
+            }
+            Some(_) => {}
+        }
+        self.download = Some(Download {
+            peer: id,
+            proven: Some((headers.into(), certificate)),
+            deadline: now + ANSWER_TIMEOUT_MS,
+        });
         Ok(())
     }
 
@@ -510,22 +776,23 @@ impl Engine {
         chain: &mut impl Chain,
         now: u64,
     ) -> Result<(), Failure> {
-        let expected = self
-            .download
-            .as_mut()
-            .filter(|download| download.peer == id && download.next == block.header.height);
-        let Some(download) = expected else {
+        let download = self.download.as_mut().filter(|d| d.peer == id);
+        let Some((headers, certificate)) = download.and_then(|download| {
+            download.deadline = now + ANSWER_TIMEOUT_MS;
+            download.proven.as_mut()
+        }) else {
             // Leftover of a download that another source has made obsolete
             return Ok(());
         };
-        download.next += 1;
-        download.deadline = now + ANSWER_TIMEOUT_MS;
-        if download.next > download.last {
+        if headers.pop_front().as_ref() != Some(&block.header) {
+            return Err(misbehaved("another block than promised"));
+        }
+        let certificate = headers.is_empty().then(|| certificate.clone());
+        if certificate.is_some() {
             self.download = None;
         }
-        // The same block may have arrived as an announcement in the meantime
         if block.header.height > chain.tip().height {
-            chain.import(block)?;
+            chain.import(block, certificate.as_ref())?;
         }
         Ok(())
     }
@@ -539,102 +806,125 @@ impl Engine {
     ) -> Result<(), Failure> {
         let height = new.header.height;
         let ours = chain.tip().height;
-        if height <= ours {
-            let peer = self.peer(id);
-            // Nothing depends on this claim, since it is not ahead
-            peer.height = peer.height.max(height);
-            return Ok(());
+        if height > ours {
+            chain.check_final(&new.header, &new.certificate)?;
         }
-        let next = height == ours + 1;
-        if next {
-            chain.check_header(&new.header, &new.signature)?;
-        } else {
-            chain.check_signature(&new.header, &new.signature)?;
-        }
+        // Nothing depends on this claim if it is not ahead
         let peer = self.peer(id);
         peer.height = peer.height.max(height);
         remember(&mut peer.known, new.transactions.iter().copied());
         // Anything else is downloaded in order, see `catch_up`
-        if !next || self.assembly.is_some() || self.download.is_some() {
+        if height != ours + 1 || self.new_block.is_some() || self.download.is_some() {
             return Ok(());
         }
-
-        let transactions: Vec<_> = new
-            .transactions
-            .iter()
-            .map(|id| chain.waiting(id).cloned())
-            .collect();
-        let missing: Vec<u16> = (0..)
-            .zip(&transactions)
-            .filter(|(_, tx)| tx.is_none())
-            .map(|(position, _)| position)
-            .collect();
-        self.assembly = Some(Assembly {
-            peer: id,
-            header: new.header,
-            signature: new.signature,
-            transactions,
-            deadline: now + ANSWER_TIMEOUT_MS,
-        });
-        if missing.is_empty() {
-            self.finish_assembly(chain)
-        } else {
-            let request = Message::GetBlockTransactions {
-                height,
-                positions: missing,
-            };
-            self.send(id, request);
-            Ok(())
+        // Validators have it since it was proposed
+        if let Some(block) = chain.block_with_id(&new.header.id())? {
+            return Ok(chain.import(&block, Some(&new.certificate))?);
         }
+        self.new_block = Some(Assembly::new(id, new, chain, now));
+        self.continue_new_block(chain)
+    }
+
+    fn on_proposal(
+        &mut self,
+        id: PeerId,
+        new: NewProposal,
+        chain: &mut impl Chain,
+        now: u64,
+    ) -> Result<(), Failure> {
+        if let Some(block) = chain.block_with_id(&new.proposal.ballot.block)? {
+            self.gossip(&Message::Proposal(new.clone()));
+            return Ok(chain.consider(new, block)?);
+        }
+        let slot = |new: &NewProposal| new.proposal.ballot.slot;
+        let newer = |other: &Assembly<NewProposal>| slot(&new) > slot(&other.announced);
+        if self.proposal.as_ref().is_none_or(newer) {
+            self.proposal = Some(Assembly::new(id, new, chain, now));
+            self.continue_proposal(chain)?;
+        }
+        Ok(())
     }
 
     fn on_block_transactions(
         &mut self,
         id: PeerId,
-        height: u64,
+        block: Hash,
         transactions: Vec<Transaction>,
         chain: &mut impl Chain,
     ) -> Result<(), Failure> {
-        let expected = self
-            .assembly
-            .as_mut()
-            .filter(|assembly| assembly.peer == id && assembly.header.height == height);
-        let Some(assembly) = expected else {
-            return Ok(());
-        };
-        let mut gaps = assembly.transactions.iter_mut().filter(|tx| tx.is_none());
-        for tx in transactions {
-            let gap = gaps
-                .next()
-                .ok_or_else(|| misbehaved("more transactions than requested"))?;
-            *gap = Some(tx);
+        let new_block = self.new_block.as_mut();
+        if let Some(assembly) = new_block.filter(|a| a.peer == id && a.id == block) {
+            assembly.fill(transactions)?;
+            return self.continue_new_block(chain);
         }
-        if gaps.next().is_some() {
-            return Err(misbehaved("fewer transactions than requested"));
-        }
-        self.finish_assembly(chain)
-    }
-
-    fn finish_assembly(&mut self, chain: &mut impl Chain) -> Result<(), Failure> {
-        let Some(assembly) = self.assembly.take() else {
-            return Ok(());
-        };
-        let transactions: Vec<Transaction> = assembly.transactions.into_iter().flatten().collect();
-        // An id does not cover the signature. The sender may have signed the same
-        // transaction twice, and this node may hold the other version. Then
-        // `advance` downloads the whole block, because the peer is still ahead
-        if !assembly.header.commits_to(&transactions) {
-            return Ok(());
-        }
-        let block = Block {
-            header: assembly.header,
-            transactions,
-            signature: assembly.signature,
-        };
-        if block.header.height > chain.tip().height {
-            chain.import(&block)?;
+        let proposal = self.proposal.as_mut();
+        if let Some(assembly) = proposal.filter(|a| a.peer == id && a.id == block) {
+            assembly.fill(transactions)?;
+            return self.continue_proposal(chain);
         }
         Ok(())
+    }
+
+    fn continue_new_block(&mut self, chain: &mut impl Chain) -> Result<(), Failure> {
+        let Some(mut assembly) = self.new_block.take() else {
+            return Ok(());
+        };
+        match assembly.collect()? {
+            Err(positions) => {
+                self.ask_for_transactions(assembly.peer, assembly.id, positions);
+                self.new_block = Some(assembly);
+            }
+            Ok(block) => {
+                // Votes may have made it final in the meantime
+                if block.header.height > chain.tip().height {
+                    chain.import(&block, Some(&assembly.announced.certificate))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn continue_proposal(&mut self, chain: &mut impl Chain) -> Result<(), Failure> {
+        let Some(mut assembly) = self.proposal.take() else {
+            return Ok(());
+        };
+        match assembly.collect()? {
+            Err(positions) => {
+                self.ask_for_transactions(assembly.peer, assembly.id, positions);
+                self.proposal = Some(assembly);
+            }
+            Ok(block) => {
+                let new = assembly.announced;
+                // Time has passed since it arrived
+                if chain.check_proposal(&new)? == Relevance::New {
+                    self.gossip(&Message::Proposal(new.clone()));
+                    chain.consider(new, block)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ask_for_transactions(&mut self, peer: PeerId, block: Hash, positions: Vec<u16>) {
+        self.send(peer, Message::GetBlockTransactions { block, positions });
+    }
+
+    fn keep_for_later(&mut self, id: PeerId, message: Message, chain: &impl Chain) {
+        self.early_height = chain.tip().height;
+        if self.early.len() < MAX_EARLY {
+            self.early.push((id, message));
+        }
+    }
+
+    /// Passes a proposal or vote on to everyone who wants it and lacks it.
+    fn gossip(&mut self, message: &Message) {
+        let key = key(message);
+        for (id, peer) in &mut self.peers {
+            if peer.votes && !peer.known.contains(&key) {
+                remember(&mut peer.known, [key]);
+                self.output.push(Output::Send(*id, message.clone()));
+            }
+        }
     }
 
     fn send_transactions(&mut self, to: PeerId, ids: &[Hash], chain: &impl Chain) {
@@ -654,7 +944,19 @@ impl Engine {
 
     /// Does whatever the current situation allows, and returns all output.
     fn advance(&mut self, chain: &mut impl Chain, now: u64) -> anyhow::Result<Vec<Output>> {
+        while !self.early.is_empty() && chain.tip().height > self.early_height {
+            // Before any votes on the next block
+            self.announce(chain, now)?;
+            for (id, message) in std::mem::take(&mut self.early) {
+                if self.peers.contains_key(&id) {
+                    self.try_to_handle(id, message, chain, now)?;
+                }
+            }
+        }
         self.announce(chain, now)?;
+        for message in chain.take_outbox() {
+            self.gossip(&message);
+        }
         self.catch_up(chain, now);
         Ok(std::mem::take(&mut self.output))
     }
@@ -674,8 +976,10 @@ impl Engine {
         if tip != self.announced {
             self.announced = tip;
             let height = chain.tip().height;
-            if let Some(block) = chain.block(height)? {
-                let message = Message::NewBlock(NewBlock::from(&block));
+            if let Some(certificate) = chain.certificate(height)?
+                && let Some(block) = chain.block(height)?
+            {
+                let message = Message::NewBlock(NewBlock::new(&block, certificate));
                 for (id, peer) in &mut self.peers {
                     if peer.node.is_some() && peer.height < height {
                         self.output.push(Output::Send(*id, message.clone()));
@@ -702,31 +1006,27 @@ impl Engine {
 
     /// Requests the next blocks if some peer has more than this node.
     fn catch_up(&mut self, chain: &impl Chain, now: u64) {
-        if self.download.is_some() || self.assembly.is_some() {
+        if self.download.is_some() || self.new_block.is_some() {
             return;
         }
         let height = chain.tip().height;
         let useful = |peer: &Peer| peer.height > height && peer.first_block <= height + 1;
         let useful = self.peers.iter().filter(|(_, peer)| useful(peer));
-        let Some((&id, peer)) = useful.max_by_key(|(_, peer)| peer.height) else {
+        let Some((&id, _)) = useful.max_by_key(|(_, peer)| peer.height) else {
             return;
         };
-        let last = peer.height.min(height + u64::from(BATCH));
         self.download = Some(Download {
             peer: id,
-            next: height + 1,
-            last,
+            proven: None,
             deadline: now + ANSWER_TIMEOUT_MS,
         });
-        let count = (last - height) as u8;
-        self.send(
-            id,
-            Message::GetBlocks {
-                from: height + 1,
-                count,
-            },
-        );
+        self.send(id, Message::GetBlocks { from: height + 1 });
     }
+}
+
+/// Tells proposals and votes apart, in the same list as transaction ids.
+fn key(message: &Message) -> Hash {
+    sha3_256(&[&message.encode()])
 }
 
 fn remember(known: &mut BTreeSet<Hash>, ids: impl IntoIterator<Item = Hash>) {

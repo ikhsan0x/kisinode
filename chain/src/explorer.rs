@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use kisi_core::{
-    Action, Address, Amount, Genesis, Rules, TransactionBody,
-    block::{BLOCK_OVERHEAD, Block},
+    Action, Address, Amount, Genesis, Rules, TransactionBody, ValidatorSet,
+    block::{BLOCK_OVERHEAD, Block, Header},
     crypto::Hash,
     ledger::{intrinsic_gas, split_fees},
 };
@@ -36,6 +36,11 @@ pub struct BlockSummary {
     /// Everything that the senders paid on top of the values.
     pub fees: Amount,
     pub transactions: Vec<TransactionSummary>,
+    /// Validators whose signatures arrived with the block. Empty if the node
+    /// learned that it is final from a later block.
+    pub signers: Vec<Address>,
+    /// Share of the fees for the proposer.
+    pub earned: Amount,
 }
 
 pub struct TransactionSummary {
@@ -54,6 +59,8 @@ pub struct ValidatorSummary {
     pub earned: Amount,
     /// Height of its newest block.
     pub newest: Option<u64>,
+    /// Height of the newest block that it built or signed.
+    pub last_seen: Option<u64>,
 }
 
 /// How busy the network is.
@@ -79,7 +86,9 @@ impl Explorer {
         let next = next.map_or(first, |(height, _)| height + 1);
         for height in next..=node.tip().height {
             if let Some(block) = node.store().block(height)? {
-                let summary = BlockSummary::of(&block, &node.genesis().rules);
+                let rules = node.spec().rules_at(block.header.slot);
+                let mut summary = BlockSummary::of(&block, rules);
+                summary.signers = signers(node, &block.header)?;
                 self.blocks.insert(height, summary);
             }
         }
@@ -135,34 +144,49 @@ impl Explorer {
     }
 
     /// In the order in which they take turns.
-    pub fn validators(&self, genesis: &Genesis) -> Vec<ValidatorSummary> {
-        let addresses = genesis.validators.iter().map(Address::from_first_key);
-        let mut validators: Vec<_> = addresses
+    pub fn validators(&self, validators: &ValidatorSet) -> Vec<ValidatorSummary> {
+        let mut validators: Vec<_> = validators
+            .addresses()
             .map(|address| ValidatorSummary {
                 address,
                 blocks: 0,
                 transactions: 0,
                 earned: Amount::ZERO,
                 newest: None,
+                last_seen: None,
             })
             .collect();
         for (height, block) in &self.blocks {
-            let proposer = validators.iter_mut().find(|v| v.address == block.proposer);
-            if let Some(validator) = proposer {
-                let earned = split_fees(&genesis.rules, block.fees).map(|(_, earned)| earned);
-                validator.blocks += 1;
-                validator.transactions += block.transactions.len();
-                validator.newest = Some(*height);
-                validator.earned = earned
-                    .and_then(|earned| validator.earned.checked_add(earned))
-                    .unwrap_or(validator.earned);
+            for validator in &mut validators {
+                let proposed = validator.address == block.proposer;
+                if proposed || block.signers.contains(&validator.address) {
+                    validator.last_seen = Some(*height);
+                }
+                if proposed {
+                    validator.blocks += 1;
+                    validator.transactions += block.transactions.len();
+                    validator.newest = Some(*height);
+                    let earned = validator.earned.checked_add(block.earned);
+                    validator.earned = earned.unwrap_or(validator.earned);
+                }
             }
         }
         validators
     }
 }
 
+/// Addresses of the validators whose signatures arrived with this block.
+pub fn signers<S: Storage>(node: &Node<S>, header: &Header) -> Result<Vec<Address>> {
+    let numbers = node.store().signers(header.height)?.unwrap_or_default();
+    let validators = node.spec().validators_with_root(&header.validators_root);
+    let keys = numbers
+        .iter()
+        .filter_map(|number| validators?.key(*number).map(Address::from_first_key));
+    Ok(keys.collect())
+}
+
 impl BlockSummary {
+    /// Leaves out the signers, which are not part of the block.
     pub fn of(block: &Block, rules: &Rules) -> Self {
         let header = &block.header;
         let mut bytes = BLOCK_OVERHEAD;
@@ -186,8 +210,10 @@ impl BlockSummary {
             bytes,
             gas_used: header.gas_used,
             base_fee: header.base_fee,
+            earned: split_fees(rules, fees).map_or(Amount::ZERO, |(_, earned)| earned),
             fees,
             transactions,
+            signers: Vec::new(),
         }
     }
 

@@ -1,9 +1,9 @@
-// Runs a whole network on this computer: a validator, the signaling room, and
+// Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
 // Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots]
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -274,12 +274,12 @@ class Person {
 		const main = page.locator('main');
 		await main.getByText('Isi tanda tangan').waitFor();
 		// The first transaction of Ani, so it carries her key
-		for (const fact of ['Kunci publik', '(nomor 1 dari 1)', 'Tip untuk pengusul', '3.8']) {
+		for (const fact of ['Final', 'Kunci publik', '(nomor 1 dari 1)', 'Tip untuk pengusul', '3.8']) {
 			assert.ok((await main.innerText()).includes(fact), fact);
 		}
 		await page.getByRole('link', { name: '2', exact: true }).click();
 		await main.getByText('Root tanda tangan').waitFor();
-		for (const fact of ['Untuk pengusul (70%)', 'Untuk kas komunitas (30%)', '25,5 KISI', 'Slot']) {
+		for (const fact of ['3 dari 4 validator', 'Untuk pengusul (70%)', 'Untuk kas komunitas (30%)', '25,5 KISI', 'Slot']) {
 			assert.ok((await main.innerText()).includes(fact), fact);
 		}
 		// Arrows between blocks do not pile up behind the way back
@@ -289,7 +289,7 @@ class Person {
 		await main.getByText('Isi tanda tangan').waitFor();
 	}
 
-	/** Follows the links from the explorer. `validator` made all the blocks. */
+	/** Follows the links from the explorer. */
 	async checkExplorer(validator) {
 		const { page } = this;
 		const tile = (label) => page.locator('main a, main li').filter({ hasText: label }).first();
@@ -299,7 +299,11 @@ class Person {
 		assert.match(await tile('Median harga gas').innerText(), /1,1 Gwei/);
 		await tile('Validator').click();
 		await page.getByText('Gilirannya sekarang').waitFor();
-		assert.match(await page.locator('main').innerText(), /Blok dibuat\s*5 \(100%\)/);
+		const text = await page.locator('main').innerText();
+		assert.ok(text.includes('3 suara mengesahkan blok'), text);
+		const made = [...text.matchAll(/Blok dibuat\s*(\d+)/g)].map(([, count]) => Number(count));
+		assert.equal(made.length, 4);
+		assert.equal(made.reduce((sum, count) => sum + count, 0), 5);
 		await page.locator(`a[href$='${validator}']`).click();
 		await page.locator(`[data-address=${validator}]`).waitFor();
 		// Sent 100 and 10, and earned most of the fees
@@ -335,6 +339,36 @@ class Person {
 		await this.included();
 		await this.picture('transaksi');
 	}
+}
+
+/** Starts a server in this folder, whose wallet has the same name. */
+async function startNode(name, peers) {
+	const [api, p2p] = [await freePort(), await freePort()];
+	const addresses = ['--listen', `127.0.0.1:${api}`, '--p2p', `127.0.0.1:${p2p}`];
+	const args = ['run', name, '--wallet', `${name}.kisi`, ...addresses];
+	peers.forEach((peer) => args.push('--peer', peer));
+	const child = await start(kisinode, args, /P2P: /, { cwd: dir });
+	const stop = () => {
+		child.removeAllListeners('exit');
+		process.kill(-child.pid);
+	};
+	return { api: `http://127.0.0.1:${api}`, url: `ws://127.0.0.1:${p2p}`, stop };
+}
+
+/** The server knows about new rules, and the browser does not. */
+async function checkUpgrade(browser, site, { rules }) {
+	cli('init', 'new', '--wallet', 'v0.kisi', '--slot-seconds', '2');
+	writeFileSync(join(dir, 'new/upgrades.json'), JSON.stringify([{ slot: 1, rules }]));
+	writeFileSync(join(dir, 'new.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const { url } = await startNode('new', []);
+	await new Promise((resolve) => setTimeout(resolve, 2_000));
+	const genesis = JSON.parse(readFileSync(join(dir, 'new/genesis.json'), 'utf8'));
+	const old = { genesis, upgrades: [], nodes: [url], iceServers: [] };
+	const eko = await Person.open(browser, site, 'Eko', old);
+	await eko.createWallet();
+	await eko.page.getByText('Jaringan sudah memakai versi baru').waitFor();
+	await eko.picture('versi-lama');
+	await eko.page.context().close();
 }
 
 /** A wallet that lives in a passkey, and one that is only locked with it. */
@@ -485,25 +519,33 @@ async function checkRoom(site) {
 const errors = [];
 
 async function main() {
-	const [api, p2p, web] = [await freePort(), await freePort(), await freePort()];
-	const created = cli('wallet', 'create', 'validator.kisi');
+	const web = await freePort();
+	const created = cli('wallet', 'create', 'v0.kisi');
 	const rich = /kisi1\w+/.exec(created)[0];
-	cli('init', 'net', '--wallet', 'validator.kisi', '--slot-seconds', '2');
-	const genesis = JSON.parse(readFileSync(join(dir, 'net/genesis.json'), 'utf8'));
-	const run = ['run', 'net', '--wallet', 'validator.kisi', '--listen', `127.0.0.1:${api}`, '--p2p', `127.0.0.1:${p2p}`];
-	const [server] = await Promise.all([
-		start(kisinode, run, /P2P: /, { cwd: dir }),
-		serve(web).then((stop) => (stopSite = stop))
-	]);
-	log('server and signaling are running');
+	const others = [1, 2, 3].flatMap((n) => {
+		cli('wallet', 'create', `v${n}.kisi`);
+		return ['--validator', cli('wallet', 'key', `v${n}.kisi`).trim()];
+	});
+	cli('init', 'v0', '--wallet', 'v0.kisi', '--slot-seconds', '2', ...others);
+	const json = readFileSync(join(dir, 'v0/genesis.json'), 'utf8');
+	const genesis = JSON.parse(json);
+	const validators = [];
+	for (const n of [0, 1, 2, 3]) {
+		mkdirSync(join(dir, `v${n}`), { recursive: true });
+		writeFileSync(join(dir, `v${n}/genesis.json`), json);
+		validators.push(await startNode(`v${n}`, validators.map(({ url }) => url)));
+	}
+	stopSite = await serve(web);
+	log('four validators and signaling are running');
 
-	const pay = (to, amount) => cli('wallet', 'send', 'validator.kisi', to, amount, '--node', `http://127.0.0.1:${api}`);
+	const [{ api, url }] = validators;
+	const pay = (to, amount) => cli('wallet', 'send', 'v0.kisi', to, amount, '--node', api);
 	const site = `http://localhost:${web}`;
-	const withServer = { genesis, nodes: [`ws://127.0.0.1:${p2p}`], iceServers: [] };
+	const withServer = { genesis, upgrades: [], nodes: [url], iceServers: [] };
 	await checkRoom(site);
 	log('the room keeps out strangers and nonsense');
 	// Has to learn everything from other browsers
-	const alone = { genesis, nodes: [], iceServers: [] };
+	const alone = { ...withServer, nodes: [] };
 	// Browsers hide local addresses behind names that need multicast to resolve
 	const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 	try {
@@ -522,8 +564,9 @@ async function main() {
 		await budi.createWallet();
 		await budi.page.getByText('1 terhubung').waitFor();
 		log('Budi is connected to Ani through WebRTC only');
+		validators.pop().stop();
 		await ani.send(budi.address, '25,5');
-		log('Ani sent 25.5 to Budi');
+		log('Ani sent 25.5 to Budi, with one validator down');
 		await budi.balance('25,5');
 		await budi.picture('beranda');
 		log('Budi received it');
@@ -542,8 +585,7 @@ async function main() {
 
 		// The server is gone, and so is Budi. What Ani has is on her disk
 		await budi.page.context().close();
-		server.removeAllListeners('exit');
-		process.kill(-server.pid);
+		validators.forEach((validator) => validator.stop());
 		await ani.home();
 		await ani.balance('74,9987');
 		await ani.page.getByRole('link', { name: 'Jelajah' }).click();
@@ -584,6 +626,9 @@ async function main() {
 		await second.getByTestId('balance').getByText('74,9987').waitFor();
 		await page.getByText('Kisinode terbuka di tab lain').waitFor();
 		log('a second tab takes over properly');
+
+		await checkUpgrade(browser, site, genesis);
+		log('a page that missed an upgrade asks to be loaded again');
 
 		assert.deepEqual(errors, []);
 	} finally {

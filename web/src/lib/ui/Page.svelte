@@ -45,7 +45,17 @@
 		{#if header}{@render header()}{:else}<h1>{title}</h1>{/if}
 		{#if actions}<span class="actions">{@render actions()}</span>{/if}
 	</header>
-	<main>{@render children()}</main>
+	<main>
+		{#if app.outdated}
+			<section class="card outdated" role="status">
+				<p>{t().start.outdated}</p>
+				<button class="button" type="button" onclick={() => location.reload()}>
+					{t().start.reload}
+				</button>
+			</section>
+		{/if}
+		{@render children()}
+	</main>
 	<div class="bottom">
 		{#if footer}<footer>{@render footer()}</footer>{/if}
 		<!-- Without a wallet, the tabs lead nowhere -->
@@ -71,6 +81,17 @@
 		min-height: 52px;
 		padding: 0 16px;
 		background: var(--ground);
+	}
+
+	.outdated {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 12px;
+	}
+
+	.outdated p {
+		flex: 1 1 200px;
 	}
 
 	h1 {

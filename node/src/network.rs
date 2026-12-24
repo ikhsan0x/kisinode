@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use kisi_chain::ChainView;
+use kisi_chain::{ChainView, Fault, hex};
 use kisi_net::{DisconnectReason, Engine, MAX_MESSAGE_LEN, Message, Output, PeerId};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -33,20 +33,20 @@ use tokio_tungstenite::{
     },
 };
 
-use crate::{SharedNode, random, unix_time};
+use crate::{Node, SharedNode, random, unix_time};
 
 /// Every browser of the network may keep a connection to a public server.
 const MAX_INCOMING: usize = 500;
-/// Messages that may wait for a slow peer. More than one full batch of blocks.
-const MAX_QUEUED: usize = 64;
+/// Messages that may wait for a slow peer. Enough for a full batch of blocks, or
+/// for all votes of two slots.
+const MAX_QUEUED: usize = 160;
 const TICK: Duration = Duration::from_millis(100);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 /// How long a node that misbehaved cannot connect again.
 const BAN: Duration = Duration::from_secs(600);
-/// A validator waits this long after starting to hear about newer blocks, before
-/// it dares to propose one.
+/// How long the node counts as catching up while it still looks for others.
 const STARTUP_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default)]
@@ -85,10 +85,10 @@ struct Hub {
 }
 
 /// Runs until the storage fails. Prints the address it listens on.
+///
+/// Also makes validators vote, and a validator that is alone produce blocks. So
+/// this is needed even without any connections.
 pub async fn run(node: SharedNode, config: Config) -> Result<()> {
-    if config.listen.is_none() && config.peers.is_empty() {
-        return std::future::pending().await;
-    }
     node.set_network(0, !config.peers.is_empty());
     let (events, receiver) = mpsc::channel(256);
     let hub = Hub {
@@ -132,8 +132,9 @@ fn decide(
     }
     let started = Instant::now();
     let mut peers: BTreeMap<PeerId, Peer> = BTreeMap::new();
-    let mut engine = Engine::new(random(), &ChainView::at(&mut node.lock(), 0));
+    let mut engine = Engine::new(random(), true, &ChainView::at(&mut node.lock(), 0));
     let mut waiting_for_peers = node.is_syncing();
+    let mut log = Log::new(&node.lock());
 
     while let Some(event) = events.blocking_recv() {
         let now = started.elapsed().as_millis() as u64;
@@ -160,6 +161,7 @@ fn decide(
             Event::Tick => engine.tick(&mut chain, now)?,
         };
         let behind = engine.is_behind(&chain);
+        log.update(&mut guard, behind);
         drop(guard);
 
         waiting_for_peers &= engine.peer_count() == 0 && started.elapsed() < STARTUP_GRACE;
@@ -192,13 +194,63 @@ fn decide(
     Ok(())
 }
 
+/// Tells the operator what happens on the chain.
+struct Log {
+    height: u64,
+    outdated: bool,
+}
+
+impl Log {
+    fn new(node: &Node) -> Self {
+        Self {
+            height: node.tip().height,
+            outdated: false,
+        }
+    }
+
+    fn update(&mut self, node: &mut Node, behind: bool) {
+        let tip = node.tip();
+        // Thousands of old blocks would only hide everything else
+        if tip.height > self.height && !behind {
+            println!("Blok {} final: {}", tip.height, hex(&tip.id()));
+            self.height = tip.height;
+        }
+        if node.is_outdated() && !self.outdated {
+            println!("PERBARUI PROGRAM INI: jaringan memakai aturan baru yang belum dikenalnya.");
+            self.outdated = true;
+        }
+        for fault in node.take_faults() {
+            match fault {
+                Fault::DoubleVote {
+                    validator, first, ..
+                } => println!(
+                    "CURANG: validator {validator} memilih dua blok berbeda di blok {} slot {}.",
+                    first.ballot.height, first.ballot.slot
+                ),
+                Fault::InvalidBlock {
+                    validator,
+                    slot,
+                    reason,
+                } => println!(
+                    "Validator {validator} mengusulkan blok yang salah di slot {slot}: {reason}."
+                ),
+            }
+        }
+    }
+}
+
 fn explain(reason: &DisconnectReason) -> String {
     match reason {
         DisconnectReason::OtherNetwork => "node itu milik jaringan lain.".into(),
         DisconnectReason::OtherVersion => "versi protokolnya berbeda.".into(),
         DisconnectReason::Duplicate => "sudah terhubung ke node yang sama.".into(),
         DisconnectReason::Timeout => "tidak menjawab.".into(),
-        DisconnectReason::OtherBranch => "rantainya bercabang dari rantai node ini.".into(),
+        DisconnectReason::OtherBranch => {
+            "blok finalnya berbeda. Ini seharusnya tidak mungkin, laporkan.".into()
+        }
+        DisconnectReason::OtherRules => {
+            "memakai aturan lain. Salah satu programnya perlu diperbarui.".into()
+        }
         DisconnectReason::Misbehaved(detail) => format!("melanggar aturan ({detail})."),
     }
 }

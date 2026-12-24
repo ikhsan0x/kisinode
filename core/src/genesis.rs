@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{
-    Address, Amount,
+    Address, Amount, ValidatorSet,
     block::BLOCK_OVERHEAD,
-    crypto::{Hash, PublicKey, tagged_hash},
+    crypto::{Hash, tagged_hash},
 };
 
 /// Everything the nodes of one network must agree on before the first block.
@@ -17,10 +17,11 @@ pub struct Genesis {
     pub rules: Rules,
     /// Receives a share of all fees.
     pub community_pool: Address,
-    /// Take turns to propose blocks. Phase 4 replaces this with a weighted
-    /// schedule.
-    pub validators: Vec<PublicKey>,
+    pub validators: ValidatorSet,
     pub balances: Vec<(Address, Amount)>,
+    /// Transactions that an account has already sent on an earlier network with
+    /// the same chain id. Without them, anyone could repeat those here.
+    pub nonces: Vec<(Address, u64)>,
 }
 
 /// Limits and prices. See section 4 of docs/PLAN.md.
@@ -58,55 +59,56 @@ impl Default for Rules {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GenesisError {
-    #[error("there are no validators")]
-    NoValidators,
-    #[error("an address appears twice in the balances")]
-    DuplicateBalance,
+    #[error("there are no validators, too many, or one appears twice")]
+    InvalidValidators,
+    #[error("an address appears twice in the balances or nonces")]
+    DuplicateAddress,
     #[error("the balances exceed the total supply")]
     TooMuchMoney,
     #[error("the rules contradict each other")]
     InvalidRules,
+    #[error("the upgrades are out of order, or one changes the length of a slot")]
+    InvalidUpgrades,
+}
+
+impl Rules {
+    fn check(&self) -> Result<(), GenesisError> {
+        let valid = self.slot_seconds > 0
+            && self.max_block_len as usize > BLOCK_OVERHEAD
+            && self.gas_target > 0
+            && self.gas_target <= self.gas_limit
+            // Keeps every fee calculation far away from the limits of u128
+            && self.gas_limit <= u64::from(u32::MAX)
+            && self.gas_per_byte <= self.gas_limit
+            && self.min_base_fee > Amount::ZERO
+            && self.min_base_fee <= Amount::ONE_KISI
+            && self.community_percent <= 100;
+        valid.then_some(()).ok_or(GenesisError::InvalidRules)
+    }
 }
 
 impl Genesis {
-    pub fn check(&self) -> Result<(), GenesisError> {
-        if self.validators.is_empty() {
-            return Err(GenesisError::NoValidators);
+    fn check(&self) -> Result<(), GenesisError> {
+        if !self.validators.is_valid() {
+            return Err(GenesisError::InvalidValidators);
         }
-        let addresses: BTreeSet<_> = self.balances.iter().map(|(address, _)| address).collect();
-        if addresses.len() != self.balances.len() {
-            return Err(GenesisError::DuplicateBalance);
+        let funded: BTreeSet<_> = self.balances.iter().map(|(address, _)| address).collect();
+        let used: BTreeSet<_> = self.nonces.iter().map(|(address, _)| address).collect();
+        if funded.len() != self.balances.len() || used.len() != self.nonces.len() {
+            return Err(GenesisError::DuplicateAddress);
         }
         self.balances
             .iter()
             .try_fold(Amount::ZERO, |sum, (_, amount)| sum.checked_add(*amount))
             .filter(|sum| *sum <= Amount::TOTAL_SUPPLY)
             .ok_or(GenesisError::TooMuchMoney)?;
-
-        let rules = &self.rules;
-        let valid = rules.slot_seconds > 0
-            && rules.max_block_len as usize > BLOCK_OVERHEAD
-            && rules.gas_target > 0
-            && rules.gas_target <= rules.gas_limit
-            // Keeps every fee calculation far away from the limits of u128
-            && rules.gas_limit <= u64::from(u32::MAX)
-            && rules.gas_per_byte <= rules.gas_limit
-            && rules.min_base_fee > Amount::ZERO
-            && rules.min_base_fee <= Amount::ONE_KISI
-            && rules.community_percent <= 100;
-        valid.then_some(()).ok_or(GenesisError::InvalidRules)
+        self.rules.check()
     }
 
     /// Identifies the network. Nodes with another hash cannot talk to each other.
     pub fn hash(&self) -> Hash {
         let encoded = borsh::to_vec(self).expect("writing to a Vec cannot fail");
         tagged_hash("KISI-v1/genesis", &[&encoded])
-    }
-
-    /// The validator whose turn it is.
-    pub fn proposer(&self, slot: u64) -> &PublicKey {
-        let count = self.validators.len() as u64;
-        &self.validators[(slot % count) as usize]
     }
 
     /// Unix time at which `slot` starts, in seconds.
@@ -119,5 +121,111 @@ impl Genesis {
     pub fn slot_at(&self, unix_time: u64) -> Option<u64> {
         let elapsed = unix_time.checked_sub(self.start_time)?;
         Some(elapsed / self.rules.slot_seconds)
+    }
+}
+
+/// New rules from a certain slot on. Every node has to know them before that,
+/// or it can no longer follow the chain.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Upgrade {
+    pub slot: u64,
+    /// Replaces all limits and prices. The length of a slot cannot change.
+    pub rules: Option<Rules>,
+    /// Decides on every block whose parent is in `slot` or later.
+    pub validators: Option<ValidatorSet>,
+}
+
+/// The rules of a network over its whole life: where it starts, and everything
+/// that was changed since.
+///
+/// Upgrades are not part of the hash that identifies the network, so that adding
+/// one does not create another network.
+#[derive(Clone, Debug)]
+pub struct ChainSpec {
+    genesis: Genesis,
+    upgrades: Vec<Upgrade>,
+    hash: Hash,
+}
+
+impl ChainSpec {
+    pub fn new(genesis: Genesis, upgrades: Vec<Upgrade>) -> Result<Self, GenesisError> {
+        genesis.check()?;
+        let mut previous = 0;
+        for upgrade in &upgrades {
+            if upgrade.slot <= previous {
+                return Err(GenesisError::InvalidUpgrades);
+            }
+            previous = upgrade.slot;
+            if let Some(rules) = &upgrade.rules {
+                rules.check()?;
+                if rules.slot_seconds != genesis.rules.slot_seconds {
+                    return Err(GenesisError::InvalidUpgrades);
+                }
+            }
+            if upgrade.validators.as_ref().is_some_and(|v| !v.is_valid()) {
+                return Err(GenesisError::InvalidValidators);
+            }
+        }
+        let hash = genesis.hash();
+        Ok(Self {
+            genesis,
+            upgrades,
+            hash,
+        })
+    }
+
+    pub fn genesis(&self) -> &Genesis {
+        &self.genesis
+    }
+
+    pub fn upgrades(&self) -> &[Upgrade] {
+        &self.upgrades
+    }
+
+    /// Hash of the genesis, which identifies the network.
+    pub fn hash(&self) -> Hash {
+        self.hash
+    }
+
+    /// Upgrades that apply in `slot`, newest first.
+    fn active(&self, slot: u64) -> impl Iterator<Item = &Upgrade> {
+        let upgrades = self.upgrades.iter().rev();
+        upgrades.skip_while(move |upgrade| upgrade.slot > slot)
+    }
+
+    pub fn rules_at(&self, slot: u64) -> &Rules {
+        let changed = self.active(slot).find_map(|upgrade| upgrade.rules.as_ref());
+        changed.unwrap_or(&self.genesis.rules)
+    }
+
+    /// Version of the rules in `slot`, which every header names.
+    pub fn version_at(&self, slot: u64) -> u32 {
+        1 + self.active(slot).count() as u32
+    }
+
+    /// The validators that decide on the block after one in `parent_slot`.
+    ///
+    /// Depends on the parent, because the set must not change while a block is
+    /// being decided. Two overlapping sets could otherwise choose two blocks.
+    pub fn validators_after(&self, parent_slot: u64) -> &ValidatorSet {
+        let mut active = self.active(parent_slot);
+        let changed = active.find_map(|upgrade| upgrade.validators.as_ref());
+        changed.unwrap_or(&self.genesis.validators)
+    }
+
+    /// The set with this [`ValidatorSet::root`], if it ever decides on blocks.
+    pub fn validators_with_root(&self, root: &Hash) -> Option<&ValidatorSet> {
+        let later = self.upgrades.iter().filter_map(|u| u.validators.as_ref());
+        std::iter::once(&self.genesis.validators)
+            .chain(later)
+            .find(|validators| validators.root() == *root)
+    }
+
+    /// Tells nodes with different rules apart. Upgrades that still lie in the
+    /// future do not count, so that nodes can be updated one after the other.
+    pub fn fingerprint(&self, slot: u64) -> Hash {
+        let active = &self.upgrades[..self.active(slot).count()];
+        let encoded = borsh::to_vec(active).expect("writing to a Vec cannot fail");
+        tagged_hash("KISI-v1/upgrades", &[&encoded])
     }
 }

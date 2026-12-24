@@ -14,14 +14,18 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - Use `revm` with no features on every target, and sort its state changes before hashing them. See `docs/PHASE-0B.md`.
 - Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
 - `core/` never writes to storage. It returns a `StateUpdate`, which must be stored in the same database transaction as its block.
-- `net/` and `chain/` open no sockets and read no clock or random numbers. Test protocol changes with the simulations in `chain/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
+- `consensus/`, `net/` and `chain/` open no sockets and read no clock or random numbers. Test protocol changes with the simulations in `chain/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
+- The voting rules are in `docs/CONSENSUS.md` and `consensus/src/lib.rs`. After changing them, also run the ignored tests of `kisi-consensus`, and break the new rule on purpose to see that `exhaustive.rs` notices.
+- A vote must be on the disk before it leaves the machine. `Node::decide` saves it, and the engine sends the outbox only afterwards.
+- A block is stored only if it is final. There are no branches, and nothing is ever undone.
+- Change rules of the public network only with an entry in `upgrades` of `web/static/network.json`, at a slot that lies far enough ahead to update every validator before.
 - The browser node writes each step to IndexedDB in one transaction and stops writing after the first failure. Never let it skip changes.
 - Use Bun for everything in `web/`, never Node.js or npm. `wrangler dev` does not work in Bun, so `web/scripts/serve.ts` starts Cloudflare's runtime directly.
 - A passkey wallet is derived from the input `KISI-v1/passkey` in `web/src/lib/passkey.ts` and the tags in `core/src/wallet/passkey.rs`. Changing either one locks people out of their wallets.
 - The browser worker reports to the page only from its timer. Reporting for every message made catching up three times slower.
 - Texts of the web app live in `web/src/lib/i18n/`, in Indonesian and English. Change both.
 - `web/static/network.json` holds the genesis of the live test network. Changing the genesis wipes the balance of everybody.
-- The validator on Railway runs one pinned commit and keeps its wallet and blocks in the volume `/data`. Never run a second validator with the same wallet, and never delete the volume.
+- The four validators run one pinned commit each and keep their wallets and blocks in volumes at `/data`. Never run two validators with the same wallet, and never delete a volume. Update one at a time, because the chain stops while two are down.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 

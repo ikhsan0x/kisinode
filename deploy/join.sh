@@ -4,4 +4,4 @@
 set -eu
 
 # A node without old data just asks the others again, so no volume is needed
-exec kisinode join /data/net --p2p 0.0.0.0:5475 "$@"
+exec kisinode join /data/v2/net --p2p 0.0.0.0:5475 "$@"

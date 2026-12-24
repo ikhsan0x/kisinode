@@ -5,7 +5,7 @@ use std::sync::{
 
 use crate::Node;
 
-/// A node shared between the API, the network and the block producer.
+/// A node shared between the API and the network.
 #[derive(Clone)]
 pub struct SharedNode(Arc<Shared>);
 
@@ -37,8 +37,7 @@ impl SharedNode {
         self.0.peers.load(Ordering::Relaxed)
     }
 
-    /// Whether other nodes have blocks that this one lacks. No blocks may be
-    /// produced then.
+    /// Whether other nodes have blocks that this one lacks.
     pub fn is_syncing(&self) -> bool {
         self.0.syncing.load(Ordering::SeqCst)
     }

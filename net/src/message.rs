@@ -2,7 +2,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_core::{
     Transaction,
     block::{Block, Header},
-    crypto::{Hash, Signature},
+    consensus::{Certificate, Proposal, Vote},
+    crypto::Hash,
 };
 
 /// Largest encoded message. WebRTC data channels carry no more than this.
@@ -16,25 +17,32 @@ pub enum Message {
     Ping,
     Pong,
 
-    /// Asks for blocks `from`, `from + 1` and so on. Answered with one
-    /// [`Message::Block`] each.
+    /// Asks for the next blocks from this height on. Answered with
+    /// [`Message::Headers`], followed by one [`Message::Block`] for each of them.
     GetBlocks {
         from: u64,
-        count: u8,
+    },
+    /// Proves that the blocks which follow are final, before the receiver spends
+    /// any time on them. The certificate belongs to the last one, and thus
+    /// confirms the others too.
+    Headers {
+        headers: Vec<Header>,
+        certificate: Certificate,
     },
     Block(Block),
 
     /// Announces a new block without its transactions. The receiver usually has
     /// them already, which makes a full block 25 times smaller.
     NewBlock(NewBlock),
-    /// Asks for the transactions of a [`Message::NewBlock`] that are missing.
+    /// Asks for transactions of a [`Message::NewBlock`] or [`Message::Proposal`]
+    /// that are missing.
     GetBlockTransactions {
-        height: u64,
+        block: Hash,
         positions: Vec<u16>,
     },
     /// Answers in the same order.
     BlockTransactions {
-        height: u64,
+        block: Hash,
         transactions: Vec<Transaction>,
     },
 
@@ -44,6 +52,10 @@ pub enum Message {
     HaveTransactions(Vec<Hash>),
     GetTransactions(Vec<Hash>),
     Transactions(Vec<Transaction>),
+
+    /// Suggests the next block. Like votes, only sent to nodes that want them.
+    Proposal(NewProposal),
+    Vote(Vote),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -51,13 +63,19 @@ pub struct Hello {
     pub version: u16,
     /// Nodes of another network are disconnected.
     pub genesis: Hash,
+    /// Fingerprint of the rules that apply now. Nodes with others cannot follow
+    /// each other's blocks.
+    pub rules: Hash,
     /// Random for every start of a node. Reveals connections to oneself and
     /// double connections.
     pub node: [u8; 16],
-    /// Newest block, or `None` if there is only block 0. The signature proves the
-    /// height. Otherwise anyone could claim a longer chain, and validators would
-    /// stop proposing blocks to wait for it.
-    pub tip: Option<(Header, Signature)>,
+    /// Whether to send this node proposals and votes. Only validators and the
+    /// servers between them need those.
+    pub votes: bool,
+    /// Newest block that comes with a certificate, or `None` if there is only
+    /// block 0. The certificate proves the height. Otherwise anyone could claim a
+    /// longer chain, and validators would stop proposing to wait for it.
+    pub tip: Option<(Header, Certificate)>,
     /// Oldest block that can still be requested. Browsers and phones forget old
     /// ones, so a new node has to find somebody who kept them all.
     pub first_block: u64,
@@ -66,7 +84,15 @@ pub struct Hello {
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct NewBlock {
     pub header: Header,
-    pub signature: Signature,
+    pub certificate: Certificate,
+    /// Ids in block order.
+    pub transactions: Vec<Hash>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct NewProposal {
+    pub header: Header,
+    pub proposal: Proposal,
     /// Ids in block order.
     pub transactions: Vec<Hash>,
 }
@@ -85,12 +111,26 @@ impl Message {
     }
 }
 
-impl From<&Block> for NewBlock {
-    fn from(block: &Block) -> Self {
+fn ids(block: &Block) -> Vec<Hash> {
+    block.transactions.iter().map(|tx| tx.body.id()).collect()
+}
+
+impl NewBlock {
+    pub fn new(block: &Block, certificate: Certificate) -> Self {
         Self {
             header: block.header.clone(),
-            signature: block.signature.clone(),
-            transactions: block.transactions.iter().map(|tx| tx.body.id()).collect(),
+            certificate,
+            transactions: ids(block),
+        }
+    }
+}
+
+impl NewProposal {
+    pub fn new(proposal: Proposal, block: &Block) -> Self {
+        Self {
+            header: block.header.clone(),
+            proposal,
+            transactions: ids(block),
         }
     }
 }

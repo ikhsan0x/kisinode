@@ -25,6 +25,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Every order of events that the quick test leaves out
+        run: cargo test --locked -p kisi-consensus -- --ignored
 
   audit:
     runs-on: ubuntu-latest
@@ -106,7 +108,7 @@ jobs:
         working-directory: web
       - run: bun install --no-save playwright@1.63.0 && bun --bun x playwright install --with-deps chromium
         working-directory: web
-      - name: Two browsers, a validator and the signaling room
+      - name: Browsers, four validators and the signaling room
         run: bun web/tests/browsers.js target/release/kisinode
 
   # Ready to download, for people without Rust

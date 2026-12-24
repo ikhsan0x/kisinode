@@ -44,6 +44,12 @@ class App {
 	history = $state.raw<TransactionView[]>([]);
 	links = $state.raw<LinkInfo[]>([]);
 	storageFailed = $state(false);
+	/** A node has turned this one away because of its version. */
+	private refused = $state(false);
+	/** Whether the network has moved on, so that this page has to be loaded again. */
+	readonly outdated = $derived(
+		!!this.status && (this.status.outdated || (this.refused && this.status.peers === 0))
+	);
 	/** Unix time in seconds, for texts such as "5 minutes ago". */
 	now = $state(Date.now() / 1000);
 	startedAt = 0;
@@ -83,7 +89,8 @@ class App {
 			this.worker = new Worker(new URL('./node/worker.ts', import.meta.url), { type: 'module' });
 			this.worker.onmessage = ({ data }: MessageEvent<WorkerEvent>) => this.heard(data);
 			this.worker.onerror = () => this.crash();
-			const wallet = await this.call('open', JSON.stringify(this.config.genesis));
+			const { genesis, upgrades } = this.config;
+			const wallet = await this.call('open', JSON.stringify(genesis), JSON.stringify(upgrades));
 			if (wallet) this.enter(wallet);
 			else this.phase = 'welcome';
 		} catch (error) {
@@ -164,6 +171,7 @@ class App {
 				this.network?.send(event.peer, event.message);
 				break;
 			case 'drop':
+				if (event.reason === 'other_version' || event.reason === 'other_rules') this.refused = true;
 				this.network?.drop(event.peer, event.reason);
 				break;
 			case 'state':

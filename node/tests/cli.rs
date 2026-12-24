@@ -214,6 +214,109 @@ fn three_nodes_stay_in_sync() {
     assert_eq!(stranger.status().peers, 0);
 }
 
+/// Four validators as separate programs, one of which is killed and comes back.
+#[test]
+fn four_validators_go_on_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let names = ["v0", "v1", "v2", "v3"];
+    let mut init = vec!["init", "v0", "--slot-seconds", "1", "--wallet", "v0.kisi"];
+    let mut keys = Vec::new();
+    for name in names {
+        let wallet = format!("{name}.kisi");
+        succeed(dir, &["wallet", "create", &wallet]);
+        keys.push(succeed(dir, &["wallet", "key", &wallet]).trim().to_owned());
+    }
+    for key in &keys[1..] {
+        init.extend(["--validator", key]);
+    }
+    assert!(succeed(dir, &init).contains("4 validator"));
+    for name in &names[1..] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        let copy = dir.join(name).join("genesis.json");
+        std::fs::copy(dir.join("v0/genesis.json"), copy).unwrap();
+    }
+    // Everyone connects to those that were started before
+    let start = |name: &str, listen: &str, peers: &[String]| {
+        let wallet = format!("{name}.kisi");
+        let mut args = vec![name, "--wallet", &wallet, "--p2p", listen];
+        for peer in peers {
+            args.extend(["--peer", peer]);
+        }
+        Running::start_with(dir, &args)
+    };
+    let (mut running, mut addresses) = (Vec::new(), Vec::new());
+    for name in names {
+        let node = start(name, "127.0.0.1:0", &addresses);
+        addresses.push(node.p2p.clone());
+        running.push(node);
+    }
+    let bob = succeed(dir, &["wallet", "create", "bob.kisi"]);
+    let bob = after(&bob, "Alamat:").to_owned();
+    let send = |node: &Running| {
+        let send = ["wallet", "send", "v0.kisi", &bob, "1", "--node", &node.url];
+        succeed(dir, &send)
+    };
+    wait_until("connected", || {
+        running.iter().all(|n| n.status().peers == 3)
+    });
+    let status = running[0].status();
+    assert_eq!((status.validators, status.is_validator), (4, true));
+    assert!(send(&running[1]).contains("masuk blok 1"));
+
+    drop(running.pop());
+    (2..=4).for_each(|height| {
+        assert!(send(&running[1]).contains(&format!("masuk blok {height}")));
+    });
+    let address = addresses[3].trim_start_matches("ws://");
+    running.push(start("v3", address, &addresses[..3]));
+    let last = |n: usize| running[n].status().block;
+    wait_until("the last one catches up", || last(3) == last(0));
+
+    // Another one goes, so the one that came back has to help
+    running.remove(1);
+    assert!(send(&running[0]).contains("masuk blok 5"));
+}
+
+#[test]
+fn accounts_move_to_a_new_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
+    let bob = after(&bob, "Alamat:").to_owned();
+    let init = ["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"];
+    succeed(dir, &init);
+    let node = Running::start(dir);
+    let send = |node: &Running, amount: &str| {
+        let send = ["wallet", "send", "a.kisi", &bob, amount];
+        succeed(dir, &[&send[..], &["--node", &node.url]].concat())
+    };
+    send(&node, "2.5");
+    send(&node, "1");
+    let show = |node: &Running, wallet: &str| {
+        let shown = succeed(dir, &["wallet", "show", wallet, "--node", &node.url]);
+        after(&shown, "Saldo:").to_owned()
+    };
+    let before = [show(&node, "a.kisi"), show(&node, "b.kisi")];
+    assert_eq!(before[1], "3.5 KISI");
+    drop(node);
+
+    let state = succeed(dir, &["export", "net"]);
+    std::fs::write(dir.join("state.json"), &state).unwrap();
+    std::fs::rename(dir.join("net"), dir.join("old")).unwrap();
+    succeed(dir, &[&init[..], &["--state", "state.json"]].concat());
+    let node = Running::start(dir);
+    assert_eq!([show(&node, "a.kisi"), show(&node, "b.kisi")], before);
+    // Continues with the third transaction, but the key has to be sent again
+    assert!(send(&node, "1").contains("masuk blok 1"));
+    assert_eq!(show(&node, "b.kisi"), "4.5 KISI");
+    drop(node);
+    // Also works for a network that began this way
+    let state = succeed(dir, &["export", "net"]);
+    assert!(state.contains(": 3\n"), "{state}");
+}
+
 /// The node once held its lock while it slept until the next slot.
 #[test]
 fn the_api_answers_between_two_blocks() {

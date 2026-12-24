@@ -156,7 +156,7 @@
 				{details.publicKey ? t().transaction.keyNote : t().transaction.signatureNote}
 			</p>
 		{/if}
-		<Note>{t().transaction.finality}</Note>
+		{#if tx.height !== null}<Note icon="check">{t().transaction.finality}</Note>{/if}
 	{:else if tx === null}
 		<p class="muted">{t().transaction.notFound}</p>
 	{/if}

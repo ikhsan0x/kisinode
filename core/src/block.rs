@@ -2,13 +2,16 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{
     Address, Amount, Transaction,
-    crypto::{Hash, MlDsa44, Signature, SignatureScheme, tagged_hash},
+    crypto::{Hash, tagged_hash},
     merkle::merkle_root,
 };
 
 /// Summary of a block. Light nodes follow only these.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Header {
+    /// Version of the rules that this block follows. A node that only knows
+    /// earlier ones has to be updated.
+    pub version: u32,
     /// Number of blocks before this one.
     pub height: u64,
     /// Position in time. Slots without transactions are skipped, so this grows
@@ -22,6 +25,14 @@ pub struct Header {
     pub transactions_root: Hash,
     /// Merkle root of the witnesses. Separate, because those get pruned.
     pub witness_root: Hash,
+    /// What the transactions did. All zero until contracts exist, because a
+    /// transfer in a block always succeeds.
+    pub results_root: Hash,
+    /// Identifies the validators that decide on this block, see
+    /// [`crate::ValidatorSet::root`].
+    pub validators_root: Hash,
+    /// The validator that built the block. Another one may have proposed it again
+    /// later.
     pub proposer: Address,
     pub gas_used: u64,
     /// Price per gas that every transaction in this block had to pay.
@@ -29,14 +40,13 @@ pub struct Header {
 }
 
 /// Encoded size of a [`Header`].
-pub const HEADER_LEN: usize = 8 + 8 + 4 * 32 + Address::LEN + 8 + 16;
+pub const HEADER_LEN: usize = 4 + 8 + 8 + 6 * 32 + Address::LEN + 8 + 16;
 
-/// Bytes of a block that are not transactions: header, number of transactions
-/// and signature.
-pub const BLOCK_OVERHEAD: usize = HEADER_LEN + 4 + 1 + MlDsa44::SIGNATURE_LEN;
+/// Bytes of a block that are not transactions: header and number of transactions.
+pub const BLOCK_OVERHEAD: usize = HEADER_LEN + 4;
 
 impl Header {
-    /// Identifies the block, and is what the proposer signs.
+    /// Identifies the block, and is what the validators sign.
     pub fn id(&self) -> Hash {
         let encoded = borsh::to_vec(self).expect("writing to a Vec cannot fail");
         tagged_hash("KISI-v1/block-id", &[&encoded])
@@ -50,11 +60,12 @@ impl Header {
     }
 }
 
+/// Carries no signature. A [`crate::consensus::Certificate`] proves that the
+/// validators have accepted it.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Block {
     pub header: Header,
     pub transactions: Vec<Transaction>,
-    pub signature: Signature,
 }
 
 pub(crate) fn transactions_root(transactions: &[Transaction]) -> Hash {

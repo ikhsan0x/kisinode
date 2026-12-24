@@ -5,6 +5,7 @@
 //! the clock or a random number generator. Callers pass such values in.
 
 pub mod block;
+pub mod consensus;
 pub mod crypto;
 pub mod ledger;
 pub mod state;
@@ -15,11 +16,13 @@ mod amount;
 mod genesis;
 mod merkle;
 mod transaction;
+mod validators;
 
 pub use address::{Address, AddressError};
 pub use amount::{Amount, AmountError};
-pub use genesis::{Genesis, GenesisError, Rules};
+pub use genesis::{ChainSpec, Genesis, GenesisError, Rules, Upgrade};
 pub use merkle::merkle_root;
 pub use transaction::{
     Action, MAX_TRANSACTION_LEN, Transaction, TransactionBody, TransactionError,
 };
+pub use validators::ValidatorSet;

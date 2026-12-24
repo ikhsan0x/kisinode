@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use super::{BlockError, encode_account, intrinsic_gas, next_base_fee, overflow, split_fees};
+use super::{
+    BlockError, NO_RESULTS, encode_account, intrinsic_gas, next_base_fee, overflow, split_fees,
+};
 use crate::{
-    Action, Address, Amount, Genesis, Transaction, TransactionError,
+    Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionError,
     block::{BLOCK_OVERHEAD, Header, transactions_root, witness_root},
     crypto::{Hash, PublicKey},
     state::{Account, State, StateKey, StateStore, StateUpdate},
@@ -63,7 +65,8 @@ impl<'a, S: StateStore> Ledger<'a, S> {
 
 /// Runs the transactions of one block on top of its parent.
 pub(super) struct Execution<'a, S> {
-    genesis: &'a Genesis,
+    spec: &'a ChainSpec,
+    rules: &'a Rules,
     parent: &'a Header,
     state: State<'a, S>,
     slot: u64,
@@ -79,7 +82,7 @@ pub(super) struct Execution<'a, S> {
 
 impl<'a, S: StateStore> Execution<'a, S> {
     pub fn new(
-        genesis: &'a Genesis,
+        spec: &'a ChainSpec,
         parent: &'a Header,
         store: &'a S,
         slot: u64,
@@ -88,12 +91,13 @@ impl<'a, S: StateStore> Execution<'a, S> {
             return Err(BlockError::WrongSlot);
         }
         Ok(Self {
-            genesis,
+            spec,
+            rules: spec.rules_at(slot),
             parent,
             state: State::new(store, parent.height),
             slot,
-            proposer: Address::from_first_key(genesis.proposer(slot)),
-            base_fee: next_base_fee(genesis, parent, slot),
+            proposer: spec.validators_after(parent.slot).proposer_address(slot),
+            base_fee: next_base_fee(spec, parent, slot),
             accounts: BTreeMap::new(),
             keys: BTreeMap::new(),
             len: BLOCK_OVERHEAD,
@@ -112,7 +116,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
     /// Runs one transaction. On error, nothing has changed.
     pub fn apply(&mut self, tx: &Transaction) -> Result<(), ApplyError> {
         let body = &tx.body;
-        let rules = &self.genesis.rules;
+        let rules = self.rules;
 
         let tx_len = tx.encode().len();
         let gas = intrinsic_gas(rules, tx_len);
@@ -152,7 +156,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             Some(key) => Some(key.clone()),
             None => self.state.public_key(body.sender)?,
         };
-        tx.verify(self.genesis.chain_id, stored_key.as_ref())
+        tx.verify(self.spec.genesis().chain_id, stored_key.as_ref())
             .map_err(InvalidTransaction::from)?;
 
         // From here on nothing can fail, except if the state is corrupt
@@ -205,10 +209,9 @@ impl<'a, S: StateStore> Execution<'a, S> {
         mut self,
         transactions: &[Transaction],
     ) -> Result<(Header, StateUpdate), BlockError> {
-        let (community, proposer_share) =
-            split_fees(&self.genesis.rules, self.fees).ok_or_else(overflow)?;
+        let (community, proposer_share) = split_fees(self.rules, self.fees).ok_or_else(overflow)?;
         // One after the other, in case both are the same account
-        self.credit(self.genesis.community_pool, community)?;
+        self.credit(self.spec.genesis().community_pool, community)?;
         self.credit(self.proposer, proposer_share)?;
 
         let mut changes = BTreeMap::new();
@@ -220,13 +223,17 @@ impl<'a, S: StateStore> Execution<'a, S> {
             changes.insert(StateKey::PublicKey(*address).hash(), Some(encoded));
         }
         let update = self.state.commit(changes)?;
+        let validators = self.spec.validators_after(self.parent.slot);
         let header = Header {
+            version: self.spec.version_at(self.slot),
             height: self.parent.height + 1,
             slot: self.slot,
             parent: self.parent.id(),
             state_root: update.root,
             transactions_root: transactions_root(transactions),
             witness_root: witness_root(transactions),
+            results_root: NO_RESULTS,
+            validators_root: validators.root(),
             proposer: self.proposer,
             gas_used: self.gas_used,
             base_fee: self.base_fee,

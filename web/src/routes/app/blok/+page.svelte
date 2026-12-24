@@ -80,6 +80,13 @@
 			</Fact>
 			<Fact label={t().block.slot}>{formatInteger(block.slot)}</Fact>
 			<Fact label={t().block.proposer}><AddressLink address={block.proposer} copy /></Fact>
+			<Fact label={t().block.signers}>
+				{#if block.signers.length > 0}
+					{t().block.signersOf(block.signers.length, block.validators)}
+				{:else}
+					<a href={href(block.provenBy)}>{t().block.provenBy(formatInteger(block.provenBy))}</a>
+				{/if}
+			</Fact>
 			<Fact label={t().block.count}>{formatInteger(block.transactions.length)}</Fact>
 			<Fact label={t().block.value}>{formatAmount(block.value)} KISI</Fact>
 		</Group>
@@ -125,6 +132,13 @@
 				{t().explore.more}
 			</button>
 		{/if}
+		{#if block.signers.length > 0}
+			<Group title={t().block.signers}>
+				{#each block.signers as signer (signer)}
+					<div class="signer"><AddressLink address={signer} copy /></div>
+				{/each}
+			</Group>
+		{/if}
 		<Group title={t().block.proof}>
 			<Fact label={t().block.id}>{@render copy(block.id)}</Fact>
 			<Fact label={t().block.previous}>
@@ -138,10 +152,9 @@
 			<Fact label={t().block.root}>{@render copy(block.stateRoot)}</Fact>
 			<Fact label={t().block.transactionsRoot}>{@render copy(block.transactionsRoot)}</Fact>
 			<Fact label={t().block.witnessRoot}>{@render copy(block.witnessRoot)}</Fact>
+			<Fact label={t().block.validatorsRoot}>{@render copy(block.validatorsRoot)}</Fact>
+			<Fact label={t().block.version}>{block.version}</Fact>
 			<Fact label={t().block.signedWith}>ML-DSA-44</Fact>
-			<Fact label={t().transaction.signature}>
-				{@render copy(block.signature)}
-			</Fact>
 		</Group>
 		<p class="small muted">{t().block.proofNote}</p>
 	{:else if block === null}
@@ -152,6 +165,12 @@
 <style>
 	.limit {
 		padding-bottom: 12px;
+	}
+
+	.signer {
+		display: flex;
+		align-items: center;
+		min-height: 42px;
 	}
 
 	.parent {

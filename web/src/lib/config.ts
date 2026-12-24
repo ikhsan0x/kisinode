@@ -2,6 +2,8 @@
 export interface NetworkConfig {
 	/** The same content as `genesis.json` of a server, or `null` before launch. */
 	genesis: object | null;
+	/** Changes of the rules since then, oldest first. */
+	upgrades: object[];
 	/** Servers that are always tried, such as `wss://node.example.com`. */
 	nodes: string[];
 	/** Tell a browser its public address, so that others can reach it. */
