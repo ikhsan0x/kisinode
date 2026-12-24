@@ -295,7 +295,7 @@ Asumsi: 100 ribu transaksi per hari (±7 per slot, jadi semua slot berisi blok) 
 | 3a | P2P antar node server | **Selesai**: node baru mengejar seluruh rantai, transaksi dan blok menyebar lewat node perantara |
 | 3b | Node di browser | **Selesai**: browser yang hanya punya WebRTC mengejar seluruh rantai dari browser lain, dan wallet web mengirim koin |
 | 4a | Aturan yang bisa diperbarui | **Selesai**: simulasi melewati upgrade, node lama berhenti rapi lalu menyusul setelah diperbarui |
-| 4b | Banyak validator dan finalisasi | Simulasi deterministik lulus (node mati, jaringan pecah, validator curang), lalu 4 validator asli tetap jalan saat 1 dimatikan |
+| 4b | Banyak validator dan finalisasi | **Selesai**: simulasi deterministik lulus (node mati, jaringan pecah, validator curang), dan 4 validator asli tetap jalan saat 1 dimatikan ([hasil](BENCHMARK.md#jaringan-asli)) |
 | 5 | `revm`, Solidity, dan RPC | ERC-20 dideploy dari web dan terbaca lewat ethers, viem, atau `cast` |
 | 6 | Staking, reward, slashing, faucet | Total emisi simulasi tepat 1B |
 | 7 | Explorer publik, snapshot, Chainlist | Berjalan 30 hari, pemakaian data terukur |

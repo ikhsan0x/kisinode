@@ -102,6 +102,21 @@ Jaringan lokal, slot 2 detik, 24 Desember 2026. 120 alamat, sekali bolak-balik, 
 - Tidak ada slot yang terbuang, dan keempatnya berakhir di blok yang sama.
 - Di simulasi dengan jeda 20-200 ms per pesan, satu kiriman final di semua node dalam waktu di bawah 1,5 detik kalau pengusulnya sedang mendapat giliran.
 
+### Jaringan asli
+
+24 Desember 2026, 4 validator di Singapura, Amerika Barat, Amsterdam, dan Eropa Barat (Northflank, 0,1 vCPU). Kiriman dikirim satu per satu dari komputer di luar jaringan itu.
+
+| Keadaan | Kiriman | Final setelah usulan bisa dibuat | Final setelah dikirim |
+|---|---|---|---|
+| Keempatnya hidup | 7 | 0,3-0,6 detik | 0,5-4,0 detik |
+| Northflank dimatikan | 5 | 0,4-0,8 detik | 0,8-9,7 detik |
+| Northflank baru hidup lagi | 5 | 0,3-0,7 detik | 0,7-3,9 detik |
+
+- Kolom terakhir bergantung pada saat mengirim: kiriman di paruh kedua slot menunggu slot berikutnya. Saat satu validator mati, gilirannya terlewat, jadi bisa bertambah 6 detik.
+- Blok baru sampai di keempat validator dalam selisih paling lama 0,5 detik.
+- Northflank kembali 13 detik setelah dinyalakan, lalu langsung mengambil 5 blok yang terlewat dan ikut memberi suara. 0,1 vCPU cukup untuk blok kecil. Blok penuh belum diukur di sana.
+- Memori tiap validator ±3 MB saat sepi.
+
 ## Kesimpulan sementara
 
 1. **`opt-level = 3` untuk semua target.** Di WASM, `"z"` 2,5-3x lebih lambat dan hanya menghemat 16 KB setelah gzip.
