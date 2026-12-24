@@ -39,6 +39,9 @@ const ANSWER_TIMEOUT_MS: u64 = 10_000;
 /// connections that are silent for about a minute.
 const PING_EVERY_MS: u64 = 10_000;
 const DEAD_AFTER_MS: u64 = 60_000;
+/// The same for a connection to a node that has just connected again, which it
+/// would hardly do if the old one still worked.
+const DOUBTED_AFTER_MS: u64 = 5_000;
 
 /// Names one connection. Never reused.
 pub type PeerId = u64;
@@ -195,6 +198,9 @@ struct Peer {
     connected_at: u64,
     last_heard: u64,
     next_ping: u64,
+    /// When the same node tried to connect again. `None` as soon as it is heard
+    /// on this connection.
+    doubted: Option<u64>,
     /// When the ping was sent that has no answer yet.
     ping_sent: Option<u64>,
     /// Milliseconds that the last ping took, there and back.
@@ -386,6 +392,7 @@ impl Engine {
             connected_at: now,
             last_heard: now,
             next_ping: now,
+            doubted: None,
             ping_sent: None,
             latency: None,
             bad_transactions: 0,
@@ -426,6 +433,7 @@ impl Engine {
         // Messages may still arrive after the engine has dropped a peer
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.last_heard = now;
+            peer.doubted = None;
             match Message::decode(bytes) {
                 Some(message) => self.try_to_handle(id, message, chain, now)?,
                 None => {
@@ -460,7 +468,11 @@ impl Engine {
         for (id, peer) in &mut self.peers {
             let silence = now.saturating_sub(peer.last_heard);
             let waited = now.saturating_sub(peer.connected_at);
-            if silence > DEAD_AFTER_MS || (peer.node.is_none() && waited > HELLO_TIMEOUT_MS) {
+            let doubted = peer.doubted.map_or(0, |since| now.saturating_sub(since));
+            if silence > DEAD_AFTER_MS
+                || doubted > DOUBTED_AFTER_MS
+                || (peer.node.is_none() && waited > HELLO_TIMEOUT_MS)
+            {
                 late.insert(*id);
             } else if peer.node.is_some() && peer.ping_sent.is_none() && now >= peer.next_ping {
                 peer.next_ping = now + PING_EVERY_MS;
@@ -526,7 +538,7 @@ impl Engine {
         now: u64,
     ) -> Result<(), Failure> {
         if let Message::Hello(hello) = message {
-            return self.on_hello(id, &hello, chain);
+            return self.on_hello(id, &hello, chain, now);
         }
         if self.peer(id).node.is_none() {
             return Err(misbehaved("no introduction"));
@@ -646,6 +658,7 @@ impl Engine {
         id: PeerId,
         hello: &Hello,
         chain: &mut impl Chain,
+        now: u64,
     ) -> Result<(), Failure> {
         if hello.version != VERSION {
             return Err(Failure::Peer(DisconnectReason::OtherVersion));
@@ -667,6 +680,14 @@ impl Engine {
             let outgoing = self.peer(id).outgoing;
             let preferred = outgoing == (self.node < hello.node);
             if outgoing == other_outgoing || !preferred {
+                // The old one may be dead without anybody having noticed. It has
+                // to answer now, or the next attempt succeeds. It is not replaced
+                // at once, because anyone could claim to be this node
+                let old = self.peer(other);
+                if old.doubted.is_none() {
+                    old.doubted = Some(now);
+                    self.send(other, Message::Ping);
+                }
                 return Err(Failure::Peer(DisconnectReason::Duplicate));
             }
             self.disconnect(other, DisconnectReason::Duplicate);
