@@ -153,7 +153,7 @@ Status transaksi: **Pending -> Masuk blok -> Final**. Hal penting menunggu Final
 Kode: `net/`. Crate ini hanya memutuskan apa yang dikirim, tanpa membuka koneksi atau membaca jam, sehingga kode yang sama dipakai untuk WebSocket, WebRTC, dan simulasi.
 
 - **Perkenalan** memuat hash genesis dan header terbaru **beserta tanda tangan validator**. Tanpa bukti itu, siapa pun bisa mengaku punya rantai lebih panjang, dan validator akan berhenti memproduksi blok untuk menunggunya.
-- **Mengejar ketinggalan:** 16 blok per permintaan dari satu node. Node yang diam lebih dari 10 detik diputus, lalu dicoba node lain.
+- **Mengejar ketinggalan:** 16 blok per permintaan dari satu node. Perkenalan juga memuat blok tertua yang masih disimpan, karena browser dan HP melupakan blok lama. Node baru hanya meminta dari node yang masih punya semuanya. Node yang diam lebih dari 10 detik diputus, lalu dicoba node lain.
 - **Transaksi:** ditawarkan lewat ID, dan hanya diminta dari satu node sekaligus.
 - **Pelanggaran** (tanda tangan palsu, pesan rusak, blok dari masa depan) memutus koneksi dan memblokir IP-nya 10 menit.
 - **Validator yang tertinggal tidak memproduksi blok**, supaya rantai tidak bercabang.
@@ -406,6 +406,7 @@ Node web harus bisa sinkron ulang jika IndexedDB terhapus. Ini kejadian biasa: S
 ```
 core/       Rust: consensus, validation, crypto, wallet
 net/        Rust: peer-to-peer protocol, no sockets
+chain/      Rust: blocks, state and waiting transactions of any node
 node/       Rust: full node, local API, command line wallet
 bench/      Rust: ML-DSA benchmark, native and browser
 wasm/       Rust: browser bindings

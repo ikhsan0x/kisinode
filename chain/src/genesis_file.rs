@@ -1,8 +1,8 @@
 //! `genesis.json`, which every node of a network shares.
 
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use kisi_core::{Address, Amount, Genesis, Rules, crypto::PublicKey};
 use serde::{Deserialize, Serialize};
 
@@ -32,15 +32,7 @@ struct RulesFile {
     community_percent: u8,
 }
 
-pub fn read(path: &Path) -> Result<Genesis> {
-    let json = std::fs::read_to_string(path)
-        .with_context(|| format!("tidak bisa membaca {}", path.display()))?;
-    let genesis = parse(&json).with_context(|| format!("isi {} salah", path.display()))?;
-    genesis.check()?;
-    Ok(genesis)
-}
-
-pub fn write(path: &Path, genesis: &Genesis) -> Result<()> {
+pub fn to_json(genesis: &Genesis) -> Result<String> {
     let rules = &genesis.rules;
     let file = GenesisFile {
         chain_id: genesis.chain_id,
@@ -66,11 +58,10 @@ pub fn write(path: &Path, genesis: &Genesis) -> Result<()> {
             .map(|(address, amount)| (address.to_string(), amount.to_string()))
             .collect(),
     };
-    let json = serde_json::to_string_pretty(&file)? + "\n";
-    std::fs::write(path, json).with_context(|| format!("tidak bisa menulis {}", path.display()))
+    Ok(serde_json::to_string_pretty(&file)? + "\n")
 }
 
-fn parse(json: &str) -> Result<Genesis> {
+pub fn parse(json: &str) -> Result<Genesis> {
     let file: GenesisFile = serde_json::from_str(json)?;
     let address = |text: &str| -> Result<Address> { Ok(text.parse()?) };
     let amount = |text: &str| -> Result<Amount> { Ok(text.parse()?) };
@@ -84,7 +75,7 @@ fn parse(json: &str) -> Result<Genesis> {
         .iter()
         .map(|(to, value)| Ok((address(to)?, amount(value)?)))
         .collect::<Result<_>>()?;
-    Ok(Genesis {
+    let genesis = Genesis {
         chain_id: file.chain_id,
         start_time: file.start_time,
         rules: Rules {
@@ -99,5 +90,7 @@ fn parse(json: &str) -> Result<Genesis> {
         community_pool: address(&file.community_pool)?,
         validators: file.validators.iter().map(key).collect::<Result<_>>()?,
         balances: balances.into_iter().collect(),
-    })
+    };
+    genesis.check()?;
+    Ok(genesis)
 }

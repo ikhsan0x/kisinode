@@ -1,8 +1,9 @@
 use std::{net::SocketAddr, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use kisi_chain::{genesis_file, hex};
 use kisi_core::{Address, Amount, Genesis, Rules, crypto::SecretKey, crypto::tagged_hash};
-use kisinode::{Node, SharedNode, api, genesis_file, hex, network, unix_time};
+use kisinode::{Node, SharedNode, Store, api, network, random, unix_time};
 
 use super::wallet;
 
@@ -30,7 +31,8 @@ pub fn init(dir: &Path, wallet: &Path, chain_id: u64, slot_seconds: u64) -> Resu
     };
     genesis.check()?;
     std::fs::create_dir_all(dir)?;
-    genesis_file::write(&path, &genesis)?;
+    std::fs::write(&path, genesis_file::to_json(&genesis)?)
+        .with_context(|| format!("tidak bisa menulis {}", path.display()))?;
     println!("Jaringan uji dibuat di {}", dir.display());
     println!("Saldo awal {balance} KISI untuk {}", account.address());
     Ok(())
@@ -48,9 +50,13 @@ pub fn run(
     listen: SocketAddr,
     network: network::Config,
 ) -> Result<()> {
-    let genesis = genesis_file::read(&dir.join(GENESIS_FILE))?;
+    let path = dir.join(GENESIS_FILE);
+    let json = std::fs::read_to_string(&path)
+        .with_context(|| format!("tidak bisa membaca {}", path.display()))?;
+    let genesis =
+        genesis_file::parse(&json).with_context(|| format!("isi {} salah", path.display()))?;
     let key = wallet.map(wallet::open).transpose()?.map(|a| a.into_key());
-    let node = Node::open(genesis, &dir.join(DATABASE_FILE))?;
+    let node = Node::with_store(genesis, Store::open(&dir.join(DATABASE_FILE))?)?;
     println!("Blok terbaru: {}", node.tip().height);
     tokio::runtime::Runtime::new()?.block_on(serve(node, key, listen, network))
 }
@@ -97,7 +103,7 @@ async fn produce_blocks(node: SharedNode, key: Option<SecretKey>) -> Result<()> 
         let block = tokio::task::spawn_blocking(move || {
             let mut node = node.lock();
             match node.genesis().slot_at(unix_time().as_secs()) {
-                Some(slot) => node.produce(slot, &key),
+                Some(slot) => node.produce(slot, &key, &random()),
                 None => Ok(None),
             }
         })

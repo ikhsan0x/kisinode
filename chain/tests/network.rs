@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeMap, sync::OnceLock};
 
+use kisi_chain::{ChainView, Node, RecentStore, Storage};
 use kisi_core::{
     Action, Address, Amount, Genesis, Rules, Transaction, TransactionBody,
     block::Block,
@@ -10,7 +11,9 @@ use kisi_core::{
     wallet::{Account, SeedPhrase},
 };
 use kisi_net::{DisconnectReason, Engine, Hello, Message, NewBlock, Output, PeerId};
-use kisinode::{ChainView, Node, Store};
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 const START: u64 = 1_800_000_000;
 /// Raise these for a thorough search after changing the protocol.
@@ -62,8 +65,14 @@ fn transfer(sender: usize, nonce: u64, randomness: u8) -> Transaction {
     sender.sign(body, nonce == 0, &[randomness; 32])
 }
 
+/// A node that forgets all but its newest blocks.
+fn new_node(max_blocks: usize) -> Node<RecentStore> {
+    let store = RecentStore::new(account(1).address(), max_blocks);
+    Node::with_store(genesis(), store).unwrap()
+}
+
 struct Member {
-    node: Node,
+    node: Node<RecentStore>,
     engine: Engine,
     /// Other end of every open connection.
     links: BTreeMap<PeerId, (usize, PeerId)>,
@@ -107,7 +116,10 @@ impl Network {
     }
 
     fn join(&mut self) {
-        let mut node = Node::with_store(genesis(), Store::in_memory().unwrap()).unwrap();
+        self.join_as(new_node(usize::MAX));
+    }
+
+    fn join_as(&mut self, mut node: Node<RecentStore>) {
         let id = [self.members.len() as u8 + 1; 16];
         let engine = Engine::new(id, &ChainView::at(&mut node, START));
         self.members.push(Member {
@@ -176,7 +188,7 @@ impl Network {
     fn with<T>(
         &mut self,
         member: usize,
-        action: impl FnOnce(&mut Engine, &mut ChainView<'_>, u64) -> anyhow::Result<T>,
+        action: impl FnOnce(&mut Engine, &mut ChainView<'_, RecentStore>, u64) -> anyhow::Result<T>,
     ) -> T {
         let (now, unix) = (self.now, self.unix());
         let member = &mut self.members[member];
@@ -251,7 +263,8 @@ impl Network {
         let slot = self.now / 6_000;
         let behind = self.with(0, |engine, chain, _| Ok(engine.is_behind(chain)));
         if !behind {
-            self.members[0].node.produce(slot, &validator()).unwrap();
+            let node = &mut self.members[0].node;
+            node.produce(slot, &validator(), &[0; 32]).unwrap();
         }
     }
 
@@ -313,6 +326,37 @@ fn a_new_node_downloads_the_whole_chain() {
     network.connect(1, 0);
     network.run(5_000);
     assert_eq!(network.heights(), [50, 50]);
+    network.assert_agreement();
+}
+
+/// A browser forgets old blocks, so it can help some nodes but not all.
+#[test]
+fn a_node_asks_only_peers_that_still_have_the_blocks() {
+    let mut network = Network::new(1, 7);
+    network.join_as(new_node(10));
+    network.connect(1, 0);
+    grow(&mut network, 30);
+    network.run(1_000);
+    assert_eq!(network.members[1].node.store().first_block().unwrap(), 21);
+
+    // Missed a few blocks, which the browser still has
+    network.join();
+    for height in 1..=25 {
+        let block = network.members[0].node.store().block(height);
+        let member = &mut network.members[2].node;
+        member.import(&block.unwrap().unwrap()).unwrap();
+    }
+    network.connect(2, 1);
+    // Starts from nothing. It waits instead of dropping the browser
+    network.join();
+    network.connect(3, 1);
+    network.run(30_000);
+    assert_eq!(network.heights(), [30, 30, 30, 0]);
+    assert!(network.members[3].disconnects.is_empty());
+    assert_eq!(network.members[3].engine.best_height(), 30);
+
+    network.connect(3, 0);
+    network.run(5_000);
     network.assert_agreement();
 }
 
@@ -474,10 +518,11 @@ impl Attack {
 
     fn hello(&self) -> Hello {
         Hello {
-            version: 1,
+            version: 2,
             genesis: genesis().hash(),
             node: [0xee; 16],
             tip: None,
+            first_block: 1,
         }
     }
 
@@ -510,14 +555,15 @@ impl Attack {
 
     /// The next block, as an honest validator would build it on another node.
     fn next_block(&self) -> Block {
-        let mut other = Node::with_store(genesis(), Store::in_memory().unwrap()).unwrap();
+        let mut other = new_node(usize::MAX);
         for height in 1..=3 {
             let block = self.network.members[0].node.store().block(height);
             other.import(&block.unwrap().unwrap()).unwrap();
         }
         other.submit(transfer(1, 0, 0)).unwrap();
         let slot = other.tip().slot + 1;
-        other.produce(slot, &validator()).unwrap().unwrap()
+        let block = other.produce(slot, &validator(), &[0; 32]);
+        block.unwrap().unwrap()
     }
 }
 
@@ -547,7 +593,7 @@ fn strangers_are_turned_away() {
             other => panic!("{other:?}"),
         }
     };
-    assert_eq!(reason(&|h| h.version = 2), DisconnectReason::OtherVersion);
+    assert_eq!(reason(&|h| h.version = 1), DisconnectReason::OtherVersion);
     assert_eq!(
         reason(&|h| h.genesis = [0; 32]),
         DisconnectReason::OtherNetwork

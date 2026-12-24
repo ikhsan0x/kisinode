@@ -1791,6 +1791,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kisi-chain"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "borsh",
+ "kisi-core",
+ "kisi-net",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "kisi-core"
 version = "0.0.0"
 dependencies = [
@@ -1866,6 +1880,7 @@ dependencies = [
  "clap",
  "futures-util",
  "getrandom 0.4.4",
+ "kisi-chain",
  "kisi-core",
  "kisi-net",
  "rpassword",
@@ -1873,7 +1888,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.24",
  "tokio",
  "tokio-tungstenite",
  "ureq",

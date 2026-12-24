@@ -58,6 +58,9 @@ pub struct Hello {
     /// height. Otherwise anyone could claim a longer chain, and validators would
     /// stop proposing blocks to wait for it.
     pub tip: Option<(Header, Signature)>,
+    /// Oldest block that can still be requested. Browsers and phones forget old
+    /// ones, so a new node has to find somebody who kept them all.
+    pub first_block: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

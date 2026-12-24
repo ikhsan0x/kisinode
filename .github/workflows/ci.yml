@@ -51,9 +51,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Test on wasm32
-        run: cargo test --locked -p kisi-core -p kisi-spike-state-evm --target wasm32-unknown-unknown
-      - name: Build the network protocol for browsers
-        run: cargo check --locked -p kisi-net --target wasm32-unknown-unknown
+        run: cargo test --locked -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
       - run: npm ci
         working-directory: web
       - run: npm run wasm

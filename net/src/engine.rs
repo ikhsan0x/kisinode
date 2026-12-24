@@ -8,7 +8,7 @@ use kisi_core::{
 
 use crate::message::{Hello, Message, NewBlock};
 
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 /// Blocks per request while catching up.
 const BATCH: u8 = 16;
@@ -42,6 +42,8 @@ pub trait Chain {
     fn tip(&self) -> &Header;
     /// A block with all transactions, or `None` if it is not available.
     fn block(&self, height: u64) -> anyhow::Result<Option<Block>>;
+    /// Every block from this height up to the tip is available.
+    fn first_block(&self) -> anyhow::Result<u64>;
     /// The tip with its signature, or `None` if there is only block 0.
     fn signed_tip(&self) -> anyhow::Result<Option<(Header, Signature)>>;
     /// Checks that a validator signed this header, and that it is not from the
@@ -126,6 +128,8 @@ struct Peer {
     node: Option<[u8; 16]>,
     /// Highest block it has proven to have.
     height: u64,
+    /// Oldest block it had when it connected.
+    first_block: u64,
     /// When to ask for all its waiting transactions. Happens only while this node
     /// is up to date, since it cannot judge them otherwise.
     ask_waiting: Option<u64>,
@@ -207,6 +211,13 @@ impl Engine {
         self.peers.values().any(|peer| peer.height > height)
     }
 
+    /// Highest block that any peer has proven to have. Tells how far a node that
+    /// catches up still has to go.
+    pub fn best_height(&self) -> u64 {
+        let heights = self.peers.values().map(|peer| peer.height);
+        heights.max().unwrap_or(0)
+    }
+
     /// `outgoing` tells whether this node opened the connection.
     pub fn connected(
         &mut self,
@@ -219,6 +230,7 @@ impl Engine {
             outgoing,
             node: None,
             height: 0,
+            first_block: 0,
             ask_waiting: Some(now),
             known: BTreeSet::new(),
             connected_at: now,
@@ -233,6 +245,7 @@ impl Engine {
             genesis: chain.genesis(),
             node: self.node,
             tip: chain.signed_tip()?,
+            first_block: chain.first_block()?,
         };
         self.send(id, Message::Hello(hello));
         Ok(std::mem::take(&mut self.output))
@@ -465,6 +478,7 @@ impl Engine {
         let peer = self.peer(id);
         peer.node = Some(hello.node);
         peer.height = hello.tip.as_ref().map_or(0, |(header, _)| header.height);
+        peer.first_block = hello.first_block;
         Ok(())
     }
 
@@ -672,8 +686,9 @@ impl Engine {
             return;
         }
         let height = chain.tip().height;
-        let best = self.peers.iter().max_by_key(|(_, peer)| peer.height);
-        let Some((&id, peer)) = best.filter(|(_, peer)| peer.height > height) else {
+        let useful = |peer: &Peer| peer.height > height && peer.first_block <= height + 1;
+        let useful = self.peers.iter().filter(|(_, peer)| useful(peer));
+        let Some((&id, peer)) = useful.max_by_key(|(_, peer)| peer.height) else {
             return;
         };
         let last = peer.height.min(height + u64::from(BATCH));

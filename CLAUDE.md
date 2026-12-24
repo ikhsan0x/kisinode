@@ -14,7 +14,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - Use `revm` with no features on every target, and sort its state changes before hashing them. See `docs/PHASE-0B.md`.
 - Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
 - `core/` never writes to storage. It returns a `StateUpdate`, which must be stored in the same database transaction as its block.
-- `net/` opens no sockets and reads no clock. Test protocol changes with the simulations in `node/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
+- `net/` and `chain/` open no sockets and read no clock or random numbers. Test protocol changes with the simulations in `chain/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 
@@ -26,7 +26,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p kisi-core -p kisi-spike-state-evm --target wasm32-unknown-unknown   # needs wasm-bindgen-cli 0.2.130
+cargo test -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown   # needs wasm-bindgen-cli 0.2.130
 cargo audit
 cd web && npm run wasm && npm run check && npm run build
 ```

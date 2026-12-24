@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use anyhow::{Context, Result, ensure};
 use kisi_core::{
     Address, Amount, Genesis, Transaction,
@@ -13,7 +11,7 @@ use kisi_core::{
 };
 
 use crate::{
-    Store,
+    Storage,
     mempool::{Mempool, Pending, PoolError},
 };
 
@@ -22,9 +20,9 @@ use crate::{
 const KEPT_STATES: u64 = 1_000;
 
 /// The chain of one node together with the transactions waiting for a block.
-pub struct Node {
+pub struct Node<S> {
     genesis: Genesis,
-    store: Store,
+    store: S,
     tip: Header,
     mempool: Mempool,
 }
@@ -41,13 +39,9 @@ pub enum SubmitError {
     Storage(#[from] anyhow::Error),
 }
 
-impl Node {
-    /// Opens the chain in `path`, or starts it with block 0.
-    pub fn open(genesis: Genesis, path: &Path) -> Result<Self> {
-        Self::with_store(genesis, Store::open(path)?)
-    }
-
-    pub fn with_store(genesis: Genesis, mut store: Store) -> Result<Self> {
+impl<S: Storage> Node<S> {
+    /// Continues the chain in `store`, or starts it with block 0.
+    pub fn with_store(genesis: Genesis, mut store: S) -> Result<Self> {
         genesis.check()?;
         let tip = match store.tip()? {
             Some(tip) => {
@@ -80,8 +74,14 @@ impl Node {
         &self.genesis
     }
 
-    pub fn store(&self) -> &Store {
+    pub fn store(&self) -> &S {
         &self.store
+    }
+
+    /// For what a storage offers beyond [`Storage`]. Writing blocks or state
+    /// through it would leave the node with a wrong tip.
+    pub fn store_mut(&mut self) -> &mut S {
+        &mut self.store
     }
 
     pub fn tip(&self) -> &Header {
@@ -174,7 +174,13 @@ impl Node {
     ///
     /// Returns `None` if there is nothing to include, if the slot has already
     /// passed, or if it is another validator's turn.
-    pub fn produce(&mut self, slot: u64, key: &SecretKey) -> Result<Option<Block>> {
+    /// `randomness` must never be used twice.
+    pub fn produce(
+        &mut self,
+        slot: u64,
+        key: &SecretKey,
+        randomness: &[u8; 32],
+    ) -> Result<Option<Block>> {
         let my_turn = *self.genesis.proposer(slot) == key.public_key();
         if !my_turn || slot <= self.tip.slot || self.mempool.len() == 0 {
             return Ok(None);
@@ -189,8 +195,9 @@ impl Node {
         if proposal.transactions.is_empty() {
             return Ok(None);
         }
-        let (block, update) = proposal.sign(key, &crate::random());
-        // Stored before anyone else can see it. See Store::prepare for why
+        let (block, update) = proposal.sign(key, randomness);
+        // Stored before anyone else can see it. A validator that forgets its last
+        // block could sign a second one for the same slot, which looks like fraud
         self.append(&block, update)?;
         Ok(Some(block))
     }

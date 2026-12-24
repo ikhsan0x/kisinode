@@ -1,11 +1,15 @@
+use std::{collections::BTreeMap, path::Path};
+
+use kisi_chain::{Changes, PoolError, RecentStore, Storage, SubmitError, genesis_file};
 use kisi_core::{
     Action, Address, Amount, Genesis, Rules, Transaction, TransactionBody, TransactionError,
+    block::Block,
     crypto::SecretKey,
     ledger::{InvalidTransaction, verify_block},
     state::MemoryStore,
     wallet::{Account, SeedPhrase},
 };
-use kisinode::{Node, PoolError, Store, SubmitError, genesis_file};
+use kisinode::{Node, Store};
 
 const POOL: Address = Address::from_bytes([0xcc; 20]);
 
@@ -35,6 +39,14 @@ fn node() -> Node {
     Node::with_store(genesis(), Store::in_memory().unwrap()).unwrap()
 }
 
+fn open(genesis: Genesis, path: &Path) -> anyhow::Result<Node> {
+    Node::with_store(genesis, Store::open(path)?)
+}
+
+fn produce(node: &mut Node, slot: u64) -> Option<Block> {
+    node.produce(slot, &validator(), &[0; 32]).unwrap()
+}
+
 fn transfer(sender: &Account, nonce: u64, value: &str) -> Transaction {
     let body = TransactionBody {
         chain_id: 5_494,
@@ -58,7 +70,7 @@ fn grow(node: &mut Node, count: u64) {
         let nonce = node.pending(account(0).address()).unwrap().next_nonce;
         node.submit(transfer(&account(0), nonce, "0.001")).unwrap();
         let slot = node.tip().slot + 2;
-        node.produce(slot, &validator()).unwrap().unwrap();
+        produce(node, slot).unwrap();
     }
 }
 
@@ -82,27 +94,97 @@ fn sqlite_and_memory_agree_on_every_block() {
     assert_eq!(follower.tip(), node.tip());
 }
 
+/// Applies changes the way a browser does, to a disk that outlives the node.
+fn save(disk: &mut BTreeMap<Vec<u8>, Vec<u8>>, changes: Changes) {
+    for (key, value) in changes {
+        match value {
+            Some(value) => disk.insert(key, value),
+            None => disk.remove(&key),
+        };
+    }
+}
+
+#[test]
+fn a_browser_continues_from_what_it_has_saved() {
+    const KEPT: usize = 8;
+    let mut server = node();
+    grow(&mut server, 40);
+    let me = account(2).address();
+    let mut disk = BTreeMap::new();
+    for height in 1..=40 {
+        // Closes the tab after every single block
+        let store = RecentStore::load(me, KEPT, disk.clone());
+        let mut browser = kisi_chain::Node::with_store(genesis(), store).unwrap();
+        assert_eq!(browser.tip().height, height - 1);
+        let block = server.store().block(height).unwrap().unwrap();
+        browser.import(&block).unwrap();
+        browser.store_mut().prune_state(height).unwrap();
+        save(&mut disk, browser.store_mut().take_changes());
+        assert_eq!(browser.store_mut().take_changes(), Changes::new());
+    }
+    let store = RecentStore::load(me, KEPT, disk.clone());
+    let browser = kisi_chain::Node::with_store(genesis(), store).unwrap();
+    assert_eq!(browser.tip(), server.tip());
+    assert_eq!(browser.store().first_block().unwrap(), 33);
+    assert_eq!(browser.account(me).unwrap(), server.account(me).unwrap());
+    // Remembers every transaction of its user, long after the block is gone
+    let own = browser.store().own_transactions().unwrap();
+    let heights: Vec<u64> = own.iter().map(|tx| tx.height).collect();
+    assert_eq!(heights, (1..=40).rev().collect::<Vec<_>>());
+    // Blocks, transactions and the tree nodes and values of a single version
+    assert!(disk.len() < 80, "{} entries", disk.len());
+
+    // Another network or damaged data must not go unnoticed
+    let mut other = genesis();
+    other.start_time += 1;
+    let load = |disk| RecentStore::load(me, KEPT, disk);
+    assert!(kisi_chain::Node::with_store(other, load(disk.clone())).is_err());
+    disk.retain(|key, _| key[0] != 2);
+    assert!(kisi_chain::Node::with_store(genesis(), load(disk)).is_err());
+}
+
+#[test]
+fn a_transaction_is_kept_until_a_block_includes_it() {
+    let mut server = node();
+    let me = account(0).address();
+    let mut store = RecentStore::new(me, 10);
+    let txs: Vec<_> = (0..3)
+        .map(|nonce| transfer(&account(0), nonce, "1"))
+        .collect();
+    txs.iter().rev().for_each(|tx| store.keep_waiting(tx));
+    assert_eq!(store.kept_waiting().unwrap(), txs);
+
+    let mut browser = kisi_chain::Node::with_store(genesis(), store).unwrap();
+    server.submit(txs[0].clone()).unwrap();
+    server.submit(txs[1].clone()).unwrap();
+    let block = produce(&mut server, 1).unwrap();
+    browser.import(&block).unwrap();
+    assert_eq!(browser.store().kept_waiting().unwrap(), txs[2..]);
+    browser.store_mut().drop_waiting(&txs[2].body.id());
+    assert_eq!(browser.store().kept_waiting().unwrap(), []);
+}
+
 #[test]
 fn a_node_continues_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chain.sqlite");
     let tip = {
-        let mut node = Node::open(genesis(), &path).unwrap();
+        let mut node = open(genesis(), &path).unwrap();
         grow(&mut node, 5);
         node.tip().clone()
     };
-    let mut node = Node::open(genesis(), &path).unwrap();
+    let mut node = open(genesis(), &path).unwrap();
     assert_eq!(*node.tip(), tip);
     // The slot of the last block cannot be used a second time
     node.submit(transfer(&account(1), 0, "1")).unwrap();
-    assert!(node.produce(tip.slot, &validator()).unwrap().is_none());
+    assert!(produce(&mut node, tip.slot).is_none());
     grow(&mut node, 1);
     assert_eq!(node.tip().height, 6);
     drop(node);
 
     let mut other = genesis();
     other.start_time += 1;
-    let error = Node::open(other, &path).err().unwrap();
+    let error = open(other, &path).err().unwrap();
     assert!(error.to_string().contains("another genesis"), "{error}");
 }
 
@@ -110,13 +192,13 @@ fn a_node_continues_after_a_restart() {
 fn damaged_storage_is_noticed_at_startup() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chain.sqlite");
-    let mut node = Node::open(genesis(), &path).unwrap();
+    let mut node = open(genesis(), &path).unwrap();
     grow(&mut node, 2);
     drop(node);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute("DELETE FROM state_nodes", []).unwrap();
     drop(db);
-    assert!(Node::open(genesis(), &path).is_err());
+    assert!(open(genesis(), &path).is_err());
 }
 
 #[test]
@@ -181,7 +263,7 @@ fn waiting_transactions_build_on_each_other() {
     ));
     submit(&mut node, 2, "997").unwrap();
 
-    let block = node.produce(1, &validator()).unwrap().unwrap();
+    let block = produce(&mut node, 1).unwrap();
     assert_eq!(block.transactions.len(), 3);
     assert_eq!(node.waiting(), 0);
     assert!(matches!(
@@ -209,31 +291,26 @@ fn a_waiting_rotation_changes_the_expected_key() {
         )))
     ));
     node.submit(transfer(&new, 1, "1")).unwrap();
-    let block = node.produce(1, &validator()).unwrap().unwrap();
+    let block = produce(&mut node, 1).unwrap();
     assert_eq!(block.transactions.len(), 2);
 }
 
 #[test]
 fn no_block_without_transactions_or_out_of_turn() {
     let mut node = node();
-    assert!(node.produce(1, &validator()).unwrap().is_none());
+    assert!(produce(&mut node, 1).is_none());
     node.submit(transfer(&account(0), 0, "1")).unwrap();
     let stranger = SecretKey::ml_dsa_44(&[1; 32]);
-    assert!(node.produce(1, &stranger).unwrap().is_none());
+    assert!(node.produce(1, &stranger, &[0; 32]).unwrap().is_none());
     assert_eq!(node.waiting(), 1);
-    assert!(node.produce(1, &validator()).unwrap().is_some());
+    assert!(produce(&mut node, 1).is_some());
 }
 
 #[test]
 fn a_genesis_file_keeps_the_hash() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("genesis.json");
     let mut original = genesis();
     original.balances.sort();
-    genesis_file::write(&path, &original).unwrap();
-    assert_eq!(genesis_file::read(&path).unwrap().hash(), original.hash());
-
-    let json = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, json.replace("gas_target", "gas_tarjet")).unwrap();
-    assert!(genesis_file::read(&path).is_err());
+    let json = genesis_file::to_json(&original).unwrap();
+    assert_eq!(genesis_file::parse(&json).unwrap().hash(), original.hash());
+    assert!(genesis_file::parse(&json.replace("gas_target", "gas_tarjet")).is_err());
 }

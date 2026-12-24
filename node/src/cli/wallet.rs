@@ -6,9 +6,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Subcommand;
+use kisi_chain::{suggested_fee, transfer};
 use kisi_core::{
-    Action, Address, Amount, Rules, Transaction, TransactionBody,
-    ledger::intrinsic_gas,
+    Address, Amount, Rules, Transaction,
     wallet::{Account, MIN_PASSWORD_CHARS, SeedPhrase, Vault, VaultError, VaultRandomness},
 };
 use kisinode::{
@@ -184,36 +184,21 @@ fn send(file: &Path, to: &str, amount: &str, api: &Api) -> Result<()> {
     let status: Status = api.get("/status")?;
     let info: AccountInfo = api.get(&format!("/accounts/{}", account.address()))?;
 
-    let base_fee: Amount = status.base_fee.parse()?;
-    let tip = Amount::from_units(base_fee.units() / 10);
-    // Still valid if the base fee doubles before the transaction is included.
-    // Only the actual base fee plus the tip is charged
-    let max_fee = base_fee
-        .checked_mul(2)
-        .and_then(|fee| fee.checked_add(tip))
-        .context("biaya terlalu besar")?;
-    let sign = |gas_limit| {
-        let body = TransactionBody {
-            chain_id: status.chain_id,
-            nonce: info.next_nonce,
-            sender: account.address(),
-            gas_limit,
-            max_fee_per_gas: max_fee,
-            max_tip_per_gas: tip,
-            action: Action::Call {
-                to,
-                value,
-                input: Vec::new(),
-            },
-        };
-        account.sign(body, info.needs_public_key, &random())
-    };
-    // The size does not depend on the gas limit, so a first try reveals it
+    let fee = suggested_fee(status.base_fee.parse()?).context("biaya terlalu besar")?;
     let rules = Rules {
         gas_per_byte: status.gas_per_byte,
         ..Rules::default()
     };
-    let tx = sign(intrinsic_gas(&rules, sign(0).encode().len()));
+    let tx = transfer(
+        &account,
+        status.chain_id,
+        &rules,
+        info.next_nonce,
+        info.needs_public_key,
+        (to, value),
+        fee,
+        &[random(), random()],
+    );
 
     let id = api.submit(&tx)?;
     println!("Transaksi {id}");

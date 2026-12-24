@@ -15,16 +15,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use kisi_core::{
-    Transaction,
-    block::{Block, Header},
-    crypto::{Hash, Signature},
-    ledger::{BlockError, InvalidTransaction, verify_header, verify_proposer},
-};
-use kisi_net::{
-    Chain, DisconnectReason, Engine, ImportError, MAX_MESSAGE_LEN, Message, Output, PeerId,
-    TransactionVerdict,
-};
+use kisi_chain::ChainView;
+use kisi_net::{DisconnectReason, Engine, MAX_MESSAGE_LEN, Message, Output, PeerId};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
@@ -36,7 +28,7 @@ use tokio_tungstenite::{
     tungstenite::{Message as Frame, protocol::WebSocketConfig},
 };
 
-use crate::{Node, SharedNode, SubmitError, random, unix_time};
+use crate::{SharedNode, random, unix_time};
 
 const MAX_INCOMING: usize = 64;
 /// Messages that may wait for a slow peer. More than one full batch of blocks.
@@ -130,13 +122,13 @@ fn decide(
     }
     let started = Instant::now();
     let mut peers: BTreeMap<PeerId, Peer> = BTreeMap::new();
-    let mut engine = Engine::new(random(), &ChainView::now(&mut node.lock()));
+    let mut engine = Engine::new(random(), &ChainView::at(&mut node.lock(), 0));
     let mut waiting_for_peers = node.is_syncing();
 
     while let Some(event) = events.blocking_recv() {
         let now = started.elapsed().as_millis() as u64;
         let mut guard = node.lock();
-        let mut chain = ChainView::now(&mut guard);
+        let mut chain = ChainView::at(&mut guard, unix_time().as_secs());
         let output = match event {
             Event::Connected {
                 id,
@@ -321,109 +313,5 @@ impl Hub {
         }
         let _ = timeout(Duration::from_secs(1), sink.close()).await;
         let _ = self.events.send(Event::Disconnected(id)).await;
-    }
-}
-
-/// A node at one moment in time, as the network engine sees it.
-pub struct ChainView<'a> {
-    node: &'a mut Node,
-    /// Unix time in seconds.
-    now: u64,
-}
-
-impl<'a> ChainView<'a> {
-    pub fn now(node: &'a mut Node) -> Self {
-        Self::at(node, unix_time().as_secs())
-    }
-
-    pub fn at(node: &'a mut Node, now: u64) -> Self {
-        Self { node, now }
-    }
-
-    fn check_time(&self, header: &Header) -> Result<(), ImportError> {
-        // One slot of tolerance, since no two clocks agree exactly
-        let current = self.node.genesis().slot_at(self.now).unwrap_or(0);
-        if header.slot > current + 1 {
-            return Err(ImportError::Invalid("block from the future".into()));
-        }
-        Ok(())
-    }
-}
-
-fn import_error(error: BlockError) -> ImportError {
-    match error {
-        BlockError::Storage(error) => ImportError::Storage(error),
-        BlockError::WrongParent => ImportError::OtherBranch,
-        error => ImportError::Invalid(error.to_string()),
-    }
-}
-
-impl Chain for ChainView<'_> {
-    fn genesis(&self) -> Hash {
-        self.node.genesis().hash()
-    }
-
-    fn tip(&self) -> &Header {
-        self.node.tip()
-    }
-
-    fn block(&self, height: u64) -> Result<Option<Block>> {
-        if height > self.node.tip().height {
-            return Ok(None);
-        }
-        self.node.store().block(height)
-    }
-
-    fn signed_tip(&self) -> Result<Option<(Header, Signature)>> {
-        let tip = self.node.tip();
-        let signature = self.node.store().signature(tip.height)?;
-        Ok(signature.map(|signature| (tip.clone(), signature)))
-    }
-
-    fn check_signature(&self, header: &Header, signature: &Signature) -> Result<(), ImportError> {
-        self.check_time(header)?;
-        verify_proposer(self.node.genesis(), header, signature).map_err(import_error)
-    }
-
-    fn check_header(&self, header: &Header, signature: &Signature) -> Result<(), ImportError> {
-        self.check_time(header)?;
-        let node = &self.node;
-        verify_header(node.genesis(), node.tip(), header, signature).map_err(import_error)
-    }
-
-    fn import(&mut self, block: &Block) -> Result<(), ImportError> {
-        self.check_time(&block.header)?;
-        self.node.import(block).map_err(import_error)
-    }
-
-    fn waiting(&self, id: &Hash) -> Option<&Transaction> {
-        self.node.waiting_transaction(id)
-    }
-
-    fn waiting_ids(&self) -> Vec<Hash> {
-        self.node.waiting_ids()
-    }
-
-    fn take_new_transactions(&mut self) -> Vec<Hash> {
-        self.node.mempool().take_new()
-    }
-
-    fn submit(&mut self, tx: Transaction) -> Result<TransactionVerdict> {
-        use InvalidTransaction as Invalid;
-        match self.node.submit(tx) {
-            Ok(_) => Ok(TransactionVerdict::Accepted),
-            Err(SubmitError::Invalid(Invalid::NonceTooHigh { .. })) => {
-                Ok(TransactionVerdict::TooEarly)
-            }
-            // Happens to honest nodes that are a block ahead or behind
-            Err(SubmitError::Invalid(
-                Invalid::NonceTooLow { .. } | Invalid::InsufficientBalance,
-            ))
-            | Err(SubmitError::Pool(_)) => Ok(TransactionVerdict::NotNeeded),
-            Err(SubmitError::Invalid(_) | SubmitError::TooLargeForBlock) => {
-                Ok(TransactionVerdict::Invalid)
-            }
-            Err(SubmitError::Storage(error)) => Err(error),
-        }
     }
 }

@@ -1,9 +1,8 @@
 //! Error messages for users, in Indonesian. The errors themselves are written in
 //! English for developers.
 
+use kisi_chain::{PoolError, SubmitError};
 use kisi_core::{AddressError, AmountError, TransactionError, ledger::InvalidTransaction};
-
-use crate::{PoolError, SubmitError};
 
 pub trait Explain {
     fn explain(&self) -> String;

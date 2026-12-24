@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["core", "net", "node", "bench", "wasm", "spikes/state-evm", "spikes/webrtc"]
+members = ["core", "net", "chain", "node", "bench", "wasm", "spikes/state-evm", "spikes/webrtc"]
 # Spikes pull in large dependency trees, so plain cargo commands skip them
-default-members = ["core", "net", "node", "bench", "wasm"]
+default-members = ["core", "net", "chain", "node", "bench", "wasm"]
 
 [workspace.package]
 version = "0.0.0"
@@ -15,6 +15,7 @@ publish = false
 [workspace.dependencies]
 kisi-core = { path = "core" }
 kisi-net = { path = "net" }
+kisi-chain = { path = "chain" }
 kisi-bench = { path = "bench" }
 
 # Consensus-critical crypto: pinned exactly, upgraded only with a full test run

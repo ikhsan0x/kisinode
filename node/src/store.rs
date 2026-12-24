@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use kisi_chain::Storage;
 use kisi_core::{
     Transaction, TransactionBody,
     block::{Block, Header},
@@ -83,36 +84,6 @@ impl Store {
         Ok(Self { db })
     }
 
-    pub fn header(&self, height: u64) -> Result<Option<Header>> {
-        self.db
-            .prepare_cached("SELECT header FROM blocks WHERE height = ?")?
-            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
-            .optional()?
-            .map(|bytes| decode(&bytes))
-            .transpose()
-    }
-
-    /// Header of the newest block, or `None` if there is not even block 0.
-    pub fn tip(&self) -> Result<Option<Header>> {
-        self.db
-            .prepare_cached("SELECT header FROM blocks ORDER BY height DESC LIMIT 1")?
-            .query_row([], |row| row.get::<_, Vec<u8>>(0))
-            .optional()?
-            .map(|bytes| decode(&bytes))
-            .transpose()
-    }
-
-    /// Signature of the proposer. `None` for block 0 and unknown blocks.
-    pub fn signature(&self, height: u64) -> Result<Option<Signature>> {
-        self.db
-            .prepare_cached("SELECT signature FROM blocks WHERE height = ?")?
-            .query_row([sql(height)?], |row| row.get::<_, Option<Vec<u8>>>(0))
-            .optional()?
-            .flatten()
-            .map(|bytes| decode(&bytes))
-            .transpose()
-    }
-
     /// Transaction ids of a block, in order.
     pub fn transaction_ids(&self, height: u64) -> Result<Vec<Hash>> {
         let mut query = self
@@ -138,9 +109,47 @@ impl Store {
             .transpose()
     }
 
-    /// A complete block as it was signed. `None` if it is unknown, is block 0, or
-    /// lost its witnesses to pruning.
-    pub fn block(&self, height: u64) -> Result<Option<Block>> {
+    /// Number of stored tree nodes and values, old versions included.
+    pub fn state_size(&self) -> Result<(u64, u64)> {
+        let count = |table: &str| -> Result<u64> {
+            let query = format!("SELECT count(*) FROM {table}");
+            let count: i64 = self.db.query_row(&query, [], |row| row.get(0))?;
+            Ok(count.try_into()?)
+        };
+        Ok((count("state_nodes")?, count("state_values")?))
+    }
+}
+
+impl Storage for Store {
+    fn header(&self, height: u64) -> Result<Option<Header>> {
+        self.db
+            .prepare_cached("SELECT header FROM blocks WHERE height = ?")?
+            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .optional()?
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
+    fn tip(&self) -> Result<Option<Header>> {
+        self.db
+            .prepare_cached("SELECT header FROM blocks ORDER BY height DESC LIMIT 1")?
+            .query_row([], |row| row.get::<_, Vec<u8>>(0))
+            .optional()?
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
+    fn signature(&self, height: u64) -> Result<Option<Signature>> {
+        self.db
+            .prepare_cached("SELECT signature FROM blocks WHERE height = ?")?
+            .query_row([sql(height)?], |row| row.get::<_, Option<Vec<u8>>>(0))
+            .optional()?
+            .flatten()
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
+    fn block(&self, height: u64) -> Result<Option<Block>> {
         let row = self
             .db
             .prepare_cached("SELECT header, signature FROM blocks WHERE height = ?")?
@@ -176,17 +185,18 @@ impl Store {
         }))
     }
 
-    /// Writes block 0.
-    pub fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()> {
+    fn first_block(&self) -> Result<u64> {
+        Ok(1)
+    }
+
+    fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()> {
         let sql = self.db.transaction()?;
         insert_block(&sql, header, None)?;
         insert_state(&sql, update)?;
         Ok(sql.commit()?)
     }
 
-    /// Writes a block and its state in one step, so that a crash at any moment
-    /// leaves either both or neither.
-    pub fn append(&mut self, block: &Block, update: StateUpdate) -> Result<()> {
+    fn append(&mut self, block: &Block, update: StateUpdate) -> Result<()> {
         let tx = self.db.transaction()?;
         insert_block(&tx, &block.header, Some(&block.signature))?;
         {
@@ -208,8 +218,7 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    /// Drops state that only versions before `oldest` need. Blocks stay.
-    pub fn prune_state(&mut self, oldest: u64) -> Result<()> {
+    fn prune_state(&mut self, oldest: u64) -> Result<()> {
         let oldest = sql(oldest)?;
         let tx = self.db.transaction()?;
         tx.execute(
@@ -225,16 +234,6 @@ impl Store {
         tx.execute("DELETE FROM stale_nodes WHERE version <= ?", [oldest])?;
         tx.execute("DELETE FROM stale_values WHERE version <= ?", [oldest])?;
         Ok(tx.commit()?)
-    }
-
-    /// Number of stored tree nodes and values, old versions included.
-    pub fn state_size(&self) -> Result<(u64, u64)> {
-        let count = |table: &str| -> Result<u64> {
-            let query = format!("SELECT count(*) FROM {table}");
-            let count: i64 = self.db.query_row(&query, [], |row| row.get(0))?;
-            Ok(count.try_into()?)
-        };
-        Ok((count("state_nodes")?, count("state_values")?))
     }
 }
 
