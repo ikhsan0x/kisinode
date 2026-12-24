@@ -501,7 +501,6 @@ Design layar untuk web dan APK sudah disetujui. Yang perlu diingat saat membuatn
 
 ## 20. Sumber
 
-- Peta: garis pantai dari [Natural Earth](https://www.naturalearthdata.com) (domain publik)
 Dibaca 23 Desember 2026.
 
 - Kripto: [README `ml-dsa`](https://github.com/RustCrypto/signatures/blob/master/ml-dsa/README.md), [advisory `ml-dsa`](https://rustsec.org/packages/ml-dsa.html), [advisory `fips204`](https://rustsec.org/packages/fips204.html), [EIP-8051](https://eips.ethereum.org/EIPS/eip-8051)
@@ -509,3 +508,4 @@ Dibaca 23 Desember 2026.
 - Cloudflare: [static assets](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/), [TURN](https://developers.cloudflare.com/realtime/turn/faq/)
 - Jaringan dan light client: [crate `webrtc`](https://github.com/webrtc-rs/webrtc), [Tendermint Light Client](https://arxiv.org/abs/2010.07031)
 - Web: [penyimpanan browser](https://web.dev/articles/storage-for-the-web), [panic di UniFFI](https://github.com/mozilla/uniffi-rs/blob/main/docs/manual/src/internals/rust_calls.md)
+- Peta: garis pantai dari [Natural Earth](https://www.naturalearthdata.com) (domain publik)
