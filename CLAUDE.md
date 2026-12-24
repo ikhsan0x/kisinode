@@ -19,7 +19,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - Use Bun for everything in `web/`, never Node.js or npm. `wrangler dev` does not work in Bun, so `web/scripts/serve.ts` starts Cloudflare's runtime directly.
 - The browser worker reports to the page only from its timer. Reporting for every message made catching up three times slower.
 - Texts of the web app live in `web/src/lib/i18n/`, in Indonesian and English. Change both.
-- `web/static/network.json` stays without a genesis until the public test network exists.
+- `web/static/network.json` holds the genesis of the live test network. Changing the genesis wipes the balance of everybody.
+- The validator on Railway runs one pinned commit and keeps its wallet and blocks in the volume `/data`. Never run a second validator with the same wallet, and never delete the volume.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 

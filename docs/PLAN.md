@@ -393,13 +393,28 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 | Signaling | Worker + Durable Objects | 100 ribu request/hari; 20 pesan WebSocket masuk dihitung 1 request |
 | Relay | TURN Cloudflare | 1.000 GB/bulan, lalu $0,05/GB |
 | Indexer explorer | D1 | 100 ribu baris tulis/hari, 5 GB |
+| Validator jaringan uji | Railway, `node.kevincode.space`; nanti pindah ke VPS | Tidak ada, bayar sesuai pemakaian |
 
 - Signaling **wajib** memakai WebSocket hibernation. Tanpa itu, koneksi yang diam tetap memakan kuota durasi.
 - Worker hanya mempertemukan peer; data blok lewat WebRTC.
-- `web/static/network.json` menentukan jaringan yang dipakai situs: genesis, alamat server (`wss://`), dan server ICE. Selama genesis kosong, halaman wallet hanya memberi tahu bahwa jaringan uji belum dibuka.
-- Jaringan uji publik butuh satu validator yang selalu menyala dan bisa dihubungi lewat `wss://`. Tempatnya belum diputuskan.
+- `web/static/network.json` menentukan jaringan yang dipakai situs: genesis, alamat server (`wss://`), dan server ICE. Mengganti genesis berarti memulai jaringan baru, dan semua saldo hilang.
+- Jaringan uji berjalan sejak 24 Desember 2026 dengan satu validator. Kalau validator itu mati, blok baru berhenti sampai ia menyala lagi. Pemakaian terukur saat sepi: 3-6 MB RAM dan 0,2% CPU.
+- Validator dipasang dari `deploy/Dockerfile` dan dikunci ke satu commit, jadi push ke repo tidak memulainya ulang.
 - **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase.
 - Satu transaksi menulis 3-4 baris di D1 (tabel dan indeks), jadi paket gratis cukup untuk ±25-33 ribu transaksi per hari. Di atas itu perlu Workers Paid ($5/bulan).
+
+### Memindahkan validator ke VPS
+
+Semua yang membedakan validator ini ada di volume `/data`: wallet (`validator.kisi`), password-nya (`password`), genesis, dan seluruh blok.
+
+1. Di VPS: `docker build -f deploy/Dockerfile -t kisinode .`
+2. Matikan layanan di Railway. **Dua validator dengan wallet yang sama tidak boleh menyala bersamaan**, karena keduanya bisa membuat blok berbeda di waktu yang sama.
+3. Salin seluruh isi `/data` ke VPS, misalnya ke `/srv/kisinode`. `chain.sqlite` harus disalin bersama berkas `-wal` dan `-shm` kalau ada.
+4. Jalankan: `docker run -d --restart always -v /srv/kisinode:/data -p 127.0.0.1:5475:5475 kisinode`
+5. Pasang proxy TLS di depannya yang mengisi `X-Real-IP` dengan alamat pengunjung. Nilai kiriman pengunjung harus ditimpa, karena pemblokiran memakai alamat itu.
+6. Arahkan `node.kevincode.space` ke VPS. Situs dan wallet pengguna tidak perlu diubah.
+
+Langkah 2 sampai 4 sudah diuji di container lokal: rantai utuh setelah dimatikan paksa, dan validator lanjut membuat blok dari salinan datanya.
 
 ## 16. History per node
 

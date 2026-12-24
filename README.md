@@ -6,7 +6,7 @@
 
 Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang berjalan di browser dan ponsel Android. Bukan produk investasi.
 
-**Status:** Tahap 3b selesai. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji publik dan aplikasi Android belum ada.
+**Status:** Tahap 3b selesai. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji sudah berjalan di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) dengan satu validator. Aplikasi Android belum ada.
 
 - [Rencana proyek](docs/PLAN.md)
 - [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
