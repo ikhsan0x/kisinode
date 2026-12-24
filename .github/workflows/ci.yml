@@ -87,6 +87,28 @@ jobs:
           LOSS: 0.02
           DELAY_MS: 50
 
+  browsers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: wasm-bindgen@0.2.130
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: cargo build --locked --release -p kisinode
+      - run: npm ci && npm run wasm && npm run build
+        working-directory: web
+      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+        working-directory: web
+      - name: Two browsers, a validator and the signaling room
+        run: node web/tests/browsers.cjs target/release/kisinode
+
   android-bench:
     runs-on: ubuntu-latest
     strategy:

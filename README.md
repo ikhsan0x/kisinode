@@ -6,7 +6,7 @@
 
 Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang berjalan di browser dan ponsel Android. Bukan produk investasi.
 
-**Status:** Tahap 3a selesai. Beberapa node server bisa saling terhubung dan tetap sama. Node di browser, aplikasi Android, dan tampilan wallet belum ada.
+**Status:** Tahap 3b selesai. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji publik dan aplikasi Android belum ada.
 
 - [Rencana proyek](docs/PLAN.md)
 - [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
@@ -40,6 +40,23 @@ kisinode wallet create teman.kisi
 kisinode wallet send saya.kisi kisi1... 1.5
 kisinode wallet show teman.kisi
 ```
+
+### Wallet di browser
+
+Jalankan node dengan `--p2p`, lalu buat situsnya:
+
+```bash
+kisinode run jaringan-uji --wallet saya.kisi --p2p 127.0.0.1:5475
+```
+
+```bash
+cd web
+npm ci
+npm run wasm && npm run build
+npm run local -- ../jaringan-uji/genesis.json
+```
+
+Buka `http://localhost:8787/app`. Browser kedua (atau jendela penyamaran) akan terhubung langsung ke browser pertama lewat WebRTC. Kirim koin pertamanya dengan `kisinode wallet send`.
 
 ### Menambah node
 

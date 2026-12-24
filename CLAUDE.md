@@ -15,6 +15,9 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
 - `core/` never writes to storage. It returns a `StateUpdate`, which must be stored in the same database transaction as its block.
 - `net/` and `chain/` open no sockets and read no clock or random numbers. Test protocol changes with the simulations in `chain/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
+- The browser node writes each step to IndexedDB in one transaction and stops writing after the first failure. Never let it skip changes.
+- Texts of the web app live in `web/src/lib/i18n/`, in Indonesian and English. Change both.
+- `web/static/network.json` stays without a genesis until the public test network exists.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 
@@ -29,6 +32,7 @@ cargo test --workspace
 cargo test -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown   # needs wasm-bindgen-cli 0.2.130
 cargo audit
 cd web && npm run wasm && npm run check && npm run build
+node web/tests/browsers.cjs target/release/kisinode   # needs the web build, a release build of the node, and playwright
 ```
 
 ## Finding code

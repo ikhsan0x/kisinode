@@ -51,16 +51,16 @@ Yang post-quantum adalah tanda tangan transaksi, blok, dan suara. Yang belum ten
 | P2P | WebRTC DataChannel; WSS untuk node server |
 | Hosting web dan signaling | Cloudflare Workers + Durable Objects |
 | Relay NAT | TURN Cloudflare (1.000 GB pertama per bulan gratis) |
-| Penyimpanan | Memori + snapshot IndexedDB (web), SQLite (Android dan server) |
+| Penyimpanan | Memori + IndexedDB (web), SQLite (Android dan server) |
 
 Catatan:
 
 - `ml-dsa` menyatakan sendiri **belum pernah diaudit independen**. Ini alasan utama proyek tidak boleh memegang nilai nyata.
 - `jmt` memakai `digest` 0.10, sedangkan `sha3` 0.12 memakai 0.11. Trait `SimpleHasher` ditulis manual, dan `jmt` dibungkus trait sendiri supaya bisa diganti.
-- API crate `webrtc` belum stabil. Semua akses jaringan lewat trait `Transport`: browser memakai `RTCPeerConnection`, Android dan server memakai crate yang sama.
+- API crate `webrtc` belum stabil, jadi hanya kode koneksi yang boleh memakainya. Protokolnya (`net/`) tidak tahu lewat apa pesan dikirim: browser memakai `RTCPeerConnection`, server memakai WebSocket, Android memakai crate itu.
 - Pesan `webrtc` dibatasi 64 KB secara bawaan. Kedua sisi menyetel 256 KB, dan crate `rtc` dikunci di versi yang sama.
 - `revm` dipakai **tanpa fitur apa pun** di semua target, supaya native dan WASM menjalankan kode yang sama.
-- IndexedDB bersifat async, sedangkan `core/` sinkron. Node web menyimpan data kerja di memori dan menulis snapshot di belakang layar.
+- IndexedDB bersifat async, sedangkan `core/` sinkron. Node web menyimpan data kerja di memori, lalu menulis perubahan setiap blok dalam satu transaksi. Kalau browser menolak menulis, node berhenti menyimpan sampai dibuka ulang, supaya isi disk tidak pernah setengah jadi.
 
 ### Kenapa tetap ML-DSA-44
 
@@ -79,6 +79,8 @@ Konsekuensi yang diterima:
 | Light node | Web, APK | Header, bukti finalitas, wallet |
 | Validator | APK `arm64-v8a`, PC, VPS | Validasi, usul blok, voting |
 | Archive / bootstrap | PC atau VPS | Riwayat penuh, pintu masuk jaringan |
+
+Sampai Tahap 4 belum ada bukti final yang bisa dipercaya light node. Karena itu node di browser untuk sementara **memeriksa penuh setiap blok** sejak blok pertama, lalu hanya menyimpan state terkini dan 1.000 blok terakhir. Itu cukup untuk jaringan uji kecil, tetapi node baru harus menemukan minimal satu server yang menyimpan semua blok.
 
 ### Cara light node tetap ringan
 
@@ -159,6 +161,24 @@ Kode: `net/`. Crate ini hanya memutuskan apa yang dikirim, tanpa membuka koneksi
 - **Validator yang tertinggal tidak memproduksi blok**, supaya rantai tidak bercabang.
 
 Batasan sampai Tahap 4: node tidak bisa pindah cabang. Jaringan dengan beberapa validator bisa macet jika dua blok muncul bersamaan, jadi untuk sekarang pakai satu validator.
+
+### Node di browser
+
+Kode: `chain/src/recent.rs`, `wasm/`, `web/src/lib/`, `web/worker/`.
+
+- Node berjalan di Web Worker. Halaman hanya memegang koneksi, karena worker tidak punya WebRTC.
+- **Signaling** ada di Worker yang sama dengan situsnya (`/api/signal`), satu Durable Object per jaringan. Isinya hanya perkenalan antar browser. Tidak ada yang disimpan, dan blok maupun transaksi tidak pernah lewat sini.
+- Setiap browser mencari 4 browser lain dan menerima paling banyak 8.
+- **Peta** memakai kota dari alamat IP yang diberikan Cloudflare, dibulatkan ±10 km, dan hanya untuk node yang mengizinkan. Node server belum ikut tampil.
+- Hanya satu tab yang menjalankan node. Tab lain bisa mengambil alih.
+- Kiriman yang belum masuk blok disimpan dan dilanjutkan saat Kisinode dibuka lagi.
+- Password diminta di setiap kiriman, jadi kunci tidak pernah tinggal di memori.
+- Situs memakai Content Security Policy: hanya skrip miliknya sendiri yang boleh jalan.
+
+Batasan yang diketahui:
+
+- Jam perangkat yang tertinggal lebih dari satu slot membuat blok sah terlihat dari masa depan, sehingga node tidak bisa menyusul.
+- Dua browser di balik NAT ketat butuh TURN, yang belum dipasang. Mereka tetap bisa lewat server.
 
 ### Kembali online setelah lama offline
 
@@ -265,7 +285,7 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 | 1 | Wallet dan transaksi | **Selesai**: vektor ACVP dan Wycheproof lulus di native dan WASM |
 | 2 | Ledger 1 node | **Selesai**: state root sama di native, WASM, dan SQLite |
 | 3a | P2P antar node server | **Selesai**: node baru mengejar seluruh rantai, transaksi dan blok menyebar lewat node perantara |
-| 3b | Node di browser | 2 browser sinkron lewat WebRTC, wallet web bisa mengirim koin |
+| 3b | Node di browser | **Selesai**: browser yang hanya punya WebRTC mengejar seluruh rantai dari browser lain, dan wallet web mengirim koin |
 | 3c | APK Android | 2 browser + 1 HP sinkron |
 | 4 | Konsensus dan finalisasi | Simulasi deterministik lulus (node mati, jaringan pecah, validator curang), lalu diulang di jaringan asli |
 | 5 | Staking, reward, kas komunitas | Total emisi simulasi tepat 1B |
@@ -375,6 +395,8 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 
 - Signaling **wajib** memakai WebSocket hibernation. Tanpa itu, koneksi yang diam tetap memakan kuota durasi.
 - Worker hanya mempertemukan peer; data blok lewat WebRTC.
+- `web/static/network.json` menentukan jaringan yang dipakai situs: genesis, alamat server (`wss://`), dan server ICE. Selama genesis kosong, halaman wallet hanya memberi tahu bahwa jaringan uji belum dibuka.
+- Jaringan uji publik butuh satu validator yang selalu menyala dan bisa dihubungi lewat `wss://`. Tempatnya belum diputuskan.
 - **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase.
 - Satu transaksi menulis 3-4 baris di D1 (tabel dan indeks), jadi paket gratis cukup untuk ±25-33 ribu transaksi per hari. Di atas itu perlu Workers Paid ($5/bulan).
 
@@ -410,10 +432,9 @@ chain/      Rust: blocks, state and waiting transactions of any node
 node/       Rust: full node, local API, command line wallet
 bench/      Rust: ML-DSA benchmark, native and browser
 wasm/       Rust: browser bindings
-web/        SvelteKit
+web/        SvelteKit site and wallet, and the signaling Worker in web/worker
 docs/       Plan and measurements
 spikes/     Phase 0b risk checks, removed once the real code covers them
-signaling/  Cloudflare Worker                  (phase 3)
 android/    Kotlin app                         (phase 3)
 ```
 
@@ -480,6 +501,7 @@ Design layar untuk web dan APK sudah disetujui. Yang perlu diingat saat membuatn
 
 ## 20. Sumber
 
+- Peta: garis pantai dari [Natural Earth](https://www.naturalearthdata.com) (domain publik)
 Dibaca 23 Desember 2026.
 
 - Kripto: [README `ml-dsa`](https://github.com/RustCrypto/signatures/blob/master/ml-dsa/README.md), [advisory `ml-dsa`](https://rustsec.org/packages/ml-dsa.html), [advisory `fips204`](https://rustsec.org/packages/fips204.html), [EIP-8051](https://eips.ethereum.org/EIPS/eip-8051)
