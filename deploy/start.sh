@@ -25,8 +25,10 @@ if [ ! -f net/genesis.json ]; then
 	kisinode init net --wallet validator.kisi --owner "$OWNER"
 fi
 
-# Public. The website needs it, and so does everybody who runs another node
-cat net/genesis.json
+# Public. The website needs it, and so does everybody who runs another node. In
+# short, numbered lines, because hosts drop long ones and mix up the order. Joining
+# them without line breaks gives the same JSON
+fold -w 100 net/genesis.json | nl -b a -w 3 -s '|'
 
 # TLS ends at the proxy in front, which also names the address of the visitor
 exec kisinode run net --wallet validator.kisi --p2p 0.0.0.0:5475 --behind-proxy
