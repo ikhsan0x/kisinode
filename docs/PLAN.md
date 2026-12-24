@@ -40,9 +40,10 @@ Yang post-quantum adalah tanda tangan transaksi, blok, dan suara. Yang belum ten
 |---|---|
 | Inti (konsensus, validasi, kripto) | Rust: native untuk Android dan server, WASM untuk web |
 | Signature | `ml-dsa` (ML-DSA-44), versi dikunci tepat |
-| Pembanding di test | `fips204`, lalu vektor NIST ACVP dan Wycheproof di Tahap 1 |
+| Pembanding di test | `fips204`, vektor NIST ACVP dan Wycheproof |
 | Hash | SHA3-256 |
 | Serialisasi | `borsh`, karena hasil byte-nya kanonik |
+| Wallet | `bip39` (24 kata), `argon2` (Argon2id), `chacha20poly1305`, `bech32` |
 | State tree | `jmt` (Jellyfish Merkle Tree) dengan hasher SHA3-256 |
 | Smart contract | `revm` + precompile verifikasi ML-DSA |
 | Web | SvelteKit 3 (`adapter-static`) |
@@ -142,14 +143,35 @@ Aplikasi membawa checkpoint tepercaya. Node yang offline kurang dari 14 hari men
 
 ## 6. Transaksi dan wallet
 
-- Field `sig_type` untuk ganti algoritma (1 = ML-DSA-44, 2 = cadangan ML-DSA-65)
-- Field `chain_id` dan `nonce` mencegah transaksi dipakai ulang di jaringan lain atau dua kali
-- Setiap jenis tanda tangan memakai `context` FIPS 204 berbeda (`KISI-v1/tx`, `/block`, `/prevote`, `/precommit`, `/contract`), sehingga prevote tidak bisa dipakai sebagai precommit
-- Alamat 20 byte dari hash public key pertama
-- Public key disimpan sekali di state
-- Signature dipisah dari data transaksi agar bisa dipangkas
-- Key bisa diganti tanpa mengganti alamat
-- Android: kunci dibungkus Keystore. Web: Argon2id. Seed phrase untuk backup
+Kode: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `core/src/wallet/`.
+
+### Transaksi
+
+| Bagian | Isi | Disimpan |
+|---|---|---|
+| Badan (117 byte untuk transfer) | `chain_id`, `nonce`, pengirim, `gas_limit`, `max_fee_per_gas`, `max_tip_per_gas`, aksi | Selamanya |
+| Saksi (2.422 byte) | Signature, dan public key hanya di transaksi pertama sebuah akun | Dipangkas setelah final |
+
+- Aksi: `Call` (transfer atau panggil kontrak), `Create` (deploy kontrak), `RotateKey` (ganti kunci). Aksi staking ditambah di Tahap 5.
+- ID transaksi adalah hash dari badan saja, dan ID itulah yang ditandatangani. Node yang sudah memangkas signature tetap bisa menghitungnya.
+- Setiap transaksi hanya punya satu bentuk byte yang sah. Public key **wajib ada** jika ledger belum mengenalnya, dan **wajib tidak ada** jika sudah, supaya orang lain tidak bisa mengubah ukuran transaksi.
+- `chain_id` dan `nonce` mencegah transaksi dipakai ulang di jaringan lain atau dua kali.
+- `sig_type` menjadi byte pertama public key dan signature (1 = ML-DSA-44, 2 = cadangan ML-DSA-65). Algoritma tak dikenal langsung ditolak saat dibaca.
+- Setiap jenis tanda tangan memakai `context` FIPS 204 berbeda (`KISI-v1/tx`, `/block`, `/prevote`, `/precommit`, `/contract`), sehingga prevote tidak bisa dipakai sebagai precommit.
+- Ukuran maksimal satu transaksi 64 KB, cukup untuk kontrak terbesar yang diizinkan EVM.
+
+### Alamat dan nominal
+
+- Alamat 20 byte dari hash public key **pertama**, sehingga kunci bisa diganti tanpa mengganti alamat.
+- Ditulis dalam Bech32m: `kisi1...` (43 karakter). Checksum-nya selalu menangkap sampai 4 karakter salah ketik, dan awalan `kisi` mencegah tertukar dengan alamat blockchain lain. Bentuk `0x...` hanya dipakai di dalam kontrak Solidity.
+- Nominal dibaca dan ditulis sebagai desimal biasa (`1.5`). Koma, tanda, dan pemisah ribuan ditolak di `core/`; tampilan Indonesia menerjemahkannya lebih dulu.
+
+### Wallet
+
+- Seed phrase 24 kata Inggris (BIP-39). Semua kunci diturunkan darinya, jadi 24 kata itu adalah backup yang lengkap, termasuk kunci hasil rotasi.
+- Penurunan kunci: `SHA3-256(tag, seed BIP-39, sig_type, nomor akun, nomor rotasi)`. Tidak ada penurunan dari public key seperti BIP-32, karena ML-DSA tidak mendukungnya dengan aman. Akibatnya kata yang sama **tidak** membuka akun di wallet blockchain lain, dan sebaliknya.
+- Brankas (web dan ekspor file): Argon2id 64 MiB, 3 putaran, lalu XChaCha20-Poly1305. Password minimal 8 karakter. Biaya Argon2 tersimpan di brankas, sehingga bisa dinaikkan nanti tanpa merusak brankas lama.
+- Android: kunci dibungkus Keystore (Tahap 3).
 
 `core/` tidak pernah membaca jam atau angka acak. Nilai seperti itu diberikan pemanggil, supaya hasilnya sama di semua target.
 
@@ -215,7 +237,7 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 |---|---|---|
 | 0 | Benchmark ML-DSA di HP dan browser | Waktu sign/verify tercatat di minimal 1 HP kelas bawah dan 1 kelas menengah |
 | 0b | Uji risiko: `webrtc` native ke Chromium, `revm` dan `jmt` di wasm32 | **Selesai**, lihat [hasilnya](PHASE-0B.md) |
-| 1 | Wallet dan transaksi | Vektor ACVP dan Wycheproof lulus di native dan WASM |
+| 1 | Wallet dan transaksi | **Selesai**: vektor ACVP dan Wycheproof lulus di native dan WASM |
 | 2 | Ledger 1 node | State root sama di semua target |
 | 3 | P2P dan sinkronisasi | 2 browser + 1 HP sinkron |
 | 4 | Konsensus dan finalisasi | Simulasi deterministik lulus (node mati, jaringan pecah, validator curang), lalu diulang di jaringan asli |
@@ -251,6 +273,8 @@ Dicek langsung di registry resmi pada 23 Desember 2026 (UTC). Cek ulang saat set
 | Rust | 1.100.1 |
 | `ml-dsa` / `fips204` | 0.1.3 / 0.5.2 |
 | `sha3` / `borsh` / `jmt` | 0.12.0 / 1.9.0 / 0.12.0 |
+| `argon2` / `chacha20poly1305` | 0.6.0 / 0.11.0 |
+| `bip39` / `bech32` | 3.0.0 / 0.12.0 |
 | `revm` | 43.0.3 |
 | `webrtc` / `rusqlite` | 0.21.5 / 0.44.0 |
 | `wasm-bindgen` / `uniffi` | 0.2.130 / 0.33.0 |

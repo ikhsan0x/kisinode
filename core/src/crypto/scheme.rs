@@ -1,5 +1,3 @@
-use core::fmt;
-
 use super::Domain;
 
 /// Length of the secret seed that every key is derived from.
@@ -45,24 +43,12 @@ pub trait SignatureScheme {
     ) -> Result<(), CryptoError>;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CryptoError {
-    /// The public key has the wrong length.
+    #[error("the public key has the wrong length")]
     MalformedPublicKey,
-    /// The signature has the wrong length or a non-canonical encoding.
+    #[error("the signature has the wrong length or a non-canonical encoding")]
     MalformedSignature,
-    /// The signature is well formed but does not match the key and message.
+    #[error("the signature does not match the key and message")]
     InvalidSignature,
 }
-
-impl fmt::Display for CryptoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::MalformedPublicKey => "malformed public key",
-            Self::MalformedSignature => "malformed signature",
-            Self::InvalidSignature => "invalid signature",
-        })
-    }
-}
-
-impl std::error::Error for CryptoError {}

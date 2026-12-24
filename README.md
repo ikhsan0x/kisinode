@@ -6,7 +6,7 @@
 
 Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang berjalan di browser dan ponsel Android. Bukan produk investasi.
 
-**Status:** Tahap 0. Kecepatan tanda tangan ML-DSA-44 diukur di HP, dan uji risiko arsitektur sudah lolos. Belum ada jaringan maupun koin.
+**Status:** Tahap 1 selesai. Transaksi, alamat, dan wallet sudah ada sebagai library di `core/`. Belum ada tampilan wallet, jaringan, maupun koin.
 
 - [Rencana proyek](docs/PLAN.md)
 - [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
@@ -46,4 +46,4 @@ cargo test --workspace
 cargo test -p kisi-core --target wasm32-unknown-unknown
 ```
 
-Test kripto membandingkan hasil dengan `fips204`, implementasi ML-DSA kedua yang independen, dan berjalan sama persis di native dan WASM.
+Test kripto memakai vektor resmi NIST dan Wycheproof, membandingkan hasil dengan `fips204` (implementasi ML-DSA kedua yang independen), dan berjalan sama persis di native dan WASM.

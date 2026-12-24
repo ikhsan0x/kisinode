@@ -18,7 +18,19 @@ kisi-bench = { path = "bench" }
 
 # Consensus-critical crypto: pinned exactly, upgraded only with a full test run
 ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "zeroize"] }
-sha3 = { version = "=0.12.0", default-features = false }
+sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"] }
+# Encoding of everything that is hashed or signed, so it is just as critical
+borsh = { version = "=1.9.0", features = ["derive"] }
+
+# Wallet only. None of these may use their own randomness, see core/src/lib.rs
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+bech32 = { version = "=0.12.0", default-features = false, features = ["alloc"] }
+bip39 = { version = "=3.0.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+unicode-normalization = "0.1.26"
+
+thiserror = "2"
+zeroize = { version = "1.9", features = ["derive"] }
 
 # Second, independent ML-DSA implementation. Only ever used in tests
 fips204 = { version = "=0.5.2", default-features = false, features = ["ml-dsa-44"] }

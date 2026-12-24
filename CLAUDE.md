@@ -8,6 +8,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - Git pull and commit happen only in Claude Cloud.
 - `core/` must be deterministic: no clock, no randomness, no floats, no iteration over `HashMap`. Callers pass such values in.
 - Crypto crates are pinned with `=`. Upgrade one only together with a full native and WASM test run.
+- Pinned values in `core/tests/` are promises to users and nodes. If one changes, the encoding, addresses or key derivation changed. Never update it just to make a test pass.
 - Amounts are `u128` with 18 decimals. In JavaScript use `BigInt`, and a string in JSON.
 - Use `revm` with no features on every target, and sort its state changes before hashing them. See `docs/PHASE-0B.md`.
 - Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
