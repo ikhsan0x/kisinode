@@ -6,10 +6,11 @@
 
 Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang berjalan di browser dan ponsel Android. Bukan produk investasi.
 
-**Status:** Tahap 4 selesai. Setiap blok disetujui lebih dari dua pertiga validator sebelum dicatat, jadi kiriman langsung final. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji berjalan di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) dengan empat validator. Smart contract dan aplikasi Android belum ada.
+**Status:** Tahap 5 selesai. Setiap blok disetujui lebih dari dua pertiga validator sebelum dicatat, jadi kiriman langsung final. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji berjalan di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) dengan empat validator. Kontrak Solidity bisa dipasang dari web, dan token ERC-20 bisa dibuat tanpa menulis kode. Aplikasi Android belum ada.
 
 - [Rencana proyek](docs/PLAN.md)
 - [Cara validator menyepakati blok](docs/CONSENSUS.md)
+- [Smart contract dan RPC](docs/CONTRACTS.md)
 - [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
 - [Hasil uji risiko](docs/PHASE-0B.md)
 
@@ -33,6 +34,19 @@ kisinode join
 ```
 
 Node ini menyimpan semua blok di folder `kisinode-data`, tetapi tidak ikut memberi suara. Kalau folder itu berisi jaringan lama, pakai folder lain: `kisinode join folder-baru`. Dengan Docker: `docker build -f deploy/Dockerfile -t kisinode .`, lalu `docker run kisinode join-network`.
+
+### Smart contract
+
+Biarkan `kisinode join` berjalan, lalu di terminal lain:
+
+```bash
+kisinode contract deploy saya.kisi Token.json "Kopi Susu" KOPI 1000000
+kisinode contract read kisi1... "name() returns (string)"
+```
+
+`viem`, `ethers`, dan alat Ethereum lain bisa membaca rantai lewat `https://rpc.kevincode.space` (nomor jaringan 5474). Mengirim dari MetaMask tidak bisa, karena tanda tangannya tidak post-quantum. Selengkapnya di [CONTRACTS.md](docs/CONTRACTS.md).
+
+Di jaringan sendiri, aktifkan dulu kontraknya dengan berkas `upgrades.json` di samping `genesis.json`: `[{"slot": 1, "contracts": true}]`.
 
 ### Mengukur jaringan
 

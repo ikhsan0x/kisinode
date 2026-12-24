@@ -12,5 +12,5 @@ FROM debian:trixie-slim
 COPY --from=build /src/target/release/kisinode /usr/local/bin/
 COPY deploy/start.sh /usr/local/bin/start-validator
 COPY deploy/join.sh /usr/local/bin/join-network
-EXPOSE 5475
+EXPOSE 5475 8545
 CMD ["start-validator"]

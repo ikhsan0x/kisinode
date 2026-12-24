@@ -51,6 +51,9 @@ pub trait Chain {
     fn genesis(&self) -> Hash;
     /// Fingerprint of the rules that apply now.
     fn rules(&self) -> Hash;
+    /// Whether another node may be right to follow the rules with this
+    /// fingerprint. While an upgrade starts, both the old and the new ones are fine.
+    fn accepts_rules(&self, rules: &Hash) -> bool;
     fn tip(&self) -> &Header;
     fn header(&self, height: u64) -> anyhow::Result<Option<Header>>;
     /// A block with all transactions, or `None` if it is not available.
@@ -701,7 +704,7 @@ impl Engine {
                 return Err(Failure::Peer(DisconnectReason::OtherBranch));
             }
         }
-        if hello.rules != chain.rules() {
+        if !chain.accepts_rules(&hello.rules) {
             return Err(Failure::Peer(DisconnectReason::OtherRules));
         }
         if hello.votes {

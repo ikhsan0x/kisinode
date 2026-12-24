@@ -105,7 +105,7 @@ Semua nilai ini masuk ke genesis, bukan ditulis mati di kode. Kecuali lama slot,
 | Gas limit | maks. 30 juta per blok, target 15 juta. Di server: ±100 ms per blok penuh (native) |
 | Harga ukuran | 300 gas per byte (= batas gas dibagi ukuran blok) |
 | Biaya dasar terendah | 10^-9 KISI per gas, jadi satu transfer ±0,0008 KISI |
-| Precompile ML-DSA-44 | 35.000 gas (usul) |
+| Precompile ML-DSA-44 | 35.000 gas. Fungsi bawaan lain: [CONTRACTS.md](CONTRACTS.md#fungsi-bawaan) |
 | Validator | maks. 32, cadangan 8-16. Jaringan uji: 4 |
 | Finalisasi | setiap blok, biasanya di bawah 2 detik setelah diusulkan |
 | Epoch | devnet 10 menit, testnet publik 6 jam |
@@ -196,8 +196,18 @@ Kode: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `c
 ### Alamat dan nominal
 
 - Alamat 20 byte dari hash public key **pertama**, sehingga kunci bisa diganti tanpa mengganti alamat.
-- Ditulis dalam Bech32m: `kisi1...` (43 karakter). Checksum-nya selalu menangkap sampai 4 karakter salah ketik, dan awalan `kisi` mencegah tertukar dengan alamat blockchain lain. Bentuk `0x...` hanya dipakai di dalam kontrak Solidity.
+- Ditulis dalam Bech32m: `kisi1...` (43 karakter). Checksum-nya selalu menangkap sampai 4 karakter salah ketik, dan awalan `kisi` mencegah tertukar dengan alamat blockchain lain. Bentuk `0x...` dipakai di dalam kontrak dan alat Ethereum. Wallet, CLI, dan RPC menerima keduanya; jika huruf besar dan kecil dicampur, harus cocok dengan EIP-55.
 - Nominal dibaca dan ditulis sebagai desimal biasa (`1.5`). Koma, tanda, dan pemisah ribuan ditolak di `core/`; tampilan Indonesia menerjemahkannya lebih dulu.
+
+### Smart contract
+
+Kode: `core/src/evm/`. Cara memakai dan semua perbedaannya dari Ethereum ada di [CONTRACTS.md](CONTRACTS.md).
+
+- `revm` dengan aturan `OSAKA` yang ditulis eksplisit. Hanya dua langkahnya diganti: gas awal (memakai harga per byte kita) dan imbalan pengusul (dibayar di akhir blok, seperti transaksi lain).
+- Kontrak berlaku mulai sebuah upgrade, jadi hash genesis tidak berubah. Transfer biasa tidak melewati EVM, dan hasilnya terbukti sama.
+- State kontrak ada di tree yang sama: `Code(alamat)` dan `Storage(alamat, slot)`. Slot yang kosong dihapus, bukan disimpan sebagai nol.
+- Status, gas, dan event setiap transaksi di-hash menjadi `results_root`. Alasan kegagalan disimpan node, tetapi bukan bagian dari konsensus.
+- Transaksi kontrak baru dimasukkan kalau **batas** gasnya masih muat di blok, karena pemakaian sebenarnya baru diketahui setelah dijalankan.
 
 ### Wallet
 
@@ -265,7 +275,8 @@ Asumsi: 100 ribu transaksi per hari (±7 per slot, jadi semua slot berisi blok) 
 - **Suara setiap blok lebih mahal** daripada rancangan lama (7 GB, saat finalisasi hanya tiap 10 blok). Untuk server itu masih wajar, tetapi untuk validator di HP terlalu banyak. Sebelum validator HP dibuka, salah satu dari ini harus dipilih: slot lebih panjang, validator lebih sedikit, atau HP hanya menjadi light node.
 - HP validator: sekitar 100-250 MB dengan pruning, **selama jumlah akun di bawah ±100 ribu**. Setiap akun menyimpan public key 1.312 byte, jadi 100 ribu akun sudah ±140 MB.
 - Karena itu pembuatan akun butuh deposit kecil yang kembali saat akun dihapus.
-- Memproses satu blok penuh, termasuk menulis ke SQLite dengan 100 ribu akun: ±9 ms di server.
+- Memproses satu blok penuh transfer, termasuk menulis ke SQLite dengan 100 ribu akun: ±9 ms di server. Blok penuh kontrak: ±0,1 detik untuk kebanyakan isi, paling lama ±0,4 detik.
+- Hasil dan event setiap transaksi ikut disimpan. Di browser hanya untuk blok yang masih ada, ditambah transaksi milik pengguna.
 - Transaksi yang masih menunggu hanya ada di memori. Jika node mati, pengirim harus mengirim ulang.
 - Mulai Tahap 6 suara disebar dengan pola "tawarkan dulu, kirim jika diminta", supaya tidak terkirim berulang.
 
@@ -275,6 +286,7 @@ Asumsi: 100 ribu transaksi per hari (±7 per slot, jadi semua slot berisi blok) 
 |---|---|
 | Sybil pada kas komunitas | Batas klaim faucet per perangkat, Turnstile di web |
 | Banyak HP offline | Cadangan validator, node jangkar, pemulihan bobot |
+| Blok yang sengaja dibuat berat | Harga gas mengikuti waktu sebenarnya di Rust dan WASM, diukur ulang setiap kali `revm` diperbarui |
 | Chain split | Satu verifier di semua target, digest hasil dipin di test, `fips204` sebagai pembanding, aturan suara dicoba di semua urutan kejadian |
 | 1/3 validator mati | Rantai menunggu, tidak bercabang. Validator tersebar di beberapa penyedia |
 | Bug library kripto | Versi dikunci tepat, `cargo audit` di CI, `sig_type` |
@@ -296,7 +308,7 @@ Asumsi: 100 ribu transaksi per hari (±7 per slot, jadi semua slot berisi blok) 
 | 3b | Node di browser | **Selesai**: browser yang hanya punya WebRTC mengejar seluruh rantai dari browser lain, dan wallet web mengirim koin |
 | 4a | Aturan yang bisa diperbarui | **Selesai**: simulasi melewati upgrade, node lama berhenti rapi lalu menyusul setelah diperbarui |
 | 4b | Banyak validator dan finalisasi | **Selesai**: simulasi deterministik lulus (node mati, jaringan pecah, validator curang), dan 4 validator asli tetap jalan saat 1 dimatikan ([hasil](BENCHMARK.md#jaringan-asli)) |
-| 5 | `revm`, Solidity, dan RPC | ERC-20 dideploy dari web dan terbaca lewat ethers, viem, atau `cast` |
+| 5 | `revm`, Solidity, dan RPC | **Selesai**: ERC-20 dibuat dari web, dikirim ke orang lain, dan terbaca lewat `viem` dan `ethers` ([cara pakai](CONTRACTS.md)) |
 | 6 | Staking, reward, slashing, faucet | Total emisi simulasi tepat 1B |
 | 7 | Explorer publik, snapshot, Chainlist | Berjalan 30 hari, pemakaian data terukur |
 | 8 | Audit dan evaluasi | Temuan kritis ditutup |
@@ -335,6 +347,8 @@ Dicek langsung di registry resmi pada 23 Desember 2026 (UTC). Cek ulang saat set
 | `revm` | 43.0.3 |
 | `webrtc` / `tokio-tungstenite` | 0.21.5 / 0.30.0 |
 | `rusqlite` / `axum` | 0.44.0 / 0.8.9 |
+| `solc` / OpenZeppelin | 0.8.39 / 5.6.1 |
+| `viem` / `ethers` | 2.58.15 / 6.18.0 |
 | `wasm-bindgen` / `uniffi` | 0.2.130 / 0.33.0 |
 | SvelteKit / Svelte / adapter-static | 3.7.0 / 5.63.0 / 4.0.2 |
 | Android Gradle Plugin | 9.5.3 |
@@ -406,6 +420,7 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 | Validator 2 | Northflank, Eropa Barat, `node2.kevincode.space` | 1 proyek, 2 layanan, tetapi hanya 1 volume |
 | Validator 3 | Railway, Amerika Barat, `node3.kevincode.space` | Sama seperti validator 1 |
 | Validator 4 | Railway, Amsterdam, `node4.kevincode.space` | Sama seperti validator 1 |
+| RPC publik | Northflank, `rpc.kevincode.space` | Layanan kedua, tanpa volume |
 
 - Signaling **wajib** memakai WebSocket hibernation. Tanpa itu, koneksi yang diam tetap memakan kuota durasi.
 - Worker hanya mempertemukan peer; data blok lewat WebRTC.
@@ -415,7 +430,8 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 - Validator dipasang dari `deploy/Dockerfile` dan dikunci ke satu commit, jadi push ke repo tidak memulainya ulang. **Perbarui satu per satu**, dan tunggu yang pertama menyusul sebelum lanjut ke berikutnya.
 - Setiap validator membuat kuncinya sendiri di volume (`/data/v2`). Kunci itu tidak pernah keluar dari servernya. `start-validator key` mencetak kunci publiknya untuk dimasukkan ke genesis.
 - `PEERS` berisi validator yang dihubungi. Dari setiap pasangan cukup satu yang menghubungi: 1 → 2, 2 → 3 dan 4, 3 → 1 dan 4, 4 → 1.
-- Validator tanpa volume tidak boleh dipakai. Setelah restart ia lupa suaranya dan bisa memilih dua blok berbeda. Node biasa (`join-network`) aman tanpa volume, karena bisa mengunduh ulang rantainya. Slot layanan kedua di Northflank disimpan untuk RPC publik (Tahap 5).
+- Validator tanpa volume tidak boleh dipakai. Setelah restart ia lupa suaranya dan bisa memilih dua blok berbeda. Node biasa (`join-network`) aman tanpa volume, karena bisa mengunduh ulang rantainya.
+- **RPC publik bukan validator.** Ia node biasa (`join-network --rpc 0.0.0.0:8545`), supaya permintaan yang berat tidak pernah memperlambat pemungutan suara.
 - Tiap host menulis alamat asli pengunjung di header yang berbeda: Railway `X-Real-IP`, Northflank `X-Envoy-External-Address`. Pilih dengan `--behind-proxy=HEADER`, dan pastikan host itu menimpa nilai kiriman pengunjung.
 - **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase. Passkey terikat lebih kuat lagi: di domain baru passkey lama tidak bisa dipakai sama sekali, sehingga hanya 24 kata yang menolong.
 - Satu transaksi menulis 3-4 baris di D1 (tabel dan indeks), jadi paket gratis cukup untuk ±25-33 ribu transaksi per hari. Di atas itu perlu Workers Paid ($5/bulan).
@@ -455,7 +471,7 @@ Node web harus bisa sinkron ulang jika IndexedDB terhapus. Ini kejadian biasa: S
 - **Halaman validator** menampilkan blok, transaksi, biaya yang diterima, dan blok terakhir yang ia buat atau tanda tangani. Yang tidak muncul di 20 blok terakhir ditandai "Tidak terlihat". Tidak ada angka "slot terlewat", karena slot tanpa transaksi memang kosong
 - Explorer publik: `/explorer`, data dari indexer D1 atau full node
 - Full node: program Rust terpisah (`node/`, perintah `kisinode`) yang memakai `core/`. Menyimpan semua blok, dan state 1.000 blok terakhir
-- API lokal: HTTP + JSON di `127.0.0.1:5474`. Nominal selalu string
+- API lokal: HTTP + JSON di `127.0.0.1:5474`. Nominal selalu string. JSON-RPC ala Ethereum ada di `/rpc`, tanpa batas laju
 - `kisinode join` ikut jaringan uji publik tanpa persiapan, karena genesis dan alamat node sudah ada di dalam program (dari `web/static/network.json`)
 
 ### Benchmark jaringan

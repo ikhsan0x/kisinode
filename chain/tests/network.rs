@@ -963,6 +963,32 @@ fn an_upgrade_does_not_stop_the_network() {
     assert_eq!(network.heights(), [5; 5]);
 }
 
+/// The first message of one arrives when the new rules already apply.
+#[test]
+fn nodes_can_meet_at_the_moment_of_an_upgrade() {
+    for seed in 0..20 {
+        let mut network = Network::with_spec(&spec_with_contracts(4, 20), 100 + seed);
+        network.run(20 * 6_000 - 200);
+        for a in 0..4 {
+            network.crash(a);
+            network.restart(a, &spec_with_contracts(4, 20));
+        }
+        // Everybody calls everybody else a little later, up to the first second
+        for a in 0..4 {
+            for b in 0..a {
+                network.connect(a, b);
+                network.run(100);
+            }
+        }
+        network.submit(0, create(0, 0));
+        network.run(15_000);
+        network.assert_agreement();
+        assert!(network.heights()[0] == 1);
+        let mut reasons = network.members.iter().flat_map(|m| &m.disconnects);
+        assert!(!reasons.any(|reason| *reason == DisconnectReason::OtherRules));
+    }
+}
+
 /// There are no blocks without transactions, so nothing tells a quiet network that
 /// the time has come, except the clock.
 #[test]

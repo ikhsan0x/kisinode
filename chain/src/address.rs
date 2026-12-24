@@ -51,7 +51,10 @@ mod tests {
             assert_eq!(parse_address(&address.to_string()), Ok(address));
             assert_eq!(parse_address(&text.to_lowercase()), Ok(address));
             // One letter with the wrong case, as after a typing error
-            let wrong = text.replacen('A', "a", 1);
+            let last = text.rfind(|c: char| c.is_ascii_alphabetic()).unwrap();
+            let mut wrong = text.to_owned().into_bytes();
+            wrong[last] ^= 0x20;
+            let wrong = String::from_utf8(wrong).unwrap();
             assert_eq!(parse_address(&wrong), Err(AddressError::Invalid));
         }
         for text in ["", "0x", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeA", "5aae"] {

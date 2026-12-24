@@ -108,6 +108,9 @@ jobs:
         working-directory: web
       - run: bun install --no-save playwright@1.63.0 && bun --bun x playwright install --with-deps chromium
         working-directory: web
+      - name: viem and ethers with a real node
+        run: bun install --frozen-lockfile && bun run check && bun test.ts ../target/release/kisinode
+        working-directory: contracts
       - name: Browsers, four validators and the signaling room
         run: bun web/tests/browsers.js target/release/kisinode
 

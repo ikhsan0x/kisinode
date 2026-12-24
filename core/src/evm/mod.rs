@@ -2,24 +2,24 @@
 //!
 //! Three things differ from Ethereum. Gas for the bytes of a transaction follows
 //! [`crate::Rules::gas_per_byte`]. Fees are not burned, but split like those of
-//! any other transaction. And there is a precompile that checks ML-DSA-44
-//! signatures. See section 6 of docs/PLAN.md for what contracts can rely on.
+//! any other transaction. And the built-in functions (precompiles) differ, see
+//! [`built_in`]. Section 6 of docs/PLAN.md tells what contracts can rely on.
 
-use std::{collections::BTreeMap, fmt, marker::PhantomData, sync::Arc, sync::OnceLock};
+mod built_in;
+
+use std::{collections::BTreeMap, fmt, marker::PhantomData, sync::Arc};
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use revm::{
-    Context, MainBuilder, MainContext,
+    Context, MainContext,
     bytecode::Bytecode,
-    context::{ContextTr, JournalTr, TxEnv, result::ExecutionResult, result::HaltReason},
+    context::{ContextTr, Evm, JournalTr, TxEnv, result::ExecutionResult, result::HaltReason},
     context_interface::result::{EVMError, InvalidTransaction as RevmInvalid},
     database_interface::{DBErrorMarker, Database},
-    handler::{EvmTr, EvmTrError, FrameResult, FrameTr, Handler},
-    interpreter::{InitialAndFloorGas, interpreter_action::FrameInit},
-    precompile::{
-        EthPrecompileOutput, EthPrecompileResult, Precompile, PrecompileHalt, PrecompileId,
-        PrecompileSpecId, Precompiles, call_eth_precompile,
+    handler::{
+        EthFrame, EvmTr, EvmTrError, FrameResult, FrameTr, Handler, instructions::EthInstructions,
     },
+    interpreter::{InitialAndFloorGas, interpreter_action::FrameInit},
     primitives::{
         self as evm, B256, Bytes, KECCAK_EMPTY, TxKind, U256, hardfork::SpecId, keccak256,
     },
@@ -28,9 +28,13 @@ use revm::{
 
 use crate::{
     Address, Amount,
-    crypto::{Domain, Hash, MlDsa44, SignatureScheme, tagged_hash},
+    crypto::{Hash, tagged_hash},
     state::Account,
 };
+use built_in::BuiltIn;
+
+pub(crate) use built_in::is_built_in;
+pub use built_in::{ML_DSA_44, ML_DSA_44_GAS};
 
 /// Never taken from a default, since a new version of `revm` may change that.
 const SPEC: SpecId = SpecId::OSAKA;
@@ -42,17 +46,6 @@ pub const MAX_INIT_CODE_LEN: usize = 49_152;
 
 /// Enough for every error message, while a contract can return megabytes.
 pub const MAX_KEPT_OUTPUT: usize = 1_024;
-
-/// Checks an ML-DSA-44 signature with the context `KISI-v1/contract`. The input is
-/// the 32-byte message, the signature and the public key, in the order of EIP-8051.
-/// Returns 1 or 0 as 32 bytes.
-pub const ML_DSA_44_PRECOMPILE: Address = {
-    let mut bytes = [0; Address::LEN];
-    (bytes[18], bytes[19]) = (0x4b, 0x01);
-    Address::from_bytes(bytes)
-};
-/// One check takes as long as about 35,000 gas of hashing.
-pub const ML_DSA_44_GAS: u64 = 35_000;
 
 /// Something that a contract has announced.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -162,11 +155,6 @@ pub enum CallError {
     Storage(anyhow::Error),
 }
 
-/// Whether calling this address runs built-in code.
-pub(crate) fn is_precompile(address: Address) -> bool {
-    precompiles().contains(&to_evm(address))
-}
-
 pub(crate) fn run(
     world: &impl World,
     environment: &Environment,
@@ -191,7 +179,7 @@ pub(crate) fn run(
         environment,
         codes: BTreeMap::new(),
     };
-    let mut evm = Context::mainnet()
+    let context = Context::mainnet()
         .with_db(database)
         .modify_cfg_chained(|cfg| {
             cfg.set_spec_and_mainnet_gas_params(SPEC);
@@ -208,9 +196,10 @@ pub(crate) fn run(
             // Known in advance, so it is not random. The documentation warns
             block.prevrandao = Some(B256::from(environment.parent));
         })
-        .with_tx(tx)
-        .build_mainnet();
-    evm.precompiles.precompiles = precompiles();
+        .with_tx(tx);
+    // Not with `build_mainnet`, which would take the built-in functions of Ethereum
+    let instructions = EthInstructions::new_mainnet_with_spec(SPEC);
+    let mut evm: Evm<_, (), _, _, EthFrame> = Evm::new(context, instructions, BuiltIn);
 
     let mut handler = KisiHandler {
         intrinsic_gas: call.intrinsic_gas,
@@ -405,47 +394,6 @@ where
         // The block pays out all fees at its end
         Ok(())
     }
-}
-
-fn precompiles() -> &'static Precompiles {
-    static PRECOMPILES: OnceLock<Precompiles> = OnceLock::new();
-    PRECOMPILES.get_or_init(|| {
-        let mut all = Precompiles::new(PrecompileSpecId::from_spec_id(SPEC)).clone();
-        all.extend([Precompile::new(
-            PrecompileId::custom("ML_DSA_44"),
-            to_evm(ML_DSA_44_PRECOMPILE),
-            |input, gas_limit, reservoir| {
-                Ok(call_eth_precompile(
-                    verify_ml_dsa_44,
-                    input,
-                    gas_limit,
-                    reservoir,
-                ))
-            },
-        )]);
-        all
-    })
-}
-
-fn verify_ml_dsa_44(input: &[u8], gas_limit: u64) -> EthPrecompileResult {
-    const MESSAGE_LEN: usize = 32;
-    const LEN: usize = MESSAGE_LEN + MlDsa44::SIGNATURE_LEN + MlDsa44::PUBLIC_KEY_LEN;
-    if gas_limit < ML_DSA_44_GAS {
-        return Err(PrecompileHalt::OutOfGas);
-    }
-    let valid = input.len() == LEN && {
-        let (message, rest) = input.split_at(MESSAGE_LEN);
-        let (signature, public_key) = rest.split_at(MlDsa44::SIGNATURE_LEN);
-        MlDsa44::parse_public_key(public_key)
-            .and_then(|key| MlDsa44::verify(&key, Domain::Contract, message, signature))
-            .is_ok()
-    };
-    let mut output = [0; 32];
-    output[31] = u8::from(valid);
-    Ok(EthPrecompileOutput::new(
-        ML_DSA_44_GAS,
-        Bytes::copy_from_slice(&output),
-    ))
 }
 
 /// Keccak-256, the hash function that contracts and their tools use.

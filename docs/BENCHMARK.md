@@ -118,6 +118,27 @@ Jaringan lokal, slot 2 detik, 24 Desember 2026. 120 alamat, sekali bolak-balik, 
 - Memori tiap validator ±3 MB saat sepi.
 - **Pembaruan bergilir.** Keempat validator diganti ke versi baru satu per satu, sambil 89 kiriman dikirim berurutan. Semuanya final: median 0,7 detik, paling lama 6,7 detik setelah dikirim. Setiap validator mati 3-6 detik di Railway dan 24 detik di Northflank, lalu melanjutkan dari bloknya yang terakhir.
 
+## Blok penuh berisi kontrak
+
+Lama satu blok berisi 30 juta gas yang seluruhnya memanggil satu fungsi, 24 Desember 2026. Server yang sama dengan di atas, dan Chromium 159 di mesin itu.
+
+| Fungsi | Harga Ethereum: server | Harga Ethereum: browser | Harga Kisinode: server | Harga Kisinode: browser |
+|---|---|---|---|---|
+| `ecrecover` | **2.078 ms** | **6.462 ms** | 103 ms | ±320 ms |
+| P-256 | 1.317 ms | 6.604 ms | Tidak ada | |
+| BLS12-381 | 443-881 ms | 2.025-4.914 ms | Tidak ada | |
+| BN254 tambah | 678 ms | 3.424 ms | ±100 ms | ±510 ms |
+| BN254 kali | 427 ms | 3.008 ms | 93 ms | ±600 ms |
+| BN254 pairing | 422 ms | 2.219 ms | 98 ms | ±530 ms |
+| ML-DSA-44 | | | 80 ms | |
+| SHA-256 | 433 ms | 473 ms | Sama | Sama |
+| BLAKE2 | 371 ms | 670 ms | Sama | Sama |
+| Pangkat | 162 ms | 738 ms | Sama | Sama |
+
+- Angka browser untuk harga Kisinode dihitung dari waktu per panggilan, bukan diukur ulang.
+- Satu slot 6 detik. Dengan harga Ethereum, satu blok murah bisa membuat browser tertinggal dan validator kecil terlambat memberi suara.
+- WASM bertambah dari 458 KB menjadi 907 KB (gzip) karena `revm`.
+
 ## Kesimpulan sementara
 
 1. **`opt-level = 3` untuk semua target.** Di WASM, `"z"` 2,5-3x lebih lambat dan hanya menghemat 16 KB setelah gzip.

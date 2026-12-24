@@ -45,7 +45,7 @@ Yang juga terbukti:
 - **`revm` tanpa fitur apa pun, di semua target.** Bawaannya memakai library C hanya di native, sehingga native dan WASM menjalankan kode berbeda. Fitur `std` juga menarik sumber angka acak dan gagal dibangun untuk WASM.
 - **Urutkan perubahan state.** `revm` mengembalikannya dalam hash map yang urutannya acak.
 - **Versi aturan EVM ditulis eksplisit** (sekarang `OSAKA`), jangan memakai nilai bawaan crate. Satu transaksi dibatasi 16,7 juta gas.
-- **WASM dipisah.** `revm` menambah ±500 KB (gzip). Light node tidak membutuhkannya, jadi dimuat hanya saat pengguna membuka fitur kontrak.
+- **WASM.** `revm` menambah ±450 KB (gzip). Usul awalnya dimuat terpisah, tetapi node di browser memeriksa setiap blok sendiri, jadi selalu dibutuhkan.
 
 ### Batas gas
 
@@ -56,7 +56,7 @@ Waktu untuk satu blok ±29 juta gas, di server yang sama dengan [BENCHMARK.md](B
 | Hashing | 94-107 ms | 217-298 ms |
 | Menulis 1.300 slot storage baru | 30-42 ms | 51-53 ms |
 
-Batas 30 juta gas per blok layak dipakai: native memakai kurang dari 2% slot. Angka di HP diukur saat aplikasi Android ada.
+Batas 30 juta gas per blok layak dipakai: native memakai kurang dari 2% slot. **Pengukuran ini belum mencakup fungsi kriptografi bawaan EVM**, yang ternyata jauh lebih lambat dan baru diukur di Tahap 5 ([hasil](BENCHMARK.md#blok-penuh-berisi-kontrak)). Angka di HP diukur saat aplikasi Android ada.
 
 **Harga precompile ML-DSA-44: 35.000 gas (usul).** Satu verifikasi butuh ±0,12 ms, setara ±35.000 gas hashing. Dengan harga 12.000 gas, blok penuh verifikasi akan 3x lebih lambat daripada blok penuh lainnya.
 

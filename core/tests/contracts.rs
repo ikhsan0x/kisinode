@@ -341,6 +341,138 @@ fn a_contract_can_check_a_post_quantum_signature() {
     assert!(outcome.receipt.gas_used > ML_DSA_44_GAS);
 }
 
+fn unhex(text: &str) -> Vec<u8> {
+    let text: String = text.split_whitespace().collect();
+    let bytes = (0..text.len()).step_by(2);
+    bytes
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// Generators of the two groups of BN254, and the first one with a minus.
+fn bn254_points() -> [Vec<u8>; 3] {
+    let one = [word(1), word(2)].concat();
+    let two = unhex(
+        "198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c2
+         1800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed
+         090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b
+         12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa",
+    );
+    let y = unhex("30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd45");
+    [one, two, [word(1).to_vec(), y].concat()]
+}
+
+/// A signature of Ethereum, and the address that made it.
+fn ethereum_signature() -> (Vec<u8>, Address) {
+    let input = unhex(
+        "456e9aea5e197a1f1af7a3e85a3212fa4049a3ba34c2289b4c860fc0b0c64ef3
+         000000000000000000000000000000000000000000000000000000000000001c
+         9242685bf161793cc25603c231bc2f568eb630ea16aa137d2664ac8038825608
+         4f8ae3bd7535248d0bd448298cc2e2071e56992d0774dc340c368ae950852ada",
+    );
+    let signer = unhex("7156526fbd7a3c72969b54f64e42c10fbb768c8a");
+    (input, Address::from_bytes(signer.try_into().unwrap()))
+}
+
+fn built_in(number: u16) -> Address {
+    let mut bytes = [0; 20];
+    bytes[18..].copy_from_slice(&number.to_be_bytes());
+    Address::from_bytes(bytes)
+}
+
+#[test]
+fn built_in_functions_answer_like_on_ethereum_for_another_price() {
+    let chain = Chain::new(true);
+    let ask = |number, input: &[u8]| {
+        let call = chain.simulation(built_in(number), input.to_vec());
+        let outcome = call.run(&chain.spec, &chain.tip, &chain.store, ACTIVE);
+        let outcome = outcome.unwrap();
+        assert!(outcome.receipt.success, "{number:#x}");
+        (outcome.output, outcome.receipt.gas_used - 21_000)
+    };
+    let (signature, signer) = ethereum_signature();
+    let signer = address_word(signer).to_vec();
+    assert_eq!(ask(0x01, &signature), (signer, 60_000));
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    assert_eq!(ask(0x02, &[]), (unhex(empty), 60));
+    let empty = "0000000000000000000000009c1185a5c5e9fc54612808977ee8f548b2258d31";
+    assert_eq!(ask(0x03, &[]), (unhex(empty), 600));
+    assert_eq!(ask(0x04, b"kisi"), (b"kisi".to_vec(), 18));
+    let power = [&[word(1), word(1), word(1)].concat()[..], &[3, 5, 7]].concat();
+    assert_eq!(ask(0x05, &power), (vec![5], 500));
+
+    let [one, two, minus] = bn254_points();
+    let double = unhex(
+        "030644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd3
+         15ed738c0e0a7c92e7845f96b2ae9c0a68a6a449e3538fc7ff3ebf7a5a18a2c4",
+    );
+    let twice = [&one[..], &one].concat();
+    assert_eq!(ask(0x06, &twice), (double.clone(), 1_000));
+    let twice = [&one[..], &word(2)].concat();
+    assert_eq!(ask(0x07, &twice), (double, 30_000));
+    let equal = [&one[..], &two, &minus, &two].concat();
+    assert_eq!(ask(0x08, &equal), (word(1).to_vec(), 480_000));
+    let different = [&one[..], &two, &one, &two].concat();
+    assert_eq!(ask(0x08, &different), (word(0).to_vec(), 480_000));
+    // Slow and not safe from quantum computers. Nobody lives there
+    for missing in (0x0a..=0x12).chain([0x100]) {
+        assert_eq!(ask(missing, &signature), (vec![], 0), "{missing:#x}");
+    }
+}
+
+/// Has to be repeated after every update of `revm` or of a crate that computes
+/// with curves. See `core/src/evm/built_in.rs`.
+#[test]
+#[ignore = "measures time, so it needs a release build and a quiet computer"]
+#[cfg(not(target_arch = "wasm32"))]
+fn no_block_takes_long() {
+    let chain = Chain::new(true);
+    let [one, two, _] = bn254_points();
+    let power = |base: usize, exponent: usize, modulus: usize| {
+        let lengths = [base, exponent, modulus].map(|len| word(len as u128));
+        let numbers = [vec![0xfd; base], vec![0xff; exponent], vec![0xfb; modulus]];
+        [lengths.concat(), numbers.concat()].concat()
+    };
+    let rounds = [&1_000_000u32.to_be_bytes()[..], &[7; 208], &[1]].concat();
+    let message = [7; 32];
+    let key = MlDsa44::secret_key_from_seed(&[5; 32]);
+    let signature = MlDsa44::sign(&key, Domain::Contract, &message, &[0; 32]);
+    let ml_dsa = [&message[..], &signature, &MlDsa44::public_key_bytes(&key)].concat();
+    let pair = [&one[..], &two].concat();
+    for (name, number, input) in [
+        ("ecrecover", 1, ethereum_signature().0),
+        ("SHA-256", 2, vec![7; 10_000]),
+        ("RIPEMD-160", 3, vec![7; 10_000]),
+        ("copy", 4, vec![7; 10_000]),
+        ("power, 32 bytes", 5, power(32, 32, 32)),
+        ("power, 256 bytes", 5, power(256, 32, 256)),
+        ("power, 1024 bytes", 5, power(1_024, 1, 1_024)),
+        ("BN254 add", 6, one.repeat(2)),
+        ("BN254 multiply", 7, [&one[..], &[0x5a; 32]].concat()),
+        ("BN254 pairing", 8, pair.clone()),
+        ("BN254 pairing of 8", 8, pair.repeat(8)),
+        ("BLAKE2", 9, rounds),
+        ("ML-DSA-44", 0x4b01, ml_dsa),
+    ] {
+        let call = chain.simulation(built_in(number), input);
+        let started = std::time::Instant::now();
+        let (mut fastest, mut gas) = (f64::MAX, 0);
+        while started.elapsed().as_millis() < 500 {
+            let started = std::time::Instant::now();
+            let outcome = call.run(&chain.spec, &chain.tip, &chain.store, ACTIVE);
+            // Other programs can only make it slower
+            fastest = fastest.min(started.elapsed().as_secs_f64());
+            gas = outcome.unwrap().receipt.gas_used - 21_000;
+        }
+        // Cheap ones are measured together with the call around them
+        let block = fastest * 1_000.0 * 30e6 / gas as f64;
+        println!("{name:20} {gas:>9} gas   full block {block:>5.0} ms");
+        if gas > 5_000 {
+            assert!(block < 500.0, "{name}");
+        }
+    }
+}
+
 #[test]
 fn contracts_see_the_block_they_are_in() {
     let (mut chain, probe) = Chain::with_probe();

@@ -386,7 +386,7 @@ fn runs_code(
 ) -> anyhow::Result<bool> {
     Ok(match action {
         Action::Call { to, input, .. } => {
-            !input.is_empty() || evm::is_precompile(*to) || has_code(*to)?
+            !input.is_empty() || evm::is_built_in(*to) || has_code(*to)?
         }
         Action::Create { .. } => true,
         Action::RotateKey { .. } => false,

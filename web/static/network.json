@@ -30,7 +30,7 @@
 			"kisi1n466qtuxlw4ctxj7tj33v4hr5qksv3cvzyf6qx": 1
 		}
 	},
-	"upgrades": [],
+	"upgrades": [{ "slot": 2498, "contracts": true }],
 	"nodes": [
 		"wss://node.kevincode.space",
 		"wss://node2.kevincode.space",

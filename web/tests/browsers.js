@@ -187,14 +187,20 @@ class Person {
 		assert.deepEqual(await this.page.locator('[data-word]').allTextContents(), this.words);
 	}
 
-	/** The page counts down until the transaction is in a block. */
+	/** The page counts down until the transaction is in a block, unless that happens
+	 * before anybody can see it. */
 	async included() {
 		const countdown = this.page.getByTestId('countdown');
-		await countdown.waitFor();
-		const seconds = Number(await countdown.textContent());
-		assert.ok(seconds >= 0 && seconds <= 3, `${seconds} seconds with slots of 2`);
-		await this.picture('menunggu');
-		await this.page.locator('[data-included=true]').waitFor();
+		const included = this.page.locator('[data-included=true]');
+		await countdown.or(included).first().waitFor();
+		const text = await countdown.textContent({ timeout: 100 }).catch(() => null);
+		if (text !== null) {
+			const seconds = Number(text);
+			assert.ok(seconds >= 0 && seconds <= 3, `${seconds} seconds with slots of 2`);
+			countdowns++;
+			await this.picture('menunggu');
+		}
+		await included.waitFor();
 		assert.equal(await countdown.count(), 0);
 	}
 
@@ -647,6 +653,8 @@ async function checkRoom(site) {
 }
 
 const errors = [];
+/** How often somebody saw the countdown. */
+let countdowns = 0;
 
 async function main() {
 	const web = await freePort();
@@ -764,6 +772,7 @@ async function main() {
 		await checkUpgrade(browser, site, genesis);
 		log('a page that missed an upgrade asks to be loaded again');
 
+		assert.ok(countdowns > 0, 'nobody saw a countdown');
 		assert.deepEqual(errors, []);
 	} finally {
 		await browser.close();

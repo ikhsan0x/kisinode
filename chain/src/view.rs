@@ -43,6 +43,13 @@ impl<S: Storage> Chain for ChainView<'_, S> {
         self.node.spec().fingerprint(self.slot())
     }
 
+    fn accepts_rules(&self, rules: &Hash) -> bool {
+        // The message took a while, and no two clocks agree exactly
+        let slot = self.slot();
+        let mut near = slot.saturating_sub(1)..=slot + 1;
+        near.any(|slot| self.node.spec().fingerprint(slot) == *rules)
+    }
+
     fn tip(&self) -> &Header {
         self.node.tip()
     }
