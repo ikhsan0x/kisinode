@@ -158,7 +158,7 @@ impl<S: Clone> Voter<S> {
     /// Whether messages about this slot matter. Allows one slot into the future,
     /// since no two clocks agree exactly.
     pub fn accepts(&self, slot: u64) -> bool {
-        slot + KEPT_SLOTS >= self.slot && slot <= self.slot + 1
+        slot.saturating_add(KEPT_SLOTS) >= self.slot && slot <= self.slot.saturating_add(1)
     }
 
     /// Whether a proposal for this slot has already arrived.

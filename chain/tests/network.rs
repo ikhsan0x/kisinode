@@ -1325,6 +1325,20 @@ fn requests_and_garbage_are_limited() {
         &attack.send(&Message::HaveTransactions(vec![[0; 32]; 1_001]))
     ));
 
+    // Absurd numbers in votes are ignored, whoever signed them
+    let mut attack = Attack::new().introduce();
+    for (height, slot) in [(4, u64::MAX), (u64::MAX, 4), (u64::MAX, u64::MAX), (0, 0)] {
+        let block = tip;
+        let ballot = Ballot {
+            height,
+            slot,
+            block,
+        };
+        let signer = (u16::MAX, &validator_key(5));
+        let vote = Vote::sign(VoteKind::Precommit, ballot, &[0; 32], signer, &[0; 32]);
+        assert_eq!(attack.send(&Message::Vote(vote)), []);
+    }
+
     // A few invalid transactions are normal, a flood is not
     let mut attack = Attack::new().introduce();
     let mut forged = transfer(1, 0, 0);
