@@ -6,7 +6,7 @@
 
 Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang berjalan di browser dan ponsel Android. Bukan produk investasi.
 
-**Status:** Tahap 1 selesai. Transaksi, alamat, dan wallet sudah ada sebagai library di `core/`. Belum ada tampilan wallet, jaringan, maupun koin.
+**Status:** Tahap 2 selesai. Satu node sudah bisa memproduksi blok dan mengirim koin uji di satu komputer. Belum ada jaringan antar node dan belum ada tampilan wallet.
 
 - [Rencana proyek](docs/PLAN.md)
 - [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
@@ -22,13 +22,36 @@ Butuh [rustup](https://rustup.rs) (versi Rust terpasang otomatis dari `rust-tool
 cargo install --locked wasm-bindgen-cli@0.2.130
 ```
 
-Benchmark native:
+### Jaringan uji di komputer sendiri
+
+```bash
+cargo install --path node
+
+# Wallet pertama menjadi validator dan memegang saldo awal
+kisinode wallet create saya.kisi
+kisinode init jaringan-uji --wallet saya.kisi
+kisinode run jaringan-uji --wallet saya.kisi
+```
+
+Di terminal lain:
+
+```bash
+kisinode wallet create teman.kisi
+kisinode wallet send saya.kisi kisi1... 1.5
+kisinode wallet show teman.kisi
+```
+
+Koin ini hanya ada di komputer Anda dan tidak bernilai. API node ada di `http://127.0.0.1:5474`, misalnya `/status` dan `/blocks/latest`.
+
+### Benchmark
+
+Native:
 
 ```bash
 cargo run --release -p kisi-bench
 ```
 
-Benchmark di browser:
+Di browser:
 
 ```bash
 cd web

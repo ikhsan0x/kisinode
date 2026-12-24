@@ -33,6 +33,15 @@ impl Action {
             Self::RotateKey { .. } => Amount::ZERO,
         }
     }
+
+    /// Contracts follow in phase 7. Until then, nothing may deploy or call one.
+    pub fn is_supported(&self) -> bool {
+        match self {
+            Self::Call { input, .. } => input.is_empty(),
+            Self::Create { .. } => false,
+            Self::RotateKey { .. } => true,
+        }
+    }
 }
 
 /// The part of a transaction that is signed and kept forever.

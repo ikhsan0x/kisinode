@@ -64,7 +64,7 @@ Catatan:
 
 ### Kenapa tetap ML-DSA-44
 
-ML-DSA-44 punya ukuran terkecil (signature 2.420 byte, public key 1.312 byte), dan bandwidth adalah hambatan utama rantai ini. ML-DSA-65 menurunkan kapasitas dari ±39 menjadi ±29 transaksi per blok dan menaikkan data voting ±35%.
+ML-DSA-44 punya ukuran terkecil (signature 2.420 byte, public key 1.312 byte), dan bandwidth adalah hambatan utama rantai ini. ML-DSA-65 menurunkan kapasitas dari 38 menjadi ±28 transaksi per blok dan menaikkan data voting ±35%.
 
 Konsekuensi yang diterima:
 
@@ -98,14 +98,25 @@ Semua nilai ini masuk ke genesis, bukan ditulis mati di kode.
 |---|---|
 | Waktu slot | 6 detik |
 | Ukuran blok maks. | 100 KB (termasuk signature) |
-| Kapasitas | ±39 transfer per blok, 6,5 TPS. Transaksi pertama sebuah akun membawa public key: ±25 per blok |
+| Kapasitas | 38 transfer per blok, 6,3 TPS. Transaksi pertama sebuah akun membawa public key: ±25 per blok |
 | Gas limit | maks. 30 juta per blok, target 15 juta. Di server: ±100 ms per blok penuh (native) |
+| Harga ukuran | 300 gas per byte (= batas gas dibagi ukuran blok) |
+| Biaya dasar terendah | 10^-9 KISI per gas, jadi satu transfer ±0,0008 KISI |
 | Precompile ML-DSA-44 | 35.000 gas (usul) |
 | Validator | maks. 32, cadangan 8-16 |
 | Finalisasi | tiap 10 blok (sekitar 60 detik atau lebih) |
 | Epoch | devnet 10 menit, testnet publik 6 jam |
 | Checkpoint tepercaya / unbonding | 14 hari / 21 hari (usul) |
 | Desimal KISI | 18 |
+
+### Biaya transaksi
+
+Biaya dasar naik jika blok di atas target dan turun jika di bawahnya, paling banyak 1/8 per slot (seperti EIP-1559). Dua hal dibuat berbeda dari Ethereum:
+
+- **Setiap byte dikenai gas.** Yang terbatas di rantai ini adalah ukuran blok. Dengan harga Ethereum, blok yang penuh berisi transfer hanya memakai 5% dari target gas, sehingga biaya justru turun saat jaringan padat.
+- **Slot yang dilewati dihitung sebagai blok kosong.** Tanpa ini, biaya yang terlalu mahal tidak pernah turun: tidak ada transaksi, tidak ada blok, tidak ada perubahan.
+
+Biaya tidak dibakar. 30% masuk kas komunitas dan sisanya ke pengusul blok (dibagi ke semua staker mulai Tahap 5).
 
 Saldo disimpan sebagai `u128`. Di JavaScript **wajib** `BigInt`, dan di JSON selalu berupa string.
 
@@ -215,6 +226,8 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 
 - HP validator: sekitar 100-250 MB dengan pruning, **selama jumlah akun di bawah ±100 ribu**. Setiap akun menyimpan public key 1.312 byte, jadi 100 ribu akun sudah ±140 MB.
 - Karena itu pembuatan akun butuh deposit kecil yang kembali saat akun dihapus.
+- Memproses satu blok penuh, termasuk menulis ke SQLite dengan 100 ribu akun: ±9 ms di server.
+- Transaksi yang masih menunggu hanya ada di memori. Jika node mati, pengirim harus mengirim ulang.
 - Suara disebar dengan pola "tawarkan dulu, kirim jika diminta" supaya tidak terkirim berulang.
 
 ## 9. Risiko
@@ -238,7 +251,7 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 | 0 | Benchmark ML-DSA di HP dan browser | Waktu sign/verify tercatat di minimal 1 HP kelas bawah dan 1 kelas menengah |
 | 0b | Uji risiko: `webrtc` native ke Chromium, `revm` dan `jmt` di wasm32 | **Selesai**, lihat [hasilnya](PHASE-0B.md) |
 | 1 | Wallet dan transaksi | **Selesai**: vektor ACVP dan Wycheproof lulus di native dan WASM |
-| 2 | Ledger 1 node | State root sama di semua target |
+| 2 | Ledger 1 node | **Selesai**: state root sama di native, WASM, dan SQLite |
 | 3 | P2P dan sinkronisasi | 2 browser + 1 HP sinkron |
 | 4 | Konsensus dan finalisasi | Simulasi deterministik lulus (node mati, jaringan pecah, validator curang), lalu diulang di jaringan asli |
 | 5 | Staking, reward, kas komunitas | Total emisi simulasi tepat 1B |
@@ -250,7 +263,7 @@ Tahap 0b ditarik ke depan karena kegagalannya mengubah arsitektur, bukan sekadar
 
 ## 11. Keputusan yang masih terbuka
 
-Tidak menghambat Tahap 0 sampai 4:
+Tidak menghambat Tahap 3 dan 4:
 
 - Stake minimum dan besar deposit akun
 - Angka final unbonding dan masa checkpoint
@@ -276,7 +289,7 @@ Dicek langsung di registry resmi pada 23 Desember 2026 (UTC). Cek ulang saat set
 | `argon2` / `chacha20poly1305` | 0.6.0 / 0.11.0 |
 | `bip39` / `bech32` | 3.0.0 / 0.12.0 |
 | `revm` | 43.0.3 |
-| `webrtc` / `rusqlite` | 0.21.5 / 0.44.0 |
+| `webrtc` / `rusqlite` / `axum` | 0.21.5 / 0.44.0 / 0.8.9 |
 | `wasm-bindgen` / `uniffi` | 0.2.130 / 0.33.0 |
 | SvelteKit / Svelte / adapter-static | 3.7.0 / 5.63.0 / 4.0.2 |
 | Android Gradle Plugin | 9.5.3 |
@@ -369,19 +382,20 @@ Node web harus bisa sinkron ulang jika IndexedDB terhapus. Ini kejadian biasa: S
 
 - Explorer internal: di web (SvelteKit) dan APK, membaca data lokal
 - Explorer publik: `/explorer`, data dari indexer D1 atau full node
-- Full node: program Rust terpisah (`node/`) yang memakai `core/`
+- Full node: program Rust terpisah (`node/`, perintah `kisinode`) yang memakai `core/`. Menyimpan semua blok, dan state 1.000 blok terakhir
+- API lokal: HTTP + JSON di `127.0.0.1:5474`. Nominal selalu string
 - VPS tidak wajib di awal: pengembangan dengan 2 browser + 1 HP, testnet kecil dengan PC, testnet publik dengan VPS
 
 ## 18. Struktur repo
 
 ```
-core/       Rust: consensus, validation, crypto
+core/       Rust: consensus, validation, crypto, wallet
+node/       Rust: full node, local API, command line wallet
 bench/      Rust: ML-DSA benchmark, native and browser
 wasm/       Rust: browser bindings
 web/        SvelteKit
 docs/       Plan and measurements
 spikes/     Phase 0b risk checks, removed once the real code covers them
-node/       Rust: full node and archive        (phase 2)
 signaling/  Cloudflare Worker                  (phase 3)
 android/    Kotlin app                         (phase 3)
 ```

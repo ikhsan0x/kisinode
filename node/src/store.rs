@@ -1,0 +1,302 @@
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use kisi_core::{
+    Transaction, TransactionBody,
+    block::{Block, Header},
+    crypto::{Hash, PublicKey, Signature},
+    state::{StateStore, StateUpdate},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction as SqlTransaction, params};
+
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+    CREATE TABLE blocks (
+        height INTEGER PRIMARY KEY,
+        id BLOB NOT NULL UNIQUE,
+        header BLOB NOT NULL,
+        signature BLOB -- NULL for block 0
+    );
+    CREATE TABLE transactions (
+        id BLOB PRIMARY KEY,
+        height INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        body BLOB NOT NULL,
+        witness BLOB, -- NULL once pruned
+        UNIQUE (height, position)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE state_nodes (key BLOB PRIMARY KEY, node BLOB NOT NULL) WITHOUT ROWID;
+    CREATE TABLE state_values (
+        key BLOB NOT NULL,
+        version INTEGER NOT NULL,
+        value BLOB, -- NULL if deleted
+        PRIMARY KEY (key, version)
+    ) WITHOUT ROWID;
+
+    -- What can be dropped once no version before `version` is needed
+    CREATE TABLE stale_nodes (version INTEGER NOT NULL, key BLOB NOT NULL);
+    CREATE INDEX stale_nodes_version ON stale_nodes (version);
+    CREATE TABLE stale_values (
+        version INTEGER NOT NULL, key BLOB NOT NULL, old_version INTEGER NOT NULL
+    );
+    CREATE INDEX stale_values_version ON stale_values (version);
+";
+
+/// Blocks and state in one SQLite file.
+pub struct Store {
+    db: Connection,
+}
+
+/// Where a transaction was included.
+pub struct Included {
+    pub height: u64,
+    pub body: TransactionBody,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        Self::prepare(db)
+    }
+
+    pub fn in_memory() -> Result<Self> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(db: Connection) -> Result<Self> {
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        // Wait for the disk on every commit. A validator that forgets its last
+        // block after a power cut could sign a second one for the same slot,
+        // which looks like fraud and gets punished
+        db.pragma_update(None, "synchronous", "FULL")?;
+        match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
+            0i64 => db.execute_batch(&format!(
+                "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?,
+            version => ensure!(
+                version == SCHEMA_VERSION,
+                "the database has format {version}, but this program needs {SCHEMA_VERSION}"
+            ),
+        }
+        Ok(Self { db })
+    }
+
+    pub fn header(&self, height: u64) -> Result<Option<Header>> {
+        self.db
+            .prepare_cached("SELECT header FROM blocks WHERE height = ?")?
+            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .optional()?
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
+    /// Header of the newest block, or `None` if there is not even block 0.
+    pub fn tip(&self) -> Result<Option<Header>> {
+        self.db
+            .prepare_cached("SELECT header FROM blocks ORDER BY height DESC LIMIT 1")?
+            .query_row([], |row| row.get::<_, Vec<u8>>(0))
+            .optional()?
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
+    /// Transaction ids of a block, in order.
+    pub fn transaction_ids(&self, height: u64) -> Result<Vec<Hash>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT id FROM transactions WHERE height = ? ORDER BY position")?;
+        let ids = query.query_map([sql(height)?], |row| row.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
+    pub fn transaction(&self, id: &Hash) -> Result<Option<Included>> {
+        self.db
+            .prepare_cached("SELECT height, body FROM transactions WHERE id = ?")?
+            .query_row([id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .optional()?
+            .map(|(height, body)| {
+                Ok(Included {
+                    height: height.try_into()?,
+                    body: decode(&body)?,
+                })
+            })
+            .transpose()
+    }
+
+    /// A complete block as it was signed. `None` if it is unknown, is block 0, or
+    /// lost its witnesses to pruning.
+    pub fn block(&self, height: u64) -> Result<Option<Block>> {
+        let row = self
+            .db
+            .prepare_cached("SELECT header, signature FROM blocks WHERE height = ?")?
+            .query_row([sql(height)?], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+            })
+            .optional()?;
+        let Some((header, Some(signature))) = row else {
+            return Ok(None);
+        };
+        let mut query = self.db.prepare_cached(
+            "SELECT body, witness FROM transactions WHERE height = ? ORDER BY position",
+        )?;
+        let rows = query.query_map([sql(height)?], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+        })?;
+        let mut transactions = Vec::new();
+        for row in rows {
+            let (body, Some(witness)) = row? else {
+                return Ok(None);
+            };
+            let (public_key, signature): (Option<PublicKey>, Signature) = decode(&witness)?;
+            transactions.push(Transaction {
+                body: decode(&body)?,
+                public_key,
+                signature,
+            });
+        }
+        Ok(Some(Block {
+            header: decode(&header)?,
+            transactions,
+            signature: decode(&signature)?,
+        }))
+    }
+
+    /// Writes block 0.
+    pub fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()> {
+        let sql = self.db.transaction()?;
+        insert_block(&sql, header, None)?;
+        insert_state(&sql, update)?;
+        Ok(sql.commit()?)
+    }
+
+    /// Writes a block and its state in one step, so that a crash at any moment
+    /// leaves either both or neither.
+    pub fn append(&mut self, block: &Block, update: StateUpdate) -> Result<()> {
+        let tx = self.db.transaction()?;
+        insert_block(&tx, &block.header, Some(&block.signature))?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO transactions (id, height, position, body, witness)
+                 VALUES (?, ?, ?, ?, ?)",
+            )?;
+            for (position, transaction) in block.transactions.iter().enumerate() {
+                insert.execute(params![
+                    transaction.body.id(),
+                    sql(block.header.height)?,
+                    sql(position as u64)?,
+                    borsh::to_vec(&transaction.body)?,
+                    borsh::to_vec(&(&transaction.public_key, &transaction.signature))?,
+                ])?;
+            }
+        }
+        insert_state(&tx, update)?;
+        Ok(tx.commit()?)
+    }
+
+    /// Drops state that only versions before `oldest` need. Blocks stay.
+    pub fn prune_state(&mut self, oldest: u64) -> Result<()> {
+        let oldest = sql(oldest)?;
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "DELETE FROM state_nodes
+             WHERE key IN (SELECT key FROM stale_nodes WHERE version <= ?)",
+            [oldest],
+        )?;
+        tx.execute(
+            "DELETE FROM state_values WHERE (key, version) IN
+             (SELECT key, old_version FROM stale_values WHERE version <= ?)",
+            [oldest],
+        )?;
+        tx.execute("DELETE FROM stale_nodes WHERE version <= ?", [oldest])?;
+        tx.execute("DELETE FROM stale_values WHERE version <= ?", [oldest])?;
+        Ok(tx.commit()?)
+    }
+
+    /// Number of stored tree nodes and values, old versions included.
+    pub fn state_size(&self) -> Result<(u64, u64)> {
+        let count = |table: &str| -> Result<u64> {
+            let query = format!("SELECT count(*) FROM {table}");
+            let count: i64 = self.db.query_row(&query, [], |row| row.get(0))?;
+            Ok(count.try_into()?)
+        };
+        Ok((count("state_nodes")?, count("state_values")?))
+    }
+}
+
+fn insert_block(
+    tx: &SqlTransaction<'_>,
+    header: &Header,
+    signature: Option<&Signature>,
+) -> Result<()> {
+    tx.prepare_cached("INSERT INTO blocks (height, id, header, signature) VALUES (?, ?, ?, ?)")?
+        .execute(params![
+            sql(header.height)?,
+            header.id(),
+            borsh::to_vec(header)?,
+            signature.map(borsh::to_vec).transpose()?,
+        ])?;
+    Ok(())
+}
+
+fn insert_state(tx: &SqlTransaction<'_>, update: StateUpdate) -> Result<()> {
+    let version = sql(update.version)?;
+    let mut node = tx.prepare_cached("INSERT INTO state_nodes (key, node) VALUES (?, ?)")?;
+    for (key, bytes) in update.nodes {
+        node.execute(params![key, bytes])?;
+    }
+    let mut stale_node = tx.prepare_cached("INSERT INTO stale_nodes VALUES (?, ?)")?;
+    for key in update.stale_nodes {
+        stale_node.execute(params![version, key])?;
+    }
+    let mut previous = tx.prepare_cached(
+        "INSERT INTO stale_values
+         SELECT ?1, key, version FROM state_values
+         WHERE key = ?2 AND version < ?1 ORDER BY version DESC LIMIT 1",
+    )?;
+    let mut value = tx.prepare_cached("INSERT INTO state_values VALUES (?, ?, ?)")?;
+    let mut deletion = tx.prepare_cached("INSERT INTO stale_values VALUES (?1, ?2, ?1)")?;
+    for (key, bytes) in update.values {
+        previous.execute(params![version, key])?;
+        value.execute(params![key, version, bytes])?;
+        if bytes.is_none() {
+            // The marker itself is useless once older values are gone
+            deletion.execute(params![version, key])?;
+        }
+    }
+    Ok(())
+}
+
+impl StateStore for Store {
+    fn node(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT node FROM state_nodes WHERE key = ?")?
+            .query_row([key], |row| row.get(0))
+            .optional()?)
+    }
+
+    fn value(&self, key: &Hash, version: u64) -> Result<Option<Vec<u8>>> {
+        let newest: Option<Option<Vec<u8>>> = self
+            .db
+            .prepare_cached(
+                "SELECT value FROM state_values WHERE key = ? AND version <= ?
+                 ORDER BY version DESC LIMIT 1",
+            )?
+            .query_row(params![key, sql(version)?], |row| row.get(0))
+            .optional()?;
+        Ok(newest.flatten())
+    }
+}
+
+/// SQLite integers are signed.
+fn sql(number: u64) -> Result<i64> {
+    Ok(number.try_into()?)
+}
+
+fn decode<T: borsh::BorshDeserialize>(bytes: &[u8]) -> Result<T> {
+    borsh::from_slice(bytes).context("the database is damaged")
+}

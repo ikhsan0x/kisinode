@@ -1,0 +1,145 @@
+use std::collections::BTreeMap;
+
+use anyhow::{Result, bail};
+use borsh::BorshDeserialize;
+use jmt::{
+    JellyfishMerkleTree, KeyHash, OwnedValue, SimpleHasher, Version,
+    storage::{LeafNode, Node, NodeKey, TreeReader},
+};
+
+use super::{Account, StateStore, StateUpdate};
+use crate::{
+    Address,
+    crypto::{Hash, PublicKey, sha3_256, tagged_hash},
+};
+
+/// Names one entry of the state.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StateKey {
+    Account(Address),
+    PublicKey(Address),
+}
+
+impl StateKey {
+    pub fn hash(self) -> Hash {
+        // The first byte keeps the kinds apart
+        let (kind, address) = match self {
+            Self::Account(address) => (0, address),
+            Self::PublicKey(address) => (1, address),
+        };
+        tagged_hash("KISI-v1/state-key", &[&[kind], address.as_bytes()])
+    }
+}
+
+/// SHA3-256 for `jmt`, which by itself only accepts `digest` 0.10 hashers.
+#[derive(Default)]
+struct Hasher(Vec<u8>);
+
+impl SimpleHasher for Hasher {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.0.extend_from_slice(data);
+    }
+
+    fn finalize(self) -> [u8; 32] {
+        sha3_256(&[&self.0])
+    }
+}
+
+/// Lets `jmt` read from our storage trait.
+struct Reader<'a, S>(&'a S);
+
+impl<S: StateStore> TreeReader for Reader<'_, S> {
+    fn get_node_option(&self, key: &NodeKey) -> Result<Option<Node>> {
+        let bytes = self.0.node(&borsh::to_vec(key)?)?;
+        Ok(bytes.map(|bytes| borsh::from_slice(&bytes)).transpose()?)
+    }
+
+    fn get_value_option(&self, version: Version, key: KeyHash) -> Result<Option<OwnedValue>> {
+        self.0.value(&key.0, version)
+    }
+
+    fn get_rightmost_leaf(&self) -> Result<Option<(NodeKey, LeafNode)>> {
+        bail!("only needed to resume a snapshot, which is not supported")
+    }
+}
+
+/// The state as it was after one block.
+pub(crate) struct State<'a, S> {
+    store: &'a S,
+    version: u64,
+}
+
+impl<'a, S: StateStore> State<'a, S> {
+    pub fn new(store: &'a S, version: u64) -> Self {
+        Self { store, version }
+    }
+
+    pub fn account(&self, address: Address) -> Result<Account> {
+        Ok(self.get(StateKey::Account(address))?.unwrap_or_default())
+    }
+
+    pub fn public_key(&self, address: Address) -> Result<Option<PublicKey>> {
+        self.get(StateKey::PublicKey(address))
+    }
+
+    pub fn root(&self) -> Result<Hash> {
+        let reader = Reader(self.store);
+        let tree = JellyfishMerkleTree::<_, Hasher>::new(&reader);
+        Ok(tree.get_root_hash(self.version)?.0)
+    }
+
+    fn get<T: BorshDeserialize>(&self, key: StateKey) -> Result<Option<T>> {
+        let bytes = self.store.value(&key.hash(), self.version)?;
+        Ok(bytes.map(|bytes| borsh::from_slice(&bytes)).transpose()?)
+    }
+
+    /// Computes the next version of the tree. Nothing is written yet.
+    pub fn commit(&self, changes: BTreeMap<Hash, Option<Vec<u8>>>) -> Result<StateUpdate> {
+        commit(self.store, changes, self.version + 1)
+    }
+}
+
+/// Computes version 0 of the tree, on top of an empty store.
+pub(crate) fn commit_genesis(
+    store: &impl StateStore,
+    changes: BTreeMap<Hash, Option<Vec<u8>>>,
+) -> Result<StateUpdate> {
+    commit(store, changes, 0)
+}
+
+// Changes come in a BTreeMap, because a hash map would hand them over in a
+// different order on every machine
+fn commit(
+    store: &impl StateStore,
+    changes: BTreeMap<Hash, Option<Vec<u8>>>,
+    version: u64,
+) -> Result<StateUpdate> {
+    let reader = Reader(store);
+    let tree = JellyfishMerkleTree::<_, Hasher>::new(&reader);
+    let values = changes
+        .iter()
+        .map(|(key, value)| (KeyHash(*key), value.clone()));
+    let (root, batch) = tree.put_value_set(values, version)?;
+    let nodes = batch
+        .node_batch
+        .nodes()
+        .iter()
+        .map(|(key, node)| Ok((borsh::to_vec(key)?, borsh::to_vec(node)?)))
+        .collect::<Result<_>>()?;
+    let stale_nodes = batch
+        .stale_node_index_batch
+        .iter()
+        .map(|index| Ok(borsh::to_vec(&index.node_key)?))
+        .collect::<Result<_>>()?;
+    Ok(StateUpdate {
+        version,
+        root: root.0,
+        nodes,
+        values: changes.into_iter().collect(),
+        stale_nodes,
+    })
+}

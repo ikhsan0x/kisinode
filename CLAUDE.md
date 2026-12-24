@@ -12,6 +12,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - Amounts are `u128` with 18 decimals. In JavaScript use `BigInt`, and a string in JSON.
 - Use `revm` with no features on every target, and sort its state changes before hashing them. See `docs/PHASE-0B.md`.
 - Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
+- `core/` never writes to storage. It returns a `StateUpdate`, which must be stored in the same database transaction as its block.
+- Never hold the lock of `SharedNode` across an `await` or a sleep.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 
 ## Commands

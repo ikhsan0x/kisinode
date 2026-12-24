@@ -1,0 +1,276 @@
+use std::collections::BTreeMap;
+
+use kisi_core::{Action, Address, Amount, Transaction, crypto::Hash, crypto::PublicKey};
+
+/// Transactions of one sender that may wait at the same time.
+const MAX_PER_SENDER: usize = 64;
+/// Total size of all waiting transactions: about 50 full blocks.
+const MAX_BYTES: usize = 5_000_000;
+/// A replacement must pay at least this much more, in percent. Otherwise nodes
+/// would have to forward endless replacements that cost next to nothing.
+const MIN_FEE_BUMP: u64 = 10;
+
+/// Valid transactions that wait for a block.
+///
+/// Each sender's transactions form a gapless sequence of nonces that starts at
+/// the nonce in the ledger.
+#[derive(Default)]
+pub struct Mempool {
+    senders: BTreeMap<Address, BTreeMap<u64, Transaction>>,
+    bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PoolError {
+    #[error("this transaction is already waiting")]
+    AlreadyKnown,
+    #[error("a replacement must pay at least {MIN_FEE_BUMP}% more")]
+    ReplacementTooCheap,
+    #[error("too many transactions of this account are waiting")]
+    TooManyFromSender,
+    #[error("too many transactions are waiting")]
+    Full,
+}
+
+/// What the pool knows about a sender on top of the ledger.
+pub struct Pending {
+    /// Nonce of the next new transaction.
+    pub next_nonce: u64,
+    /// Key that a transaction must be signed with, or `None` if it must bring its
+    /// own.
+    pub key: Option<PublicKey>,
+    /// Most that the waiting transactions can cost together.
+    pub reserved: Amount,
+}
+
+impl Mempool {
+    pub fn len(&self) -> usize {
+        self.senders.values().map(BTreeMap::len).sum()
+    }
+
+    pub fn contains(&self, id: &Hash) -> bool {
+        self.transactions().any(|tx| tx.body.id() == *id)
+    }
+
+    fn transactions(&self) -> impl Iterator<Item = &Transaction> {
+        self.senders.values().flat_map(BTreeMap::values)
+    }
+
+    /// State of `sender` right before its transaction `nonce`, given the values
+    /// from the ledger. Counts only waiting transactions with lower nonces.
+    pub fn pending(
+        &self,
+        sender: Address,
+        nonce: Option<u64>,
+        ledger_nonce: u64,
+        ledger_key: Option<PublicKey>,
+    ) -> Pending {
+        let mut pending = Pending {
+            next_nonce: ledger_nonce,
+            key: ledger_key,
+            reserved: Amount::ZERO,
+        };
+        let Some(waiting) = self.senders.get(&sender) else {
+            return pending;
+        };
+        for tx in waiting.range(..nonce.unwrap_or(u64::MAX)).map(|(_, tx)| tx) {
+            pending.next_nonce = tx.body.nonce + 1;
+            if let Some(key) = &tx.public_key {
+                pending.key = Some(key.clone());
+            }
+            if let Action::RotateKey { new_key } = &tx.body.action {
+                pending.key = Some(new_key.clone());
+            }
+            pending.reserved = tx
+                .body
+                .max_cost()
+                .and_then(|cost| pending.reserved.checked_add(cost))
+                .expect("checked when the transaction was accepted");
+        }
+        pending
+    }
+
+    /// Adds a transaction whose signature, nonce and balance were checked.
+    pub fn insert(&mut self, tx: Transaction) -> Result<(), PoolError> {
+        let len = tx.encode().len();
+        let waiting = self.senders.get(&tx.body.sender);
+        if let Some(old) = waiting.and_then(|waiting| waiting.get(&tx.body.nonce)) {
+            if old.body == tx.body {
+                return Err(PoolError::AlreadyKnown);
+            }
+            if !pays_enough_more(old, &tx) {
+                return Err(PoolError::ReplacementTooCheap);
+            }
+            // Later ones may rely on the key or the balance that the old one left
+            self.remove_from(tx.body.sender, tx.body.nonce);
+        } else if waiting.is_some_and(|waiting| waiting.len() >= MAX_PER_SENDER) {
+            return Err(PoolError::TooManyFromSender);
+        }
+        if self.bytes + len > MAX_BYTES {
+            return Err(PoolError::Full);
+        }
+        self.bytes += len;
+        self.senders
+            .entry(tx.body.sender)
+            .or_default()
+            .insert(tx.body.nonce, tx);
+        Ok(())
+    }
+
+    /// Drops the transaction with `nonce` and everything after it.
+    fn remove_from(&mut self, sender: Address, nonce: u64) {
+        if let Some(waiting) = self.senders.get_mut(&sender) {
+            let removed = waiting.split_off(&nonce);
+            self.bytes -= removed.values().map(|tx| tx.encode().len()).sum::<usize>();
+            if waiting.is_empty() {
+                self.senders.remove(&sender);
+            }
+        }
+    }
+
+    /// Drops an invalid transaction. Later ones of the sender go too, since they
+    /// can never follow it.
+    pub fn remove(&mut self, id: &Hash) {
+        let found = self.transactions().find(|tx| tx.body.id() == *id);
+        if let Some((sender, nonce)) = found.map(|tx| (tx.body.sender, tx.body.nonce)) {
+            self.remove_from(sender, nonce);
+        }
+    }
+
+    /// Forgets the transactions of `sender` that a new block made obsolete.
+    pub fn advance(&mut self, sender: Address, ledger_nonce: u64) {
+        if let Some(waiting) = self.senders.get_mut(&sender) {
+            let kept = waiting.split_off(&ledger_nonce);
+            let done = std::mem::replace(waiting, kept);
+            self.bytes -= done.values().map(|tx| tx.encode().len()).sum::<usize>();
+            if waiting.is_empty() {
+                self.senders.remove(&sender);
+            }
+        }
+    }
+
+    /// Transactions for the next block, best paying first, but never before an
+    /// earlier one of the same sender. Leaves out those that cannot pay
+    /// `base_fee`, which may fall again.
+    pub fn best(&self, base_fee: Amount) -> Vec<Transaction> {
+        let mut queues: Vec<_> = self
+            .senders
+            .values()
+            .map(|waiting| waiting.values().peekable())
+            .collect();
+        let mut best = Vec::new();
+        loop {
+            let next = queues
+                .iter_mut()
+                .filter_map(|queue| {
+                    let tip = tip(queue.peek()?, base_fee)?;
+                    Some((tip, queue))
+                })
+                .max_by_key(|(tip, _)| *tip);
+            match next {
+                Some((_, queue)) => best.extend(queue.next().cloned()),
+                None => return best,
+            }
+        }
+    }
+}
+
+/// What the proposer earns per gas, or `None` below the base fee.
+fn tip(tx: &Transaction, base_fee: Amount) -> Option<Amount> {
+    let above_base = tx.body.max_fee_per_gas.checked_sub(base_fee)?;
+    Some(above_base.min(tx.body.max_tip_per_gas))
+}
+
+fn pays_enough_more(old: &Transaction, new: &Transaction) -> bool {
+    let enough = |old: Amount, new: Amount| {
+        let required = old.checked_mul(100 + MIN_FEE_BUMP);
+        required.is_some_and(|required| new.checked_mul(100) >= Some(required))
+    };
+    enough(old.body.max_fee_per_gas, new.body.max_fee_per_gas)
+        && enough(old.body.max_tip_per_gas, new.body.max_tip_per_gas)
+}
+
+#[cfg(test)]
+mod tests {
+    use kisi_core::{
+        TransactionBody,
+        wallet::{Account, SeedPhrase},
+    };
+
+    use super::*;
+
+    fn tx(sender: u32, nonce: u64, max_fee: u128, tip: u128) -> Transaction {
+        let account = Account::new(&SeedPhrase::from_entropy(&[0; 32]), sender, 0);
+        let body = TransactionBody {
+            chain_id: 1,
+            nonce,
+            sender: account.address(),
+            gas_limit: 1_000,
+            max_fee_per_gas: Amount::from_units(max_fee),
+            max_tip_per_gas: Amount::from_units(tip),
+            action: Action::Call {
+                to: account.address(),
+                value: Amount::ZERO,
+                input: Vec::new(),
+            },
+        };
+        account.sign(body, nonce == 0, &[0; 32])
+    }
+
+    fn pool(txs: impl IntoIterator<Item = Transaction>) -> Mempool {
+        let mut pool = Mempool::default();
+        txs.into_iter().for_each(|tx| pool.insert(tx).unwrap());
+        pool
+    }
+
+    fn total_bytes(pool: &Mempool) -> usize {
+        pool.transactions().map(|tx| tx.encode().len()).sum()
+    }
+
+    #[test]
+    fn best_paying_first_but_nonces_in_order() {
+        let (cheap, rich) = (tx(0, 0, 100, 1), tx(0, 1, 100, 50));
+        let middle = tx(1, 0, 100, 10);
+        let too_low = tx(2, 0, 9, 9);
+        let pool = pool([cheap.clone(), rich.clone(), middle.clone(), too_low]);
+        let base_fee = Amount::from_units(10);
+        assert_eq!(pool.best(base_fee), [middle, cheap, rich]);
+    }
+
+    #[test]
+    fn a_replacement_must_pay_more_and_drops_what_follows() {
+        let mut pool = pool([tx(0, 0, 100, 10), tx(0, 1, 100, 10), tx(0, 2, 100, 10)]);
+        let refused = Err(PoolError::ReplacementTooCheap);
+        assert_eq!(pool.insert(tx(0, 1, 100, 10)), Err(PoolError::AlreadyKnown));
+        assert_eq!(pool.insert(tx(0, 1, 109, 11)), refused);
+        assert_eq!(pool.insert(tx(0, 1, 110, 10)), refused);
+        assert_eq!(pool.len(), 3);
+        assert_eq!(pool.insert(tx(0, 1, 110, 11)), Ok(()));
+        assert_eq!(pool.len(), 2);
+        assert_eq!(pool.bytes, total_bytes(&pool));
+    }
+
+    #[test]
+    fn included_and_invalid_transactions_leave() {
+        let mut pool = pool((0..4).map(|nonce| tx(0, nonce, 100, 10)));
+        let sender = tx(0, 0, 1, 1).body.sender;
+        pool.advance(sender, 1);
+        assert_eq!(pool.len(), 3);
+        pool.remove(&tx(0, 2, 100, 10).body.id());
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool.bytes, total_bytes(&pool));
+        pool.advance(sender, 9);
+        assert_eq!((pool.len(), pool.bytes), (0, 0));
+    }
+
+    #[test]
+    fn one_sender_cannot_fill_the_pool() {
+        let limit = MAX_PER_SENDER as u64;
+        let mut pool = pool((0..limit).map(|nonce| tx(0, nonce, 100, 10)));
+        assert_eq!(
+            pool.insert(tx(0, limit, 100, 10)),
+            Err(PoolError::TooManyFromSender)
+        );
+        assert_eq!(pool.insert(tx(1, 0, 100, 10)), Ok(()));
+    }
+}

@@ -1,0 +1,118 @@
+use std::{
+    net::SocketAddr,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, ensure};
+use kisi_core::{Address, Amount, Genesis, Rules, crypto::SecretKey, crypto::tagged_hash};
+use kisinode::{Node, api, genesis_file, hex};
+
+use super::wallet;
+
+const GENESIS_FILE: &str = "genesis.json";
+const DATABASE_FILE: &str = "chain.sqlite";
+
+/// Starting balance of the only account in a new test network.
+const INITIAL_BALANCE: &str = "1000000";
+
+pub fn init(dir: &Path, wallet: &Path, chain_id: u64, slot_seconds: u64) -> Result<()> {
+    let path = dir.join(GENESIS_FILE);
+    ensure!(!path.exists(), "{} sudah ada", path.display());
+    let account = wallet::open(wallet)?;
+    let balance: Amount = INITIAL_BALANCE.parse()?;
+    let genesis = Genesis {
+        chain_id,
+        start_time: now().as_secs(),
+        rules: Rules {
+            slot_seconds,
+            ..Rules::default()
+        },
+        community_pool: community_pool(),
+        validators: vec![account.public_key()],
+        balances: vec![(account.address(), balance)],
+    };
+    genesis.check()?;
+    std::fs::create_dir_all(dir)?;
+    genesis_file::write(&path, &genesis)?;
+    println!("Jaringan uji dibuat di {}", dir.display());
+    println!("Saldo awal {balance} KISI untuk {}", account.address());
+    Ok(())
+}
+
+/// An address without a key. Phase 5 adds rules for spending from it.
+fn community_pool() -> Address {
+    let hash = tagged_hash("KISI-v1/community-pool", &[]);
+    Address::from_bytes(*hash.first_chunk().expect("a hash has 32 bytes"))
+}
+
+pub fn run(dir: &Path, wallet: Option<&Path>, listen: SocketAddr) -> Result<()> {
+    let genesis = genesis_file::read(&dir.join(GENESIS_FILE))?;
+    let key = wallet.map(wallet::open).transpose()?.map(|a| a.into_key());
+    let node = Node::open(genesis, &dir.join(DATABASE_FILE))?;
+    println!("Blok terbaru: {}", node.tip().height);
+    tokio::runtime::Runtime::new()?.block_on(serve(node, key, listen))
+}
+
+async fn serve(node: Node, key: Option<SecretKey>, listen: SocketAddr) -> Result<()> {
+    let node = api::SharedNode::new(node);
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("tidak bisa memakai alamat {listen}"))?;
+    println!("API: http://{}", listener.local_addr()?);
+
+    let server = axum::serve(listener, api::router(node.clone()));
+    tokio::select! {
+        result = server => result?,
+        result = produce_blocks(node, key) => result?,
+        _ = tokio::signal::ctrl_c() => println!("Berhenti."),
+    }
+    Ok(())
+}
+
+/// Tries to produce a block at the start of every slot. Only returns on errors,
+/// after which the node cannot trust its own storage anymore.
+async fn produce_blocks(node: api::SharedNode, key: Option<SecretKey>) -> Result<()> {
+    let Some(key) = key else {
+        println!("Tanpa wallet validator: node ini tidak memproduksi blok.");
+        return std::future::pending().await;
+    };
+    let key = std::sync::Arc::new(key);
+    loop {
+        // In its own statement, or the node stays locked while this sleeps
+        let wait = until_next_slot(node.lock().genesis());
+        tokio::time::sleep(wait).await;
+        let (node, key) = (node.clone(), key.clone());
+        let block = tokio::task::spawn_blocking(move || {
+            let mut node = node.lock();
+            match node.genesis().slot_at(now().as_secs()) {
+                Some(slot) => node.produce(slot, &key),
+                None => Ok(None),
+            }
+        })
+        .await??;
+        if let Some(block) = block {
+            println!(
+                "Blok {} dengan {} transaksi: {}",
+                block.header.height,
+                block.transactions.len(),
+                hex(&block.header.id())
+            );
+        }
+    }
+}
+
+fn until_next_slot(genesis: &Genesis) -> Duration {
+    let now = now();
+    let next = match genesis.slot_at(now.as_secs()) {
+        Some(slot) => genesis.slot_time(slot + 1),
+        None => genesis.start_time,
+    };
+    Duration::from_secs(next).saturating_sub(now)
+}
+
+fn now() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is set to a date after 1970")
+}

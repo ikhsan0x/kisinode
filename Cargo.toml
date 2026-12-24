@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["core", "bench", "wasm", "spikes/state-evm", "spikes/webrtc"]
+members = ["core", "node", "bench", "wasm", "spikes/state-evm", "spikes/webrtc"]
 # Spikes pull in large dependency trees, so plain cargo commands skip them
-default-members = ["core", "bench", "wasm"]
+default-members = ["core", "node", "bench", "wasm"]
 
 [workspace.package]
 version = "0.0.0"
@@ -21,6 +21,8 @@ ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "z
 sha3 = { version = "=0.12.0", default-features = false, features = ["zeroize"] }
 # Encoding of everything that is hashed or signed, so it is just as critical
 borsh = { version = "=1.9.0", features = ["derive"] }
+# State tree. Only core/src/state may use it, so that it can be replaced
+jmt = { version = "=0.12.0", default-features = false, features = ["std"] }
 
 # Wallet only. None of these may use their own randomness, see core/src/lib.rs
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
@@ -29,6 +31,7 @@ bip39 = { version = "=3.0.0", default-features = false, features = ["alloc", "ze
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 unicode-normalization = "0.1.26"
 
+anyhow = "1"
 thiserror = "2"
 zeroize = { version = "1.9", features = ["derive"] }
 
@@ -47,6 +50,10 @@ unsafe_code = "deny"
 # and debug assertions stay on
 [profile.dev]
 opt-level = 1
+
+# Opening a wallet is slow by design, and even slower without optimization
+[profile.dev.package.argon2]
+opt-level = 3
 
 # Do not set panic = "abort": UniFFI relies on unwinding to turn a Rust panic
 # into a Kotlin exception instead of crashing the app

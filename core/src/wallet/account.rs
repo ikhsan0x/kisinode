@@ -34,6 +34,11 @@ impl Account {
         self.key.public_key()
     }
 
+    /// Hands out the key, for signing blocks as a validator.
+    pub fn into_key(self) -> SecretKey {
+        self.key
+    }
+
     /// Signs a transaction of this account. See [`Transaction::sign`].
     ///
     /// # Panics

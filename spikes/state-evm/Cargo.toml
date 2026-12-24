@@ -12,9 +12,9 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-anyhow = "1"
+anyhow.workspace = true
 hex-literal = "1"
-jmt = { version = "=0.12.0", default-features = false, features = ["std"] }
+jmt.workspace = true
 kisi-core.workspace = true
 # No features at all, on every target. The defaults pick C libraries for some
 # precompiles on native only, and "std" links a random number generator that the
