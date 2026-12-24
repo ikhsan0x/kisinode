@@ -11,8 +11,17 @@ export type Entry = [key: Uint8Array<ArrayBuffer>, value: Uint8Array<ArrayBuffer
 
 export interface StoredWallet {
 	address: string;
-	/** The 24 words, encrypted with the password. */
+	/** The 24 words, encrypted with the password or for the passkey. */
 	vault: Uint8Array;
+	/** Missing if a password opens the vault. */
+	passkey?: WalletPasskey;
+}
+
+export interface WalletPasskey {
+	id: Uint8Array<ArrayBuffer>;
+	/** The words come from the passkey. So every device that has it can restore
+	 * the wallet. */
+	holdsWallet: boolean;
 }
 
 function done(transaction: IDBTransaction): Promise<void> {

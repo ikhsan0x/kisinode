@@ -13,6 +13,7 @@
 		toUnits
 	} from '#lib/format.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
+	import type { Key } from '#lib/node/types.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import AddressText from '#lib/ui/AddressText.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -22,6 +23,7 @@
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import Scanner from '#lib/ui/Scanner.svelte';
+	import Unlock from '#lib/ui/Unlock.svelte';
 
 	const canScan = 'BarcodeDetector' in window;
 	const params = page.url.searchParams;
@@ -32,9 +34,6 @@
 	let addressError = $state('');
 	let scanning = $state(canScan && params.has('scan'));
 	let reviewing = $state(false);
-	let password = $state('');
-	let working = $state(false);
-	let failure = $state('');
 
 	const status = $derived(app.status);
 	const decimal = $derived(settings.stored.decimal);
@@ -95,20 +94,10 @@
 		if (ready) reviewing = true;
 	}
 
-	async function send(event: SubmitEvent) {
-		event.preventDefault();
-		if (working || amount === null) return;
-		working = true;
-		failure = '';
-		try {
-			const id = await app.call('send', password, to, amount);
-			await goto(`${resolve('/app/transaksi')}?id=${id}`, { replaceState: true });
-		} catch (error) {
-			failure = explain((error as Error).message);
-		} finally {
-			working = false;
-			password = '';
-		}
+	async function send(key: Key) {
+		if (amount === null) return;
+		const id = await app.call('send', key, to, amount);
+		await goto(`${resolve('/app/transaksi')}?id=${id}`, { replaceState: true });
 	}
 </script>
 
@@ -232,24 +221,8 @@
 			</Fact>
 		</Group>
 		{#if status.peers === 0}<Note>{t().send.offline}</Note>{/if}
-		<form class="stack" onsubmit={send}>
-			<div>
-				<label class="label" for="password">{t().common.password}</label>
-				<input
-					id="password"
-					class="field"
-					type="password"
-					autocomplete="current-password"
-					required
-					bind:value={password}
-				/>
-				{#if failure}<p class="error" role="alert">{failure}</p>{/if}
-			</div>
-			<button class="button" disabled={working || !password}>
-				{working ? t().send.working : t().send.confirm}
-			</button>
-			<p class="small muted center">{t().send.final}</p>
-		</form>
+		<Unlock submit={t().send.confirm} working={t().send.working} onunlock={send} />
+		<p class="small muted center">{t().send.final}</p>
 	</Dialog>
 {/if}
 
@@ -375,6 +348,30 @@
 		display: flex;
 		justify-content: space-between;
 		font-size: 14px;
+	}
+
+	/* All keys have to fit on short phones as well */
+	@media (max-height: 720px) {
+		.amount {
+			margin-top: -14px;
+			padding-top: 0;
+		}
+
+		.value input {
+			font-size: 32px;
+		}
+
+		.shares {
+			margin-top: 0;
+		}
+
+		.keys button {
+			min-height: 40px;
+		}
+
+		.fee {
+			margin: -8px 0 -4px;
+		}
 	}
 
 	.review-head {

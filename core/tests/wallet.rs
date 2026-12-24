@@ -9,7 +9,7 @@ use fips204::{
 use kisi_core::{
     Address,
     crypto::{PublicKey, sha3_256},
-    wallet::{Account, PhraseError, SeedPhrase, Vault, VaultError, VaultRandomness},
+    wallet::{Account, PasskeySecret, PhraseError, SeedPhrase, Vault, VaultError, VaultRandomness},
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -176,6 +176,41 @@ fn a_vault_opens_only_with_its_password() {
         Some(VaultError::Malformed)
     );
     assert_eq!(Vault::decode(&[]).err(), Some(VaultError::Malformed));
+}
+
+#[test]
+fn a_passkey_always_gives_the_same_wallet() {
+    let passkey = PasskeySecret::new(&[7; 32]);
+    let phrase = passkey.phrase();
+    assert_eq!(
+        words(&phrase),
+        "hidden outdoor suffer school enroll globe birth uncle drill antenna glide crumble dizzy vast worth addict win error child pledge oil cart minute lion"
+    );
+    // The words alone are enough, without the passkey
+    let typed = SeedPhrase::parse(&words(&phrase)).unwrap();
+    let address = Account::new(&phrase, 0, 0).address();
+    assert_eq!(Account::new(&typed, 0, 0).address(), address);
+    let other = PasskeySecret::new(&[8; 32]);
+    assert_ne!(words(&other.phrase()), words(&phrase));
+
+    // A wallet from elsewhere can also be locked with a passkey
+    let randomness = VaultRandomness {
+        salt: [1; 16],
+        nonce: [2; 24],
+    };
+    let vault = Vault::seal_for_passkey(&zero_phrase(), &passkey, randomness).unwrap();
+    let bytes = vault.encode();
+    assert_eq!(
+        hex(&bytes),
+        "01080000000100000001010101010101010101010101010101020202020202020202020202020202020202020202020202840225636364c9cac9c541dc2288ad6231d4fc262377914e84d42cffbf9b91b2dd2dd48bb5f724eac1e2261500e26180"
+    );
+    let vault = Vault::decode(&bytes).unwrap();
+    let opened = vault.open(&passkey.vault_password()).unwrap();
+    assert_eq!(words(&opened), words(&zero_phrase()));
+    assert_eq!(
+        vault.open(&other.vault_password()).err(),
+        Some(VaultError::WrongPassword)
+    );
 }
 
 #[test]

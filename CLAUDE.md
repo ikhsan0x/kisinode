@@ -17,6 +17,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - `net/` and `chain/` open no sockets and read no clock or random numbers. Test protocol changes with the simulations in `chain/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
 - The browser node writes each step to IndexedDB in one transaction and stops writing after the first failure. Never let it skip changes.
 - Use Bun for everything in `web/`, never Node.js or npm. `wrangler dev` does not work in Bun, so `web/scripts/serve.ts` starts Cloudflare's runtime directly.
+- A passkey wallet is derived from the input `KISI-v1/passkey` in `web/src/lib/passkey.ts` and the tags in `core/src/wallet/passkey.rs`. Changing either one locks people out of their wallets.
 - The browser worker reports to the page only from its timer. Reporting for every message made catching up three times slower.
 - Texts of the web app live in `web/src/lib/i18n/`, in Indonesian and English. Change both.
 - `web/static/network.json` holds the genesis of the live test network. Changing the genesis wipes the balance of everybody.

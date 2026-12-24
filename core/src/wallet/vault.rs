@@ -7,7 +7,7 @@ use chacha20poly1305::{
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
-use super::SeedPhrase;
+use super::{PasskeySecret, SeedPhrase};
 
 /// Shortest password a new vault accepts.
 pub const MIN_PASSWORD_CHARS: usize = 8;
@@ -48,6 +48,11 @@ impl Cost {
         memory_kib: 64 * 1024,
         passes: 3,
     };
+    /// For secrets that nobody can guess, where stretching only costs time.
+    const NONE: Self = Self {
+        memory_kib: 8,
+        passes: 1,
+    };
     /// Keeps a manipulated file from freezing the app or exhausting memory.
     const MAX: Self = Self {
         memory_kib: 256 * 1024,
@@ -86,6 +91,15 @@ impl Vault {
             return Err(VaultError::PasswordTooShort);
         }
         Self::seal_with_cost(phrase, password, randomness, Cost::DEFAULT)
+    }
+
+    /// Encrypts `phrase` so that [`PasskeySecret::vault_password`] opens it. Fast.
+    pub fn seal_for_passkey(
+        phrase: &SeedPhrase,
+        passkey: &PasskeySecret,
+        randomness: VaultRandomness,
+    ) -> Result<Self, VaultError> {
+        Self::seal_with_cost(phrase, &passkey.vault_password(), randomness, Cost::NONE)
     }
 
     fn seal_with_cost(

@@ -1,4 +1,14 @@
 /** Mirrors the views in wasm/src/node.rs. Amounts are strings in KISI. */
+import type { WalletPasskey } from './storage';
+
+/** What opens the wallet: its password, or the secret of its passkey. */
+export type Key = string | Uint8Array;
+
+export interface WalletInfo {
+	address: string;
+	/** Missing if the wallet has a password. */
+	passkey?: WalletPasskey;
+}
 
 export interface Status {
 	network: string;
@@ -9,10 +19,14 @@ export interface Status {
 	firstBlock: number;
 	bestHeight: number;
 	peers: number;
+	/** Milliseconds until a peer answers. Missing until it was measured. */
+	latencies: [peer: number, ms: number][];
 	syncing: boolean;
 	waiting: number;
 	/** Changes whenever the history does. */
 	historyVersion: number;
+	/** Unix time of slot 0, in seconds. */
+	startTime: number;
 	slotSeconds: number;
 	maxBlockLen: number;
 	gasLimit: number;
@@ -58,15 +72,43 @@ export interface TransactionView {
 export interface BlockDetails {
 	height: number;
 	id: string;
+	slot: number;
 	time: number;
 	parent: string;
 	stateRoot: string;
+	transactionsRoot: string;
+	witnessRoot: string;
+	signature: string;
 	proposer: string;
 	bytes: number;
 	gasUsed: number;
 	baseFee: string;
 	fees: string;
+	/** Parts of the fees. */
+	proposerFees: string;
+	communityFees: string;
+	/** Sum of what the transactions have moved. */
+	value: string;
 	transactions: TransactionView[];
+}
+
+/** Prices are per gas. */
+export interface TransactionDetails extends TransactionView {
+	chainId: number;
+	bytes: number;
+	gasUsed: number;
+	gasLimit: number;
+	maxFee: string;
+	maxTip: string;
+	/** Missing while the transaction waits, like the next two. */
+	baseFee: string | null;
+	slot: number | null;
+	/** Place in the block, counted from 1, and the number of transactions there. */
+	position: [place: number, count: number] | null;
+	/** Missing if the block is no longer on this device. */
+	signature: string | null;
+	/** Only the first transaction of an account brings its key. */
+	publicKey: string | null;
 }
 
 export interface AccountView {
@@ -105,25 +147,30 @@ export interface ValidatorView {
 
 /** What the page can ask the worker to do. Every call may fail with a code. */
 export interface NodeApi {
-	/** Opens the storage. Resolves to the address, if there is a wallet. */
-	open(genesis: string): string | null;
+	/** Opens the storage. Resolves to the wallet, if there is one. */
+	open(genesis: string): WalletInfo | null;
 	newPhrase(): string;
 	checkPhrase(words: string): void;
 	suggestWords(prefix: string): string[];
 	/** Encrypts and stores the words, and starts the node. */
-	createWallet(words: string, password: string): string;
-	revealPhrase(password: string): string;
-	changePassword(old: string, password: string): void;
-	/** The encrypted wallet file, as the command line wallet uses it. */
-	exportWallet(): Uint8Array;
+	createWallet(words: string, password: string): WalletInfo;
+	/** The same with the words that belong to a passkey. */
+	createWithPasskey(id: Uint8Array<ArrayBuffer>, secret: Uint8Array): WalletInfo;
+	revealPhrase(key: Key): string;
+	/** Locks the wallet with a new password, or with a passkey. */
+	changePassword(old: Key, password: string): WalletInfo;
+	changeToPasskey(old: Key, id: Uint8Array<ArrayBuffer>, secret: Uint8Array): WalletInfo;
+	/** The encrypted wallet file, as the command line wallet uses it. A wallet
+	 * with a passkey needs a password for the file. */
+	exportWallet(fresh?: { key: Key; password: string }): Uint8Array;
 	/** Deletes the wallet and the chain from this browser. */
 	deleteWallet(): void;
 
 	checkAddress(address: string): void;
-	send(password: string, to: string, amount: string): string;
+	send(key: Key, to: string, amount: string): string;
 	blocks(before: number, limit: number): BlockView[];
 	block(height: number): BlockDetails | null;
-	transaction(id: string): TransactionView | null;
+	transaction(id: string): TransactionDetails | null;
 	account(address: string): AccountView;
 	/** The newest ones, or the newest from or to an address. */
 	transactions(address: string | undefined, limit: number): TransactionView[];

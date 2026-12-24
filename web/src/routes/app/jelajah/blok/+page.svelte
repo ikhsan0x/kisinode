@@ -12,7 +12,7 @@
 	const found = latest(() => app.call('blocks', Number.MAX_SAFE_INTEGER, limit));
 </script>
 
-<Page title={t().explore.latestBlocks} back={resolve('/app/jelajah')} wide>
+<Page title={t().explore.latestBlocks} back={resolve('/app/jelajah')} tab="explore">
 	{#if found.value?.length}
 		<Group>
 			{#each found.value as block (block.height)}

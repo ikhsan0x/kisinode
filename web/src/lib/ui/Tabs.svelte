@@ -24,10 +24,7 @@
 
 <style>
 	nav {
-		position: sticky;
-		bottom: 0;
 		display: flex;
-		justify-content: center;
 		padding: 0 8px env(safe-area-inset-bottom);
 		border-top: 1px solid var(--line);
 		background: var(--panel);
@@ -35,7 +32,6 @@
 
 	a {
 		flex: 1;
-		max-width: 120px;
 		display: flex;
 		flex-direction: column;
 		align-items: center;

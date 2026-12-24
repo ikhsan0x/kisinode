@@ -30,7 +30,9 @@ const TRANSACTION_TIMEOUT_MS: u64 = 5_000;
 /// How long a peer may take for a block it claims to have. A 100 KB block needs
 /// up to 5 seconds on a very bad connection, see docs/PHASE-0B.md.
 const ANSWER_TIMEOUT_MS: u64 = 10_000;
-const PING_AFTER_MS: u64 = 20_000;
+/// Shows that a peer is alive, and how long messages take. Proxies also close
+/// connections that are silent for about a minute.
+const PING_EVERY_MS: u64 = 10_000;
 const DEAD_AFTER_MS: u64 = 60_000;
 
 /// Names one connection. Never reused.
@@ -137,7 +139,11 @@ struct Peer {
     known: BTreeSet<Hash>,
     connected_at: u64,
     last_heard: u64,
-    pinged: bool,
+    next_ping: u64,
+    /// When the ping was sent that has no answer yet.
+    ping_sent: Option<u64>,
+    /// Milliseconds that the last ping took, there and back.
+    latency: Option<u64>,
     bad_transactions: u32,
     bad_since: u64,
 }
@@ -204,6 +210,13 @@ impl Engine {
         self.peers.values().filter(|p| p.node.is_some()).count()
     }
 
+    /// Milliseconds that a message to each peer and its answer take together.
+    /// Leaves out peers that were not measured yet.
+    pub fn latencies(&self) -> impl Iterator<Item = (PeerId, u64)> {
+        let peers = self.peers.iter();
+        peers.filter_map(|(id, peer)| Some((*id, peer.latency?)))
+    }
+
     /// Whether some peer has blocks that this node lacks. A validator must not
     /// propose then, because its block would start another branch.
     pub fn is_behind(&self, chain: &impl Chain) -> bool {
@@ -235,7 +248,9 @@ impl Engine {
             known: BTreeSet::new(),
             connected_at: now,
             last_heard: now,
-            pinged: false,
+            next_ping: now,
+            ping_sent: None,
+            latency: None,
             bad_transactions: 0,
             bad_since: now,
         };
@@ -272,7 +287,6 @@ impl Engine {
         // Messages may still arrive after the engine has dropped a peer
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.last_heard = now;
-            peer.pinged = false;
             let result = Message::decode(bytes)
                 .ok_or_else(|| misbehaved("unreadable message"))
                 .and_then(|message| self.handle(id, message, chain, now));
@@ -294,8 +308,9 @@ impl Engine {
             let waited = now.saturating_sub(peer.connected_at);
             if silence > DEAD_AFTER_MS || (peer.node.is_none() && waited > HELLO_TIMEOUT_MS) {
                 late.insert(*id);
-            } else if silence > PING_AFTER_MS && !peer.pinged {
-                peer.pinged = true;
+            } else if peer.node.is_some() && peer.ping_sent.is_none() && now >= peer.next_ping {
+                peer.next_ping = now + PING_EVERY_MS;
+                peer.ping_sent = Some(now);
                 self.output.push(Output::Send(*id, Message::Ping));
             }
             let recovered = now.saturating_sub(peer.bad_since) / 1_000;
@@ -359,7 +374,12 @@ impl Engine {
         match message {
             Message::Hello(_) => unreachable!("handled above"),
             Message::Ping => self.send(id, Message::Pong),
-            Message::Pong => {}
+            Message::Pong => {
+                let peer = self.peer(id);
+                if let Some(sent) = peer.ping_sent.take() {
+                    peer.latency = Some(now.saturating_sub(sent));
+                }
+            }
             Message::GetBlocks { from, count } => {
                 let end = from.saturating_add(count.min(BATCH).into());
                 for height in from..end {

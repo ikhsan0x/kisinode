@@ -6,10 +6,10 @@ use kisi_chain::{
     genesis_file, hex, suggested_fee, transfer, transfer_gas, unhex,
 };
 use kisi_core::{
-    Action, Address, Amount, TransactionBody,
+    Action, Address, Amount, Transaction, TransactionBody,
     block::Block,
-    crypto::Hash,
-    ledger::InvalidTransaction,
+    crypto::{Hash, PublicKey, Signature},
+    ledger::{InvalidTransaction, intrinsic_gas, split_fees},
     wallet::{Account, SeedPhrase},
 };
 use kisi_net::{DisconnectReason, Engine, Output, PeerId};
@@ -58,10 +58,14 @@ struct Status {
     /// Highest block that a connected node has.
     best_height: u64,
     peers: usize,
+    /// Peer and milliseconds until it answers.
+    latencies: Vec<(PeerId, u64)>,
     syncing: bool,
     waiting: usize,
     /// Changes whenever `history` does.
     history_version: u64,
+    /// Unix time of slot 0, in seconds.
+    start_time: u64,
     slot_seconds: u64,
     max_block_len: u32,
     gas_limit: u64,
@@ -98,14 +102,23 @@ struct BlockView {
 struct BlockDetails {
     height: u64,
     id: String,
+    slot: u64,
     time: u64,
     parent: String,
     state_root: String,
+    transactions_root: String,
+    witness_root: String,
+    signature: String,
     proposer: String,
     bytes: usize,
     gas_used: u64,
     base_fee: String,
     fees: String,
+    /// Parts of the fees.
+    proposer_fees: String,
+    community_fees: String,
+    /// Sum of what the transactions have moved.
+    value: String,
     transactions: Vec<TransactionView>,
 }
 
@@ -125,6 +138,30 @@ struct TransactionView {
     /// Both are only known once the transaction is in a block.
     fee: Option<String>,
     gas_price: Option<String>,
+}
+
+/// Everything that is known about one transaction.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransactionDetails {
+    #[serde(flatten)]
+    view: TransactionView,
+    chain_id: u64,
+    /// Encoded size.
+    bytes: usize,
+    gas_used: u64,
+    gas_limit: u64,
+    max_fee: String,
+    max_tip: String,
+    /// Of the block, like the next two.
+    base_fee: Option<String>,
+    slot: Option<u64>,
+    /// Place in the block, counted from 1, and the number of transactions there.
+    position: Option<(usize, usize)>,
+    /// Missing if the block is no longer on this device.
+    signature: Option<String>,
+    /// Only the first transaction of an account brings its key.
+    public_key: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -307,9 +344,11 @@ impl WebNode {
             first_block: node.store().first_block().map_err(storage_error)?,
             best_height: self.engine.best_height().max(tip.height),
             peers: self.engine.peer_count(),
+            latencies: self.engine.latencies().collect(),
             syncing: self.is_syncing(),
             waiting: node.waiting(),
             history_version: node.store().own_version(),
+            start_time: genesis.start_time,
             slot_seconds: genesis.rules.slot_seconds,
             max_block_len: genesis.rules.max_block_len,
             gas_limit: genesis.rules.gas_limit,
@@ -439,18 +478,31 @@ impl WebNode {
         let block = block.map_err(storage_error)?;
         json(&block.map(|block| {
             let header = &block.header;
-            let summary = BlockSummary::of(&block, &self.node.genesis().rules);
+            let rules = &self.node.genesis().rules;
+            let summary = BlockSummary::of(&block, rules);
+            let (community, proposer) = split_fees(rules, summary.fees).unwrap_or_default();
+            let values = block.transactions.iter().map(|tx| tx.body.action.value());
+            let value = values.fold(Amount::ZERO, |sum, value| {
+                sum.checked_add(value).unwrap_or(sum)
+            });
             BlockDetails {
                 height: header.height,
                 id: hex(&header.id()),
+                slot: header.slot,
                 time: self.node.genesis().slot_time(header.slot),
                 parent: hex(&header.parent),
                 state_root: hex(&header.state_root),
+                transactions_root: hex(&header.transactions_root),
+                witness_root: hex(&header.witness_root),
+                signature: signature_hex(&block.signature),
                 proposer: header.proposer.to_string(),
                 bytes: summary.bytes,
                 gas_used: header.gas_used,
                 base_fee: header.base_fee.to_string(),
                 fees: summary.fees.to_string(),
+                proposer_fees: proposer.to_string(),
+                community_fees: community.to_string(),
+                value: value.to_string(),
                 transactions: self.transactions_of(&block),
             }
         }))
@@ -474,7 +526,7 @@ impl WebNode {
     /// user. `null` if there is none.
     pub fn transaction(&self, id: &str) -> Result<String, JsError> {
         let Some(id) = unhex::<32>(id) else {
-            return json(&None::<TransactionView>);
+            return json(&None::<TransactionDetails>);
         };
         json(&self.find_transaction(&id).map_err(storage_error)?)
     }
@@ -546,7 +598,7 @@ impl WebNode {
     fn account_with(
         &self,
         phrase: &SeedPhrase,
-        key: Option<&kisi_core::crypto::PublicKey>,
+        key: Option<&PublicKey>,
     ) -> Result<Account, JsError> {
         let mut accounts = (0..=MAX_ROTATIONS).map(|n| Account::new(phrase, 0, n));
         accounts
@@ -556,15 +608,10 @@ impl WebNode {
     }
 
     fn transactions_of(&self, block: &Block) -> Vec<TransactionView> {
-        let transactions = block.transactions.iter().map(|tx| {
-            let place = Place {
-                height: block.header.height,
-                slot: block.header.slot,
-                base_fee: block.header.base_fee,
-                len: tx.encode().len(),
-            };
-            self.describe(&tx.body, Some(place))
-        });
+        let transactions = block
+            .transactions
+            .iter()
+            .map(|tx| self.describe(&tx.body, Some(place_in(block, tx))));
         transactions.collect()
     }
 
@@ -590,25 +637,69 @@ impl WebNode {
         }
     }
 
-    fn find_transaction(&self, id: &Hash) -> anyhow::Result<Option<TransactionView>> {
-        let own = self.node.store().own_transactions()?;
-        if let Some(own) = own.iter().find(|own| own.body.id() == *id) {
-            return Ok(Some(self.describe(&own.body, Some(place_of(own)))));
-        }
+    fn find_transaction(&self, id: &Hash) -> anyhow::Result<Option<TransactionDetails>> {
         if let Some(tx) = self.node.waiting_transaction(id) {
-            return Ok(Some(self.describe(&tx.body, None)));
+            return Ok(Some(self.details(tx, None)));
         }
-        for height in (1..=self.node.tip().height).rev() {
+        let own = self.node.store().own_transactions()?;
+        let own = own.iter().find(|own| own.body.id() == *id);
+        // Blocks on this device tell more than the notes about own transactions
+        let heights = match own {
+            Some(own) => own.height..=own.height,
+            None => self.node.store().first_block()?..=self.node.tip().height,
+        };
+        for height in heights.rev() {
             let Some(block) = self.node.store().block(height)? else {
                 break;
             };
             let position = block.transactions.iter().position(|tx| tx.body.id() == *id);
             if let Some(position) = position {
-                let mut transactions = self.transactions_of(&block);
-                return Ok(Some(transactions.swap_remove(position)));
+                let tx = &block.transactions[position];
+                let mut details = self.details(tx, Some(place_in(&block, tx)));
+                details.position = Some((position + 1, block.transactions.len()));
+                return Ok(Some(details));
             }
         }
-        Ok(None)
+        Ok(own.map(|own| self.body_details(&own.body, own.len as usize, Some(place_of(own)))))
+    }
+
+    fn details(&self, tx: &Transaction, place: Option<Place>) -> TransactionDetails {
+        TransactionDetails {
+            signature: Some(signature_hex(&tx.signature)),
+            public_key: tx.public_key.as_ref().map(key_hex),
+            ..self.body_details(&tx.body, tx.encode().len(), place)
+        }
+    }
+
+    fn body_details(
+        &self,
+        body: &TransactionBody,
+        len: usize,
+        place: Option<Place>,
+    ) -> TransactionDetails {
+        TransactionDetails {
+            view: self.describe(body, place),
+            chain_id: body.chain_id,
+            bytes: len,
+            gas_used: intrinsic_gas(&self.node.genesis().rules, len),
+            gas_limit: body.gas_limit,
+            max_fee: body.max_fee_per_gas.to_string(),
+            max_tip: body.max_tip_per_gas.to_string(),
+            base_fee: place.map(|at| at.base_fee.to_string()),
+            slot: place.map(|at| at.slot),
+            position: None,
+            signature: None,
+            public_key: None,
+        }
+    }
+}
+
+fn place_in(block: &Block, tx: &Transaction) -> Place {
+    Place {
+        height: block.header.height,
+        slot: block.header.slot,
+        base_fee: block.header.base_fee,
+        len: tx.encode().len(),
     }
 }
 
@@ -619,6 +710,14 @@ fn place_of(own: &OwnTransaction) -> Place {
         base_fee: own.base_fee,
         len: own.len as usize,
     }
+}
+
+fn signature_hex(Signature::MlDsa44(bytes): &Signature) -> String {
+    hex(&bytes[..])
+}
+
+fn key_hex(PublicKey::MlDsa44(bytes): &PublicKey) -> String {
+    hex(&bytes[..])
 }
 
 fn output_to_js(output: Output) -> Array {

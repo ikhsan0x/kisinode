@@ -23,7 +23,7 @@
 	const contact = $derived(settings.nameOf(address));
 </script>
 
-<Page title={t().address.title} back={resolve('/app/jelajah')} wide>
+<Page title={t().address.title} back={resolve('/app/jelajah')} tab="explore">
 	{#if account.value}
 		<section class="card">
 			<AddressText {address} />

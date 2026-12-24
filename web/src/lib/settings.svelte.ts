@@ -15,6 +15,8 @@ interface Stored {
 	onMap: boolean;
 	notifyReceived: boolean;
 	notifyIncluded: boolean;
+	/** Whether the words of this wallet were shown at least once. */
+	wordsSeen: boolean;
 	contacts: Contact[];
 }
 
@@ -29,6 +31,7 @@ const DEFAULTS: Stored = {
 	onMap: false,
 	notifyReceived: false,
 	notifyIncluded: false,
+	wordsSeen: false,
 	contacts: []
 };
 

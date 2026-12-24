@@ -319,6 +319,29 @@ fn grow(network: &mut Network, blocks: u64) {
 }
 
 #[test]
+fn measures_how_long_every_peer_takes_to_answer() {
+    let mut network = Network::new(3, 1);
+    network.connect(0, 1);
+    network.connect(0, 2);
+    network.run(2_000);
+    let measured: Vec<_> = network.members[0].engine.latencies().collect();
+    let links: Vec<_> = network.members[0].links.keys().copied().collect();
+    assert_eq!(
+        measured.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        links
+    );
+    // One way takes 20 to 199 ms
+    for (_, latency) in measured {
+        assert!((40..400).contains(&latency), "{latency}");
+    }
+    // Measures again, but not all the time
+    network.run(20_000);
+    assert_eq!(network.sent("Ping"), 2 * 4 * 3);
+    network.cut(0, 1);
+    assert_eq!(network.members[0].engine.latencies().count(), 1);
+}
+
+#[test]
 fn a_new_node_downloads_the_whole_chain() {
     let mut network = Network::new(1, 1);
     grow(&mut network, 50);

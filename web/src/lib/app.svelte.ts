@@ -3,7 +3,17 @@ import { loadConfig, type NetworkConfig } from './config';
 import { formatAmount, nameOf } from './format';
 import { t } from './i18n/index.svelte';
 import { Links, type LinkInfo } from './net/links';
-import type { NodeApi, NodeMethod, Request, Status, TransactionView, WorkerEvent } from './node/types';
+import type { WalletPasskey } from './node/storage';
+import type {
+	NodeApi,
+	NodeMethod,
+	Request,
+	Status,
+	TransactionView,
+	WalletInfo,
+	WorkerEvent
+} from './node/types';
+import type { Passkey } from './passkey';
 import { settings } from './settings.svelte';
 
 export type Phase =
@@ -27,6 +37,8 @@ interface Waiting {
 class App {
 	phase = $state<Phase>('loading');
 	address = $state('');
+	/** Opens the wallet. Missing if it has a password. */
+	passkey = $state.raw<WalletPasskey>();
 	status = $state.raw<Status>();
 	slots = $state('');
 	history = $state.raw<TransactionView[]>([]);
@@ -71,8 +83,8 @@ class App {
 			this.worker = new Worker(new URL('./node/worker.ts', import.meta.url), { type: 'module' });
 			this.worker.onmessage = ({ data }: MessageEvent<WorkerEvent>) => this.heard(data);
 			this.worker.onerror = () => this.crash();
-			const address = await this.call('open', JSON.stringify(this.config.genesis));
-			if (address) this.enter(address);
+			const wallet = await this.call('open', JSON.stringify(this.config.genesis));
+			if (wallet) this.enter(wallet);
 			else this.phase = 'welcome';
 		} catch (error) {
 			console.error(error);
@@ -97,8 +109,9 @@ class App {
 		});
 	}
 
-	private enter(address: string): void {
+	private enter({ address, passkey }: WalletInfo): void {
 		this.address = address;
+		this.passkey = passkey;
 		this.startedAt = Date.now() / 1000;
 		this.phase = 'ready';
 	}
@@ -179,7 +192,28 @@ class App {
 
 	async createWallet(words: string, password: string): Promise<void> {
 		this.enter(await this.call('createWallet', words, password));
-		// Otherwise the browser may delete everything when space runs out
+		this.persist();
+	}
+
+	/** Creates the wallet of a passkey, or restores it on another device. */
+	async createWithPasskey({ id, secret }: Required<Passkey>): Promise<string> {
+		this.enter(await this.call('createWithPasskey', id, secret));
+		this.persist();
+		return this.address;
+	}
+
+	/** Changes what opens the wallet. */
+	async changePassword(...args: Parameters<NodeApi['changePassword']>): Promise<void> {
+		this.passkey = (await this.call('changePassword', ...args)).passkey;
+	}
+
+	async changeToPasskey(...args: Parameters<NodeApi['changeToPasskey']>): Promise<string> {
+		this.passkey = (await this.call('changeToPasskey', ...args)).passkey;
+		return this.address;
+	}
+
+	/** Otherwise the browser may delete everything when space runs out. */
+	private persist(): void {
 		void navigator.storage?.persist?.();
 	}
 
@@ -190,6 +224,8 @@ class App {
 		this.status = undefined;
 		this.history = [];
 		this.address = '';
+		this.passkey = undefined;
+		settings.set({ wordsSeen: false });
 		this.phase = 'welcome';
 	}
 

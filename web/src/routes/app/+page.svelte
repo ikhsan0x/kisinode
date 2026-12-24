@@ -28,6 +28,7 @@
 {#snippet header()}
 	<img src={logo} alt="" width="28" height="28" />
 	<h1>Kisinode</h1>
+	<span class="quantum">Post Quantum</span>
 	<span class="network small">{t().common.testNetwork}</span>
 {/snippet}
 
@@ -110,6 +111,16 @@
 	</section>
 
 	{#if app.storageFailed}<Note>{t().home.storageFailed}</Note>{/if}
+	{#if app.passkey?.holdsWallet && !settings.stored.wordsSeen}
+		<a class="card backup" href={resolve('/app/setelan/kata')}>
+			<Icon name="key" />
+			<span>
+				<b>{t().passkey.backupTitle}</b>
+				<span class="small muted">{t().passkey.backupText}</span>
+			</span>
+			<Icon name="next" size={18} />
+		</a>
+	{/if}
 
 	{#if app.history.length > 0}
 		<Group title={t().home.latest} {aside}>
@@ -138,12 +149,50 @@
 		font-weight: 600;
 	}
 
+	.quantum {
+		flex: none;
+		margin-left: 8px;
+		padding: 1px 6px;
+		border: 1px solid var(--mine);
+		border-radius: 6px;
+		font-size: 11px;
+		font-weight: 600;
+		white-space: nowrap;
+	}
+
+	.backup {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		color: var(--text);
+		text-decoration: none;
+	}
+
+	.backup > span {
+		flex: 1;
+	}
+
+	.backup b {
+		display: block;
+		font-weight: 600;
+	}
+
 	.network {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		margin-left: auto;
 		padding: 3px 9px;
 		border-radius: 7px;
 		background: var(--cell);
 		color: var(--muted);
+	}
+
+	@media (max-width: 350px) {
+		.network {
+			visibility: hidden;
+		}
 	}
 
 	.network + :global(.actions) {

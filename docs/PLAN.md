@@ -213,11 +213,28 @@ Kode: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `c
 ### Wallet
 
 - Seed phrase 24 kata Inggris (BIP-39). Semua kunci diturunkan darinya, jadi 24 kata itu adalah backup yang lengkap, termasuk kunci hasil rotasi.
+- **Passkey (web).** Wallet bisa dibuat tanpa password. 24 katanya diturunkan dari rahasia 32 byte di dalam passkey: `SHA3-256(tag, keluaran PRF)`. Lihat [Passkey](#passkey) di bawah.
 - Penurunan kunci: `SHA3-256(tag, seed BIP-39, sig_type, nomor akun, nomor rotasi)`. Tidak ada penurunan dari public key seperti BIP-32, karena ML-DSA tidak mendukungnya dengan aman. Akibatnya kata yang sama **tidak** membuka akun di wallet blockchain lain, dan sebaliknya.
 - Brankas (web dan ekspor file): Argon2id 64 MiB, 3 putaran, lalu XChaCha20-Poly1305. Password minimal 8 karakter. Biaya Argon2 tersimpan di brankas, sehingga bisa dinaikkan nanti tanpa merusak brankas lama.
 - Android: kunci dibungkus Keystore (Tahap 3).
 
 `core/` tidak pernah membaca jam atau angka acak. Nilai seperti itu diberikan pemanggil, supaya hasilnya sama di semua target.
+
+### Passkey
+
+Passkey memberi 32 byte rahasia lewat ekstensi PRF dari WebAuthn, dan hanya setelah pemiliknya mengonfirmasi dengan sidik jari, wajah, atau PIN. Rahasianya sama di setiap perangkat yang mendapat salinan passkey itu.
+
+| Cara | Asal 24 kata | Di perangkat baru |
+|---|---|---|
+| Buat wallet dengan passkey | Diturunkan dari passkey | Pilih "Masuk dengan passkey", atau ketik 24 kata |
+| Beralih dari password ke passkey | Sudah ada sebelumnya | Tetap 24 kata. Passkey hanya membuka wallet di browser itu |
+
+- **Cloud-nya milik penyimpan passkey** (iCloud Keychain, Google Password Manager, atau pengelola password lain). Kisinode tidak menyimpan apa pun di server.
+- **24 kata tetap cadangan utama.** Passkey yang terhapus tidak bisa dibuat ulang. Karena itu beranda mengingatkan sampai kata-katanya pernah dibuka.
+- **Tahan kuantum.** PRF adalah HMAC-SHA-256. Tanda tangan passkey (ES256) tidak tahan kuantum, tetapi tidak dipakai untuk apa pun di sini. Enkripsi sinkronisasi di pihak Apple atau Google di luar kendali kita.
+- Masukan PRF (`KISI-v1/passkey`) dan cara penurunannya **tidak boleh berubah**. Nilainya dikunci di `core/tests/wallet.rs`, dan sudah dicocokkan dengan implementasi Python terpisah.
+- Byte pertama user id passkey membedakan kedua cara di tabel, supaya passkey yang hanya pembuka tidak menghasilkan wallet kosong yang membingungkan.
+- Dukungan PRF bergantung pada browser **dan** penyimpan passkey. Kalau tidak ada, aplikasi menyarankan 24 kata.
 
 ## 7. Tokenomics
 
@@ -403,7 +420,7 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 - Validator dipasang dari `deploy/Dockerfile` dan dikunci ke satu commit, jadi push ke repo tidak memulainya ulang.
 - Node kedua memakai image yang sama dengan perintah `join-network`. Ia menyimpan semua blok dan menerima browser, tetapi tidak punya kunci validator. Kalau validator mati, rantai tetap bisa dibaca dari sini, tetapi blok baru tetap berhenti. Build-nya hanya dimulai dengan tangan.
 - Tiap host menulis alamat asli pengunjung di header yang berbeda: Railway `X-Real-IP`, Northflank `X-Envoy-External-Address`. Pilih dengan `--behind-proxy=HEADER`, dan pastikan host itu menimpa nilai kiriman pengunjung.
-- **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase.
+- **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase. Passkey terikat lebih kuat lagi: di domain baru passkey lama tidak bisa dipakai sama sekali, sehingga hanya 24 kata yang menolong.
 - Satu transaksi menulis 3-4 baris di D1 (tabel dan indeks), jadi paket gratis cukup untuk ±25-33 ribu transaksi per hari. Di atas itu perlu Workers Paid ($5/bulan).
 
 ### Memindahkan validator ke VPS
@@ -513,6 +530,9 @@ Design layar untuk web dan APK sudah disetujui. Yang perlu diingat saat membuatn
 - **Tab utama:** Beranda, Peta, Node, Jelajah. Pengaturan ada di pojok kanan atas.
 - **Peta node** hanya sampai tingkat kota dan hanya memuat node yang mengizinkan. Pengaturannya **mati sejak awal**.
 - **Koin uji** diambil sekali sehari dari kas komunitas (Tahap 5).
+- **Menu bawah** ada di semua halaman setelah wallet dibuat, dan lebar semua halaman sama (480 px), termasuk explorer.
+- **Hitung mundur** saat mengirim dihitung dari jadwal slot berikutnya ditambah 1 detik perjalanan, dan ditambah satu slot untuk setiap blok penuh yang mengantre di depan.
+- **Kecepatan node** adalah waktu bolak-balik Ping dan Pong di protokol, diukur tiap 10 detik.
 - **Tema** gelap, terang, atau ikut perangkat. **Bahasa** Indonesia dan Inggris; 24 kata rahasia selalu Inggris.
 - **Ganti kunci** tidak menolong jika 24 kata yang bocor, karena kunci baru diturunkan dari kata yang sama. Tampilan harus menyarankan wallet baru.
 - **Pembaruan di dalam aplikasi** hanya untuk APK yang diunduh langsung. Versi Play Store diperbarui lewat Play.

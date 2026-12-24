@@ -8,12 +8,24 @@ import init, {
 	checkPhrase,
 	newPhrase,
 	openPhrase,
+	passkeyPassword,
+	passkeyPhrase,
 	phraseAddress,
+	sealForPasskey,
 	sealPhrase,
 	suggestWords
 } from '../wasm/kisi';
 import { Storage, type Entry, type StoredWallet } from './storage';
-import type { NodeApi, NodeMethod, Request, Status, TransactionView, WorkerEvent } from './types';
+import type {
+	Key,
+	NodeApi,
+	NodeMethod,
+	Request,
+	Status,
+	TransactionView,
+	WalletInfo,
+	WorkerEvent
+} from './types';
 
 const TICK_MS = 200;
 /** While catching up, the history can change thousands of times. */
@@ -154,13 +166,33 @@ function vault(): Uint8Array {
 	return wallet.vault;
 }
 
-async function store(words: string, password: string): Promise<StoredWallet> {
-	const stored = {
+/** The password that opens the vault. */
+const passwordOf = (key: Key) => (typeof key === 'string' ? key : passkeyPassword(key));
+
+/** Encrypts the words again and replaces the wallet on the disk. */
+async function store(words: string, lock: string | [id: Uint8Array<ArrayBuffer>, secret: Uint8Array]): Promise<WalletInfo> {
+	const stored: StoredWallet = {
 		address: phraseAddress(words),
-		vault: sealPhrase(words, password, random(40))
+		vault:
+			typeof lock === 'string'
+				? sealPhrase(words, lock, random(40))
+				: sealForPasskey(words, lock[1], random(40))
 	};
+	if (typeof lock !== 'string') {
+		stored.passkey = { id: lock[0], holdsWallet: passkeyPhrase(lock[1]) === words };
+	}
 	await storage.saveWallet(stored);
-	return stored;
+	wallet = stored;
+	return infoOf(stored);
+}
+
+const infoOf = ({ address, passkey }: StoredWallet): WalletInfo => ({ address, passkey });
+
+async function create(...args: Parameters<typeof store>): Promise<WalletInfo> {
+	if (wallet) throw new Error('wallet_exists');
+	const info = await store(...args);
+	await start(info.address);
+	return info;
 }
 
 type Handlers = {
@@ -176,27 +208,26 @@ const handlers: Handlers = {
 		storage = await Storage.open();
 		wallet = await storage.wallet();
 		if (wallet) await start(wallet.address);
-		return wallet?.address ?? null;
+		return wallet ? infoOf(wallet) : null;
 	},
 
 	newPhrase: () => newPhrase(random(32)),
 	checkPhrase: (words) => checkPhrase(words),
 	suggestWords: (prefix) => suggestWords(prefix, 4),
 
-	async createWallet(words, password) {
-		if (wallet) throw new Error('wallet_exists');
-		wallet = await store(words, password);
-		await start(wallet.address);
-		return wallet.address;
+	createWallet: (words, password) => create(words, password),
+	createWithPasskey: (id, secret) => create(passkeyPhrase(secret), [id, secret]),
+
+	revealPhrase: (key) => openPhrase(vault(), passwordOf(key)),
+	changePassword: (old, password) => store(openPhrase(vault(), passwordOf(old)), password),
+	changeToPasskey: (old, id, secret) =>
+		store(openPhrase(vault(), passwordOf(old)), [id, secret]),
+
+	exportWallet(fresh) {
+		if (!fresh) return vault();
+		const words = openPhrase(vault(), passwordOf(fresh.key));
+		return sealPhrase(words, fresh.password, random(40));
 	},
-
-	revealPhrase: (password) => openPhrase(vault(), password),
-
-	async changePassword(old, password) {
-		wallet = await store(openPhrase(vault(), old), password);
-	},
-
-	exportWallet: () => vault(),
 
 	async deleteWallet() {
 		stop();
@@ -207,8 +238,8 @@ const handlers: Handlers = {
 
 	checkAddress: (address) => checkAddress(address),
 
-	async send(password, to, amount) {
-		const id = running().send(vault(), password, to, amount, random(32));
+	async send(key, to, amount) {
+		const id = running().send(vault(), passwordOf(key), to, amount, random(32));
 		// On the disk before the user is told, or closing the tab would lose it
 		tick();
 		await writing;

@@ -15,7 +15,7 @@
 	const blocks = $derived((validators.value ?? []).reduce((sum, { blocks }) => sum + blocks, 0));
 </script>
 
-<Page title={t().validator.title} back={resolve('/app/jelajah')} wide>
+<Page title={t().validator.title} back={resolve('/app/jelajah')} tab="explore">
 	{#if status && validators.value}
 		<Tiles
 			columns={2}

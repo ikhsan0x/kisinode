@@ -1,6 +1,6 @@
 use kisi_core::{
     Address, AddressError,
-    wallet::{Account, PhraseError, SeedPhrase, Vault, VaultError, VaultRandomness},
+    wallet::{Account, PasskeySecret, PhraseError, SeedPhrase, Vault, VaultError, VaultRandomness},
 };
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
@@ -37,16 +37,27 @@ pub fn phrase_address(words: String) -> Result<String, JsError> {
 #[wasm_bindgen(js_name = sealPhrase)]
 pub fn seal_phrase(words: String, password: String, random: &[u8]) -> Result<Vec<u8>, JsError> {
     let password = Zeroizing::new(password);
-    let phrase = parse(words)?;
-    let (salt, nonce) = random
-        .split_first_chunk()
-        .ok_or_else(|| fail("wrong_length"))?;
-    let randomness = VaultRandomness {
-        salt: *salt,
-        nonce: exactly(nonce)?,
-    };
-    let vault = Vault::seal(&phrase, &password, randomness).map_err(vault_error)?;
-    Ok(vault.encode())
+    let vault = Vault::seal(&parse(words)?, &password, randomness(random)?);
+    Ok(vault.map_err(vault_error)?.encode())
+}
+
+/// Words of the wallet that belongs to a passkey, given what its PRF returned.
+#[wasm_bindgen(js_name = passkeyPhrase)]
+pub fn passkey_phrase(secret: Vec<u8>) -> Result<String, JsError> {
+    Ok(join(&passkey(secret)?.phrase()))
+}
+
+/// Password of a vault that was sealed for this passkey.
+#[wasm_bindgen(js_name = passkeyPassword)]
+pub fn passkey_password(secret: Vec<u8>) -> Result<String, JsError> {
+    Ok(passkey(secret)?.vault_password().to_string())
+}
+
+/// Encrypts the words for a passkey. Needs 40 random bytes.
+#[wasm_bindgen(js_name = sealForPasskey)]
+pub fn seal_for_passkey(words: String, secret: Vec<u8>, random: &[u8]) -> Result<Vec<u8>, JsError> {
+    let vault = Vault::seal_for_passkey(&parse(words)?, &passkey(secret)?, randomness(random)?);
+    Ok(vault.map_err(vault_error)?.encode())
 }
 
 /// Decrypts the words, to show them to the user.
@@ -74,6 +85,20 @@ pub(crate) fn open(vault: &[u8], password: String) -> Result<SeedPhrase, JsError
     let password = Zeroizing::new(password);
     let vault = Vault::decode(vault).map_err(vault_error)?;
     vault.open(&password).map_err(vault_error)
+}
+
+fn passkey(secret: Vec<u8>) -> Result<PasskeySecret, JsError> {
+    let secret = Zeroizing::new(exactly(&Zeroizing::new(secret))?);
+    Ok(PasskeySecret::new(&secret))
+}
+
+fn randomness(random: &[u8]) -> Result<VaultRandomness, JsError> {
+    let split = random.split_first_chunk();
+    let (salt, nonce) = split.ok_or_else(|| fail("wrong_length"))?;
+    Ok(VaultRandomness {
+        salt: *salt,
+        nonce: exactly(nonce)?,
+    })
 }
 
 fn parse(words: String) -> Result<SeedPhrase, JsError> {

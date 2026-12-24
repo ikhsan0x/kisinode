@@ -13,6 +13,7 @@
 
 	const ROWS = 6;
 	const status = $derived(app.status);
+	const latencies = $derived(new Map(status?.latencies));
 	const minutes = $derived(Math.round((ROWS * 13 * (status?.slotSeconds ?? 6)) / 60));
 </script>
 
@@ -58,10 +59,12 @@
 				<Row
 					icon={link.kind === 'server' ? 'node' : 'globe'}
 					label={link.name ?? t().node.browser}
-					value={t().node.since(formatDuration(app.now - link.since / 1000))}
+					note={t().node.since(formatDuration(app.now - link.since / 1000))}
+					value={latencies.has(link.peer) ? `${latencies.get(link.peer)} ms` : '…'}
 				/>
 			{/each}
 		</Group>
+		<p class="small muted">{t().node.latency}</p>
 	{:else}
 		<p class="muted">{t().node.none}</p>
 	{/if}

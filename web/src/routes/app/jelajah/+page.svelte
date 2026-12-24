@@ -67,7 +67,7 @@
 
 {#snippet all(href: string)}<a class="all" {href}>{t().common.all}</a>{/snippet}
 
-<Page title={t().explore.title} tab="explore" wide>
+<Page title={t().explore.title} tab="explore">
 	<form role="search" onsubmit={search}>
 		<Icon name="search" />
 		<input
@@ -110,7 +110,7 @@
 				{
 					label: t().explore.fullness,
 					value: formatPercent(fullness),
-					note: t().explore.average(MEASURED)
+					note: t().explore.average(blocks.value?.length ?? 0)
 				},
 				{
 					label: t().validator.title,
@@ -132,20 +132,18 @@
 		/>
 	{/if}
 	{#if blocks.value?.length}
-		<div class="columns">
-			<Group title={t().explore.latestBlocks}>
-				{#snippet aside()}{@render all(resolve('/app/jelajah/blok'))}{/snippet}
-				{#each blocks.value.slice(0, ROWS) as block (block.height)}
-					<BlockRow {block} />
-				{/each}
-			</Group>
-			<Group title={t().explore.latestTransactions}>
-				{#snippet aside()}{@render all(resolve('/app/jelajah/transaksi'))}{/snippet}
-				{#each transactions.value ?? [] as tx (tx.id)}
-					<TransferRow {tx} />
-				{/each}
-			</Group>
-		</div>
+		<Group title={t().explore.latestBlocks}>
+			{#snippet aside()}{@render all(resolve('/app/jelajah/blok'))}{/snippet}
+			{#each blocks.value.slice(0, ROWS) as block (block.height)}
+				<BlockRow {block} />
+			{/each}
+		</Group>
+		<Group title={t().explore.latestTransactions}>
+			{#snippet aside()}{@render all(resolve('/app/jelajah/transaksi'))}{/snippet}
+			{#each transactions.value ?? [] as tx (tx.id)}
+				<TransferRow {tx} />
+			{/each}
+		</Group>
 	{:else if blocks.value}
 		<p class="muted">{t().explore.empty}</p>
 	{/if}
@@ -169,21 +167,5 @@
 
 	.error:empty {
 		display: none;
-	}
-
-	.columns {
-		display: grid;
-		gap: 14px 24px;
-	}
-
-	/* Without it, long rows would make a column wider than its share */
-	.columns > :global(*) {
-		min-width: 0;
-	}
-
-	@media (min-width: 860px) {
-		.columns {
-			grid-template-columns: 1fr 1fr;
-		}
 	}
 </style>

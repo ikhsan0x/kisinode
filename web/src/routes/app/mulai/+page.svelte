@@ -2,11 +2,13 @@
 	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import logo from '#lib/assets/logo.svg';
-	import { t } from '#lib/i18n/index.svelte.ts';
+	import { explain, t } from '#lib/i18n/index.svelte.ts';
+	import { passkeysSupported, usePasskey } from '#lib/passkey.ts';
 	import { hexagon } from '#lib/ui/hexagon.ts';
 	import Icon from '#lib/ui/Icon.svelte';
 	import NewPassword from '#lib/ui/NewPassword.svelte';
 	import Note from '#lib/ui/Note.svelte';
+	import PasskeySetup from '#lib/ui/PasskeySetup.svelte';
 	import WordList from '#lib/ui/WordList.svelte';
 
 	const QUESTIONS = 3;
@@ -18,6 +20,10 @@
 	let questions = $state<{ position: number; options: string[] }[]>([]);
 	let answered = $state(0);
 	let wrong = $state('');
+	let passkeys = $state(false);
+	let failure = $state('');
+
+	void passkeysSupported().then((supported) => (passkeys = supported));
 
 	const number = $derived({ start: 0, words: 1, check: 2, password: 3 }[step]);
 	const question = $derived(questions[answered]);
@@ -28,6 +34,15 @@
 			.map((item) => ({ item, key: Math.random() }))
 			.sort((a, b) => a.key - b.key)
 			.map(({ item }) => item);
+
+	async function signIn() {
+		failure = '';
+		try {
+			await app.createWithPasskey(await usePasskey());
+		} catch (error) {
+			failure = explain((error as Error).message);
+		}
+	}
 
 	async function create() {
 		words = (await app.call('newPhrase')).split(' ');
@@ -90,8 +105,23 @@
 			<p>{t().start.text}</p>
 		</div>
 		<div class="buttons">
-			<button class="button" type="button" onclick={create}>{t().start.create}</button>
-			<a class="button quiet" href={resolve('/app/pulihkan')}>{t().start.restore}</a>
+			{#if passkeys}
+				<PasskeySetup
+					kind="wallet"
+					submit={t().passkey.create}
+					oncreated={(passkey) => app.createWithPasskey(passkey)}
+				/>
+				<button class="button quiet" type="button" onclick={signIn}>{t().passkey.signIn}</button>
+				{#if failure}<p class="error" role="alert">{failure}</p>{/if}
+				<p class="small muted">{t().passkey.about}</p>
+				<div class="words">
+					<button type="button" onclick={create}>{t().start.createWithWords}</button>
+					<a href={resolve('/app/pulihkan')}>{t().start.restore}</a>
+				</div>
+			{:else}
+				<button class="button" type="button" onclick={create}>{t().start.create}</button>
+				<a class="button quiet" href={resolve('/app/pulihkan')}>{t().start.restore}</a>
+			{/if}
 			<p class="small muted">{t().start.warning}</p>
 		</div>
 	</main>
@@ -197,6 +227,22 @@
 		gap: 10px;
 		margin-top: auto;
 		text-align: center;
+	}
+
+	.words {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		gap: 0 20px;
+	}
+
+	.words > * {
+		display: flex;
+		align-items: center;
+		min-height: 44px;
+		color: var(--accent);
+		font-weight: 500;
+		text-decoration: none;
 	}
 
 	.steps {

@@ -1,36 +1,44 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { app } from '#lib/app.svelte.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import Icon from './Icon.svelte';
 	import Tabs from './Tabs.svelte';
 
 	interface Props {
 		title: string;
-		/** Where the arrow leads. */
+		/** Where the arrow leads if there is no earlier page. */
 		back?: string;
-		/** Highlights a tab, and shows the tab bar. */
+		/** The tab that this page belongs to. */
 		tab?: 'home' | 'map' | 'node' | 'explore';
 		/** Replaces the title. */
 		header?: Snippet;
 		actions?: Snippet;
-		/** Stays at the bottom. */
+		/** Stays at the bottom, above the tabs. */
 		footer?: Snippet;
-		/** Uses the whole width of large screens. */
-		wide?: boolean;
 		children: Snippet;
 	}
 
-	let { title, back, tab, header, actions, footer, wide, children }: Props = $props();
+	let { title, back, tab = 'home', header, actions, footer, children }: Props = $props();
+
+	/** People also come here from other pages than the usual one. */
+	function goBack(event: MouseEvent) {
+		// Not known to TypeScript yet
+		const { navigation } = window as { navigation?: { canGoBack: boolean } };
+		if (!navigation?.canGoBack) return;
+		event.preventDefault();
+		history.back();
+	}
 </script>
 
 <svelte:head>
 	<title>{title} · Kisinode</title>
 </svelte:head>
 
-<div class={['page', { wide }]}>
+<div class="page">
 	<header>
 		{#if back}
-			<a class="icon-button back" href={back} aria-label={t().common.back}>
+			<a class="icon-button back" href={back} aria-label={t().common.back} onclick={goBack}>
 				<Icon name="back" size={22} />
 			</a>
 		{/if}
@@ -38,8 +46,11 @@
 		{#if actions}<span class="actions">{@render actions()}</span>{/if}
 	</header>
 	<main>{@render children()}</main>
-	{#if footer}<footer>{@render footer()}</footer>{/if}
-	{#if tab}<Tabs active={tab} />{/if}
+	<div class="bottom">
+		{#if footer}<footer>{@render footer()}</footer>{/if}
+		<!-- Without a wallet, the tabs lead nowhere -->
+		{#if app.phase === 'ready'}<Tabs active={tab} />{/if}
+	</div>
 </div>
 
 <style>
@@ -49,10 +60,6 @@
 		max-width: 480px;
 		min-height: 100dvh;
 		margin: 0 auto;
-	}
-
-	.wide {
-		max-width: 1120px;
 	}
 
 	header {
@@ -88,13 +95,22 @@
 		padding: 4px 16px 16px;
 	}
 
-	footer {
+	.bottom {
 		position: sticky;
 		bottom: 0;
+		padding-bottom: env(safe-area-inset-bottom);
+		background: var(--ground);
+	}
+
+	/* The tabs have a color of their own down to the edge */
+	.bottom:has(:global(nav)) {
+		padding-bottom: 0;
+	}
+
+	footer {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
-		background: var(--ground);
+		padding: 12px 16px 16px;
 	}
 </style>

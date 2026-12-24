@@ -90,8 +90,35 @@ class Person {
 		await this.page.getByTestId('balance').waitFor();
 	}
 
+	/** Gives the browser a place for passkeys that says yes to everything. */
+	async addAuthenticator(hasPrf) {
+		this.cdp ??= await this.page.context().newCDPSession(this.page);
+		await this.cdp.send('WebAuthn.enable');
+		const { authenticatorId } = await this.cdp.send('WebAuthn.addVirtualAuthenticator', {
+			options: {
+				protocol: 'ctap2',
+				ctap2Version: 'ctap2_1',
+				transport: 'internal',
+				hasResidentKey: true,
+				hasUserVerification: true,
+				isUserVerified: true,
+				hasPrf
+			}
+		});
+		return () => this.cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+	}
+
+	async deleteWallet() {
+		await this.open('setelan/keamanan');
+		await this.button('Hapus wallet dari browser ini').click();
+		const dialog = this.page.getByRole('dialog');
+		await dialog.getByRole('textbox').fill('HAPUS');
+		await dialog.getByRole('button', { name: 'Hapus wallet dari browser ini' }).click();
+		await this.button('Buat wallet dengan passkey').waitFor();
+	}
+
 	async createWallet() {
-		await this.button('Buat wallet').click();
+		await this.button('Buat dengan 24 kata').click();
 		await this.page.locator('[data-word]').first().waitFor();
 		this.words = await this.page.locator('[data-word]').allTextContents();
 		assert.equal(this.words.length, 24);
@@ -148,22 +175,39 @@ class Person {
 		await this.page.goto(`${new URL(this.page.url()).origin}/app/${path}`);
 	}
 
+	/** Opens the words with this password, or with the passkey. */
+	async showWords(password) {
+		await this.open('setelan/kata');
+		if (password) await this.page.getByLabel('Password').fill(password);
+		await this.button('Tampilkan').click();
+		await this.page.locator('[data-word]').first().waitFor();
+		assert.deepEqual(await this.page.locator('[data-word]').allTextContents(), this.words);
+	}
+
+	/** The page counts down until the transaction is in a block. */
+	async included() {
+		const countdown = this.page.getByTestId('countdown');
+		await countdown.waitFor();
+		const seconds = Number(await countdown.textContent());
+		assert.ok(seconds >= 0 && seconds <= 3, `${seconds} seconds with slots of 2`);
+		await this.picture('menunggu');
+		await this.page.locator('[data-included=true]').waitFor();
+		assert.equal(await countdown.count(), 0);
+	}
+
 	async checkSecurity() {
 		const { page } = this;
-		await this.open('setelan/kata');
-		await page.getByLabel('Password').fill(PASSWORD);
-		await this.button('Tampilkan').click();
-		await page.locator('[data-word]').first().waitFor();
-		assert.deepEqual(await page.locator('[data-word]').allTextContents(), this.words);
+		await this.showWords(PASSWORD);
 
 		await this.open('setelan/keamanan');
 		await this.button('Ganti password').click();
 		const dialog = page.getByRole('dialog');
 		await dialog.getByLabel('Password sekarang').fill(PASSWORD);
+		await dialog.getByRole('button', { name: 'Lanjut' }).click();
 		await dialog.getByLabel('Password', { exact: true }).fill('password baru');
 		await dialog.getByLabel('Ulangi password').fill('password baru');
 		await dialog.getByRole('button', { name: 'Simpan' }).click();
-		await page.getByText('Password sudah diganti').waitFor();
+		await page.getByText('Password baru sudah dipakai').waitFor();
 		const download = page.waitForEvent('download');
 		await page.getByRole('button', { name: 'Simpan cadangan terenkripsi' }).click();
 		const backup = join(dir, 'backup.kisi');
@@ -187,7 +231,8 @@ class Person {
 		await page.getByRole('link', { name: /Rina/ }).waitFor();
 	}
 
-	/** Looks for content that is wider than the screen, on every page. */
+	/** Looks for content that is wider than the screen, on every page, and for the
+	 * tabs, which have to be there everywhere. */
 	async checkEveryPage() {
 		const { page } = this;
 		await this.open('riwayat');
@@ -210,6 +255,8 @@ class Person {
 						.map((element) => element.outerHTML.slice(0, 120))
 				);
 				assert.deepEqual(wide, [], path);
+				const tabs = await page.locator('nav[aria-label=Kisinode]').boundingBox();
+				assert.equal(Math.round(tabs.y + tabs.height), page.viewportSize().height, path);
 				await this.picture(`${name}-${path.replace(/\W.*?(\w*)$/, '-$1') || 'beranda'}`);
 			}
 		}
@@ -217,19 +264,45 @@ class Person {
 		await this.home();
 	}
 
+	/** Looks at the transaction that the page shows, and at its block. */
+	async checkDetails() {
+		const { page } = this;
+		await this.open('node');
+		await page.getByText(/^\d+ ms$/).first().waitFor();
+		await this.open('riwayat');
+		await page.getByText('−25,5').click();
+		const main = page.locator('main');
+		await main.getByText('Isi tanda tangan').waitFor();
+		// The first transaction of Ani, so it carries her key
+		for (const fact of ['Kunci publik', '(nomor 1 dari 1)', 'Tip untuk pengusul', '3.8']) {
+			assert.ok((await main.innerText()).includes(fact), fact);
+		}
+		await page.getByRole('link', { name: '2', exact: true }).click();
+		await main.getByText('Root tanda tangan').waitFor();
+		for (const fact of ['Untuk pengusul (70%)', 'Untuk kas komunitas (30%)', '25,5 KISI', 'Slot']) {
+			assert.ok((await main.innerText()).includes(fact), fact);
+		}
+		// Arrows between blocks do not pile up behind the way back
+		await page.getByRole('link', { name: 'Blok sebelumnya' }).click();
+		await page.getByRole('heading', { name: 'Blok 1' }).waitFor();
+		await page.getByRole('link', { name: 'Kembali' }).click();
+		await main.getByText('Isi tanda tangan').waitFor();
+	}
+
 	/** Follows the links from the explorer. `validator` made all the blocks. */
 	async checkExplorer(validator) {
 		const { page } = this;
 		const tile = (label) => page.locator('main a, main li').filter({ hasText: label }).first();
-		// 100 from the validator, 25.5 to Budi and 0.5 back
-		await page.getByText('3 dalam 30 menit').waitFor();
+		// 100 from the validator, 25.5 to Budi and 0.5 back, 10 to Citra and 1 to
+		// herself
+		await page.getByText('5 dalam 30 menit').waitFor();
 		assert.match(await tile('Median harga gas').innerText(), /1,1 Gwei/);
 		await tile('Validator').click();
 		await page.getByText('Gilirannya sekarang').waitFor();
-		assert.match(await page.locator('main').innerText(), /Blok dibuat\s*3 \(100%\)/);
+		assert.match(await page.locator('main').innerText(), /Blok dibuat\s*5 \(100%\)/);
 		await page.locator(`a[href$='${validator}']`).click();
 		await page.locator(`[data-address=${validator}]`).waitFor();
-		// Sent 100 and earned most of the fees
+		// Sent 100 and 10, and earned most of the fees
 		await page.getByText('100 KISI').waitFor();
 		await page.getByRole('link', { name: 'Validator' }).waitFor();
 		await this.open('jelajah');
@@ -259,9 +332,101 @@ class Person {
 		await password.fill(PASSWORD);
 		await this.picture('tinjau');
 		await this.button('Kirim sekarang').click();
-		await page.locator('[data-included=true]').waitFor();
+		await this.included();
 		await this.picture('transaksi');
 	}
+}
+
+/** A wallet that lives in a passkey, and one that is only locked with it. */
+async function checkPasskeys(browser, site, network, pay) {
+	const citra = await Person.open(browser, site, 'Citra', network);
+	const { page } = citra;
+	const dialog = page.getByRole('dialog');
+	const removeOld = await citra.addAuthenticator(false);
+	await citra.button('Buat wallet dengan passkey').click();
+	await page.getByText('Penyimpan passkey ini belum mendukung wallet').waitFor();
+	await removeOld();
+
+	await citra.addAuthenticator(true);
+	await citra.picture('mulai-passkey');
+	await citra.button('Buat wallet dengan passkey').click();
+	await page.getByTestId('balance').waitFor();
+	await page.getByText('Tulis juga 24 kata Anda').waitFor();
+	await citra.picture('beranda-passkey');
+	await citra.readAddress();
+	const { address } = citra;
+	pay(address, '10');
+	await citra.balance('10');
+
+	// Sending needs no password
+	await page.getByRole('link', { name: 'Kirim', exact: true }).click();
+	await page.getByLabel('Ke', { exact: true }).fill(address);
+	await citra.button('1').click();
+	await citra.button('Tinjau').click();
+	assert.equal(await dialog.getByLabel('Password').count(), 0);
+	await citra.button('Kirim sekarang').click();
+	await citra.included();
+
+	await citra.open('setelan/kata');
+	await citra.button('Tampilkan').click();
+	await page.locator('[data-word]').first().waitFor();
+	const words = await page.locator('[data-word]').allTextContents();
+	await citra.home();
+	await page.getByTestId('balance').waitFor();
+	assert.equal(await page.getByText('Tulis juga 24 kata Anda').count(), 0);
+
+	// As on a new device that has the same passkeys
+	await citra.deleteWallet();
+	await citra.button('Masuk dengan passkey').click();
+	await citra.balance('9,9987');
+	await citra.readAddress();
+	assert.equal(citra.address, address);
+
+	// A backup file and the way back need a password
+	await citra.open('setelan/keamanan');
+	await page.getByText('Wallet ikut tersimpan di penyimpan passkey Anda').waitFor();
+	await citra.picture('keamanan-passkey');
+	await page.getByRole('button', { name: 'Simpan cadangan terenkripsi' }).click();
+	await dialog.getByLabel('Password', { exact: true }).fill('untuk berkas');
+	await dialog.getByLabel('Ulangi password').fill('untuk berkas');
+	const download = page.waitForEvent('download');
+	await dialog.getByRole('button', { name: 'Simpan' }).click();
+	const backup = join(dir, 'passkey.kisi');
+	await (await download).saveAs(backup);
+	const { stdout: shown } = spawnSync(kisinode, ['wallet', 'show', backup, '--node', 'http://127.0.0.1:1'], {
+		env: { ...env, KISINODE_PASSWORD: 'untuk berkas' },
+		encoding: 'utf8'
+	});
+	assert.ok(shown.includes(address));
+	await page.getByRole('button', { name: 'Kembali ke password' }).click();
+	await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD);
+	await dialog.getByLabel('Ulangi password').fill(PASSWORD);
+	await dialog.getByRole('button', { name: 'Simpan' }).click();
+	await page.getByText('Password baru sudah dipakai').waitFor();
+	citra.words = words;
+	await citra.showWords(PASSWORD);
+	await page.context().close();
+
+	// These words are older than the passkey, so it can only open them here
+	const dewi = await Person.open(browser, site, 'Dewi', network);
+	await dewi.addAuthenticator(true);
+	await dewi.createWallet();
+	await dewi.open('setelan/keamanan');
+	const use = dewi.page.getByRole('button', { name: /^Pakai passkey/ });
+	await use.click();
+	const question = dewi.page.getByRole('dialog');
+	await question.getByLabel('Password sekarang').fill('bukan ini');
+	await question.getByRole('button', { name: 'Lanjut' }).click();
+	await question.getByText('Password salah.').waitFor();
+	await question.getByLabel('Password sekarang').fill(PASSWORD);
+	await question.getByRole('button', { name: 'Lanjut' }).click();
+	await question.getByRole('button', { name: 'Buat passkey' }).click();
+	await dewi.page.getByText('Hanya membuka wallet di browser ini').waitFor();
+	await dewi.showWords();
+	await dewi.deleteWallet();
+	await dewi.button('Masuk dengan passkey').click();
+	await dewi.page.getByText('Passkey ini hanya membuka wallet di perangkat asalnya').waitFor();
+	await dewi.page.context().close();
 }
 
 /** Every page of the app, with things that exist. */
@@ -343,7 +508,7 @@ async function main() {
 	const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 	try {
 		const ani = await Person.open(browser, site, 'Ani', withServer);
-		await ani.button('Buat wallet').waitFor();
+		await ani.button('Buat dengan 24 kata').waitFor();
 		await ani.picture('mulai');
 		await ani.createWallet();
 		await ani.balance('0');
@@ -369,6 +534,11 @@ async function main() {
 		await budi.home();
 		await budi.balance('24,9987');
 		log('Budi sent 0.5 back, relayed by Ani');
+
+		await ani.checkDetails();
+		log('blocks and transactions show all their details');
+		await checkPasskeys(browser, site, withServer, pay);
+		log('passkeys create, open, restore and lock wallets');
 
 		// The server is gone, and so is Budi. What Ani has is on her disk
 		await budi.page.context().close();

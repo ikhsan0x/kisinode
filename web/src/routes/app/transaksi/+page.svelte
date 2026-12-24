@@ -3,18 +3,22 @@
 	import { page } from '$app/state';
 	import { app } from '#lib/app.svelte.ts';
 	import {
+		formatAgo,
 		formatAmount,
 		formatClock,
 		formatCost,
 		formatDay,
 		formatGwei,
 		formatInteger,
+		fromUnits,
 		nameOf,
-		shortId
+		shortId,
+		toUnits
 	} from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
-	import type { TransactionView } from '#lib/node/types.ts';
+	import type { TransactionDetails } from '#lib/node/types.ts';
 	import AddressLink from '#lib/ui/AddressLink.svelte';
+	import Countdown from '#lib/ui/Countdown.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
@@ -24,15 +28,19 @@
 	import Page from '#lib/ui/Page.svelte';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
-	let found = $state.raw<TransactionView | null>();
+	let found = $state.raw<TransactionDetails | null>();
+	const height = $derived(app.status?.height);
 
 	// Asks again with every block, since the transaction may be in it
 	$effect(() => {
-		void app.status?.height;
+		void height;
 		app.call('transaction', id).then((tx) => (found = tx), () => (found = null));
 	});
 
-	const tx = $derived(app.history.find((tx) => tx.id === id) ?? found);
+	const status = $derived(app.status);
+	/** Missing for a moment, while the history already knows the basics. */
+	const details = $derived(found?.id === id ? found : undefined);
+	const tx = $derived(details ?? app.history.find((tx) => tx.id === id) ?? found);
 	const sent = $derived(tx?.from === app.address);
 	const received = $derived(tx?.to === app.address);
 	const heading = $derived.by(() => {
@@ -46,7 +54,7 @@
 	});
 </script>
 
-<Page title={t().transaction.title} back={resolve('/app')}>
+<Page title={t().transaction.title} back={resolve('/app')} tab={sent || received ? 'home' : 'explore'}>
 	{#if tx}
 		<section>
 			<p class="muted">{heading}</p>
@@ -69,34 +77,85 @@
 						<span class="muted numeric time">{formatClock(tx.time, true)}</span>
 					{:else}
 						{t().transaction.waiting}
-						<span class="muted time">{t().transaction.waitingHint}</span>
 					{/if}
 				</li>
 			</ol>
+			{#if tx.height === null}<Countdown />{/if}
 			<Lattice slots={app.slots} rows={2} />
 		</section>
 		<Group title={t().transaction.details}>
-			<Fact label={t().transaction.from}><AddressLink address={tx.from} copy /></Fact>
-			{#if tx.to}
-				<Fact label={t().transaction.to}><AddressLink address={tx.to} copy /></Fact>
-			{/if}
-			{#if tx.fee}<Fact label={t().send.fee}>{formatCost(tx.fee)} KISI</Fact>{/if}
-			{#if tx.gasPrice}
-				<Fact label={t().transaction.gasPrice}>{formatGwei(tx.gasPrice)}</Fact>
+			<Fact label={t().transaction.status}>
+				{#if tx.height === null}
+					{t().transaction.pending}
+				{:else}
+					{t().block.after(formatInteger((status?.height ?? tx.height) - tx.height))}
+				{/if}
+			</Fact>
+			{#if tx.height !== null}
+				<Fact label={t().transaction.block}>
+					<a class="block" href="{resolve('/app/blok')}?n={tx.height}">{formatInteger(tx.height)}</a>
+					{#if details?.position}
+						<span class="muted">{t().transaction.position(...details.position)}</span>
+					{/if}
+				</Fact>
 			{/if}
 			{#if tx.time !== null}
 				<Fact label={t().transaction.time}>
 					{formatDay(tx.time, app.now)}, {formatClock(tx.time, true)}
+					<span class="muted">({formatAgo(tx.time, app.now)})</span>
 				</Fact>
 			{/if}
-			{#if tx.height !== null}
-				<Fact label={t().transaction.block}>
-					<a class="block" href="{resolve('/app/blok')}?n={tx.height}">{formatInteger(tx.height)}</a>
-				</Fact>
+			<Fact label={t().transaction.kind}>{t().transaction.kinds[tx.kind]}</Fact>
+			<Fact label={t().transaction.from}><AddressLink address={tx.from} copy /></Fact>
+			{#if tx.to}
+				<Fact label={t().transaction.to}><AddressLink address={tx.to} copy /></Fact>
 			{/if}
-			<Fact label={t().transaction.nonce}>{formatInteger(tx.nonce)}</Fact>
 			<Fact label={t().transaction.id}><CopyButton text={tx.id} label={shortId(tx.id)} /></Fact>
 		</Group>
+		<Group title={t().transaction.fee}>
+			{#if tx.fee}<Fact label={t().send.fee}>{formatCost(tx.fee)} KISI</Fact>{/if}
+			{#if details}
+				<Fact label={t().transaction.gas}>
+					{t().transaction.gasOf(formatInteger(details.gasUsed), formatInteger(details.gasLimit))}
+				</Fact>
+			{/if}
+			{#if tx.gasPrice}
+				<Fact label={t().transaction.gasPrice}>{formatGwei(tx.gasPrice)}</Fact>
+			{/if}
+			{#if details}
+				{#if details.baseFee && tx.gasPrice}
+					<Fact label={t().block.baseFee}>{formatGwei(details.baseFee)}</Fact>
+					<Fact label={t().transaction.tip}>
+						{formatGwei(fromUnits(toUnits(tx.gasPrice) - toUnits(details.baseFee)))}
+					</Fact>
+				{/if}
+				<Fact label={t().transaction.maxFee}>{formatGwei(details.maxFee)}</Fact>
+			{/if}
+		</Group>
+		{#if details}
+			<Group title={t().about.technical}>
+				<Fact label={t().transaction.nonce}>{formatInteger(tx.nonce)}</Fact>
+				<Fact label={t().block.size}>{t().transaction.bytes(formatInteger(details.bytes))}</Fact>
+				{#if details.slot !== null}
+					<Fact label={t().block.slot}>{formatInteger(details.slot)}</Fact>
+				{/if}
+				<Fact label={t().transaction.chain}>{details.chainId}</Fact>
+				<Fact label={t().block.signedWith}>ML-DSA-44</Fact>
+				{#if details.signature}
+					<Fact label={t().transaction.signature}>
+						<CopyButton text={details.signature} label={shortId(details.signature)} />
+					</Fact>
+				{/if}
+				{#if details.publicKey}
+					<Fact label={t().transaction.publicKey}>
+						<CopyButton text={details.publicKey} label={shortId(details.publicKey)} />
+					</Fact>
+				{/if}
+			</Group>
+			<p class="small muted">
+				{details.publicKey ? t().transaction.keyNote : t().transaction.signatureNote}
+			</p>
+		{/if}
 		<Note>{t().transaction.finality}</Note>
 	{:else if tx === null}
 		<p class="muted">{t().transaction.notFound}</p>
@@ -158,7 +217,7 @@
 	}
 
 	.block {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
 		min-height: 42px;
 	}
