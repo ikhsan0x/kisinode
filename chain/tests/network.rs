@@ -3,12 +3,13 @@
 
 use std::{collections::BTreeMap, sync::OnceLock};
 
-use kisi_chain::{ChainView, Fault, Node, RecentStore, Storage};
+use kisi_chain::{ChainView, Fault, Node, RecentStore, Storage, SubmitError, mentions};
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, Rules, Transaction, TransactionBody, Upgrade,
     block::Block,
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, PublicKey, SecretKey, sha3_256},
+    ledger::InvalidTransaction,
     wallet::{Account, SeedPhrase},
 };
 use kisi_net::{DisconnectReason, Engine, Hello, Message, NewBlock, NewProposal, Output, PeerId};
@@ -55,6 +56,36 @@ fn genesis(validators: usize) -> Genesis {
 
 fn spec(validators: usize) -> ChainSpec {
     ChainSpec::new(genesis(validators), vec![]).unwrap()
+}
+
+/// Allows contracts from `slot` on.
+fn spec_with_contracts(validators: usize, slot: u64) -> ChainSpec {
+    let upgrade = Upgrade {
+        slot,
+        rules: None,
+        validators: None,
+        contracts: true,
+    };
+    ChainSpec::new(genesis(validators), vec![upgrade]).unwrap()
+}
+
+/// A contract that stores the height and the time, and announces its creator. So
+/// it does something else in every block.
+const NOTARY: [u8; 20] = [
+    0x43, 0x60, 0, 0x55, // slot 0 = NUMBER
+    0x42, 0x60, 1, 0x55, // slot 1 = TIMESTAMP
+    0x33, 0x60, 0, 0x60, 0, 0xa1, // LOG1 with CALLER as the topic
+    0x60, 1, 0x60, 0, 0xf3, // Code of the contract: one byte, STOP
+    0,
+];
+
+fn create(sender: usize, nonce: u64) -> Transaction {
+    let mut body = transfer(sender, nonce, 0).body;
+    body.action = Action::Create {
+        value: Amount::ZERO,
+        init_code: NOTARY.to_vec(),
+    };
+    account(sender).sign(body, nonce == 0, &[0; 32])
 }
 
 fn transfer(sender: usize, nonce: u64, randomness: u8) -> Transaction {
@@ -148,10 +179,15 @@ impl Network {
 
     /// Validators that are all connected to each other.
     fn of_validators(count: usize, seed: u8) -> Self {
+        Self::with_spec(&spec(count), seed)
+    }
+
+    fn with_spec(spec: &ChainSpec, seed: u8) -> Self {
+        let count = spec.genesis().validators.keys().len();
         let mut network = Self::new(0, seed);
         network.members.clear();
         for number in 0..count {
-            let node = load(&spec(count), usize::MAX, Disk::new());
+            let node = load(spec, usize::MAX, Disk::new());
             network.join_as(node, Some(number));
         }
         network.connect_all(count);
@@ -393,11 +429,19 @@ impl Network {
     }
 
     /// Sends a transfer from an account, unless the member is down or has too many.
+    /// Every third transaction creates a contract instead, once there are any.
     fn pay(&mut self, member: usize, sender: usize) {
         let member = &mut self.members[member];
         if member.alive {
             let next = member.node.pending(account(sender).address()).unwrap();
-            let _ = member.node.submit(transfer(sender, next.next_nonce, 0));
+            let nonce = next.next_nonce;
+            let _ = member
+                .node
+                .submit(if member.node.has_contracts() && nonce % 3 == 1 {
+                    create(sender, nonce)
+                } else {
+                    transfer(sender, nonce, 0)
+                });
         }
     }
 
@@ -705,10 +749,11 @@ fn a_divided_network_waits_instead_of_splitting() {
 #[test]
 fn validators_agree_despite_crashes_and_a_cheater() {
     let mut caught = 0;
+    let spec = spec_with_contracts(4, 1);
     for seed in 0..CHAOS_ROUNDS {
-        let mut network = Network::of_validators(4, 150 + seed);
-        network.join_as(load(&spec(4), usize::MAX, Disk::new()), Some(3));
-        network.join_as(load(&spec(4), 10, Disk::new()), None);
+        let mut network = Network::with_spec(&spec, 150 + seed);
+        network.join_as(load(&spec, usize::MAX, Disk::new()), Some(3));
+        network.join_as(load(&spec, 10, Disk::new()), None);
         (0..4).for_each(|other| network.connect(4, other));
         network.connect(5, 0);
         for _ in 0..80 {
@@ -719,7 +764,7 @@ fn validators_agree_despite_crashes_and_a_cheater() {
                 // Often several at the same time
                 5 => network.crash(a),
                 _ => {
-                    network.restart(a, &spec(4));
+                    network.restart(a, &spec);
                     (0..6)
                         .filter(|other| *other != a)
                         .for_each(|b| network.connect(a, b));
@@ -741,7 +786,7 @@ fn validators_agree_despite_crashes_and_a_cheater() {
             network.run(pause);
         }
 
-        (0..6).for_each(|member| network.restart(member, &spec(4)));
+        (0..6).for_each(|member| network.restart(member, &spec));
         network.connect_all(6);
         let height = network.heights().into_iter().max().unwrap();
         println!("seed {seed}: {height} blocks, caught {caught} times before");
@@ -877,6 +922,7 @@ fn an_upgrade_does_not_stop_the_network() {
             ..Rules::default()
         }),
         validators: None,
+        contracts: false,
     };
     let new = ChainSpec::new(genesis(4), vec![upgrade]).unwrap();
     let mut network = Network::of_validators(4, 9);
@@ -915,6 +961,75 @@ fn an_upgrade_does_not_stop_the_network() {
     network.run(10_000);
     network.assert_agreement();
     assert_eq!(network.heights(), [5; 5]);
+}
+
+/// There are no blocks without transactions, so nothing tells a quiet network that
+/// the time has come, except the clock.
+#[test]
+fn contracts_start_in_a_quiet_network() {
+    let new = spec_with_contracts(4, 20);
+    let mut network = Network::with_spec(&new, 12);
+    network.join_as(load(&spec(4), usize::MAX, Disk::new()), None);
+    network.connect(4, 0);
+    network.submit(0, transfer(0, 0, 0));
+    network.run_until(1);
+    network.run(19 * 6_000 - network.now);
+    let refused = network.members[0].node.submit(create(1, 0));
+    assert!(matches!(
+        refused,
+        Err(SubmitError::Invalid(
+            InvalidTransaction::ContractsNotSupported
+        ))
+    ));
+    network.run(6_100);
+    for sender in 1..4 {
+        network.submit(sender - 1, create(sender, 0));
+    }
+    network.run(20_000);
+    let height = network.members[0].node.tip().height;
+    assert!(height > 1);
+    // The old program stops at the last block that it understands
+    assert!(network.members[4].node.is_outdated());
+    assert_eq!(network.members[4].node.tip().height, 1);
+    network.restart(4, &new);
+    network.connect(4, 1);
+    // One that comes later runs all contracts itself
+    network.join_as(load(&new, usize::MAX, Disk::new()), None);
+    network.connect(5, 2);
+    network.run(10_000);
+    network.assert_agreement();
+
+    let outcomes = |member: &Member| {
+        let heights = 1..=height;
+        let of = heights.map(|height| {
+            let block = member.node.store().block(height).unwrap().unwrap();
+            member.node.outcomes(&block).unwrap()
+        });
+        of.collect::<Vec<_>>()
+    };
+    let expected = outcomes(&network.members[0]);
+    let created: Vec<_> = expected
+        .iter()
+        .flatten()
+        .filter_map(|o| o.created)
+        .collect();
+    assert_eq!(created.len(), 3);
+    for member in 0..network.members.len() {
+        // Also after a restart, from what is on the disk
+        network.restart(member, &new);
+        assert_eq!(outcomes(&network.members[member]), expected);
+        let ledger = network.members[member].node.ledger();
+        assert_eq!(ledger.code(created[0]).unwrap(), Some(vec![0]));
+        assert_ne!(ledger.storage(created[0], [0; 32]).unwrap(), [0; 32]);
+    }
+    // The watched account created one of them
+    let own = network.members[0].node.store().own_transactions().unwrap();
+    let own = own[0].outcome.as_ref().unwrap();
+    assert!(
+        own.created
+            .is_some_and(|address| created.contains(&address))
+    );
+    assert!(mentions(&own.receipt.logs[0], account(1).address()));
 }
 
 /// Ids are sorted by hash in the pool, while nonces must arrive in order.

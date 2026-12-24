@@ -3,6 +3,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use crate::{
     Address, Amount, Transaction,
     crypto::{Hash, tagged_hash},
+    evm::Receipt,
     merkle::merkle_root,
 };
 
@@ -25,8 +26,8 @@ pub struct Header {
     pub transactions_root: Hash,
     /// Merkle root of the witnesses. Separate, because those get pruned.
     pub witness_root: Hash,
-    /// What the transactions did. All zero until contracts exist, because a
-    /// transfer in a block always succeeds.
+    /// Merkle root of the [`crate::evm::Receipt`]s. All zero until contracts
+    /// exist, because a transfer in a block always succeeds.
     pub results_root: Hash,
     /// Identifies the validators that decide on this block, see
     /// [`crate::ValidatorSet::root`].
@@ -71,6 +72,11 @@ pub struct Block {
 pub(crate) fn transactions_root(transactions: &[Transaction]) -> Hash {
     let ids: Vec<Hash> = transactions.iter().map(|tx| tx.body.id()).collect();
     merkle_root(&ids)
+}
+
+pub(crate) fn results_root<'a>(receipts: impl Iterator<Item = &'a Receipt>) -> Hash {
+    let hashes: Vec<Hash> = receipts.map(Receipt::hash).collect();
+    merkle_root(&hashes)
 }
 
 pub(crate) fn witness_root(transactions: &[Transaction]) -> Hash {

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Result, bail};
 use borsh::BorshDeserialize;
@@ -11,6 +11,7 @@ use super::{Account, StateStore, StateUpdate};
 use crate::{
     Address,
     crypto::{Hash, PublicKey, sha3_256, tagged_hash},
+    evm::Code,
 };
 
 /// Names one entry of the state.
@@ -18,16 +19,22 @@ use crate::{
 pub(crate) enum StateKey {
     Account(Address),
     PublicKey(Address),
+    /// Code of a contract.
+    Code(Address),
+    /// One of the 2^256 slots of a contract.
+    Storage(Address, Hash),
 }
 
 impl StateKey {
     pub fn hash(self) -> Hash {
         // The first byte keeps the kinds apart
-        let (kind, address) = match self {
-            Self::Account(address) => (0, address),
-            Self::PublicKey(address) => (1, address),
+        let (kind, address, slot): (u8, _, &[u8]) = match &self {
+            Self::Account(address) => (0, address, &[]),
+            Self::PublicKey(address) => (1, address, &[]),
+            Self::Code(address) => (2, address, &[]),
+            Self::Storage(address, slot) => (3, address, slot),
         };
-        tagged_hash("KISI-v1/state-key", &[&[kind], address.as_bytes()])
+        tagged_hash("KISI-v1/state-key", &[&[kind], address.as_bytes(), slot])
     }
 }
 
@@ -84,6 +91,16 @@ impl<'a, S: StateStore> State<'a, S> {
 
     pub fn public_key(&self, address: Address) -> Result<Option<PublicKey>> {
         self.get(StateKey::PublicKey(address))
+    }
+
+    pub fn code(&self, address: Address) -> Result<Option<Arc<Code>>> {
+        Ok(self.get(StateKey::Code(address))?.map(Arc::new))
+    }
+
+    /// Zero if the slot is empty.
+    pub fn storage(&self, address: Address, slot: Hash) -> Result<Hash> {
+        let value = self.get(StateKey::Storage(address, slot))?;
+        Ok(value.unwrap_or_default())
     }
 
     pub fn root(&self) -> Result<Hash> {

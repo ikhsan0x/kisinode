@@ -34,12 +34,13 @@ impl Action {
         }
     }
 
-    /// Contracts follow in phase 7. Until then, nothing may deploy or call one.
-    pub fn is_supported(&self) -> bool {
+    /// Whether this can only make sense for contracts, which exist from a certain
+    /// upgrade on.
+    pub fn needs_contracts(&self) -> bool {
         match self {
-            Self::Call { input, .. } => input.is_empty(),
-            Self::Create { .. } => false,
-            Self::RotateKey { .. } => true,
+            Self::Call { input, .. } => !input.is_empty(),
+            Self::Create { .. } => true,
+            Self::RotateKey { .. } => false,
         }
     }
 }

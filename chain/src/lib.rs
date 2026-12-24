@@ -17,14 +17,18 @@ use anyhow::Result;
 use kisi_core::{
     block::{Block, Header},
     consensus::Certificate,
+    evm::Outcome,
+    ledger::BlockResult,
     state::{StateStore, StateUpdate},
 };
 
 pub use mempool::{Pending, PoolError};
 pub use node::{Node, SubmitError};
-pub use recent::{Changes, OwnTransaction, RecentStore};
+pub use recent::{Changes, OwnTransaction, RecentStore, mentions};
 pub use round::Fault;
-pub use transfer::{Fee, Position, suggested_fee, transfer, transfer_gas};
+pub use transfer::{
+    Fee, Position, revert_reason, sign, suggested_fee, transaction_len, transfer, transfer_gas,
+};
 pub use view::ChainView;
 
 /// Where a node keeps its blocks and state.
@@ -48,16 +52,20 @@ pub trait Storage: StateStore {
     /// Stays available, unlike the certificate itself.
     fn signers(&self, height: u64) -> Result<Option<Vec<u16>>>;
 
+    /// What each transaction of a block did, or `None` if that was not stored. See
+    /// [`Node::outcomes`].
+    fn outcomes(&self, height: u64) -> Result<Option<Vec<Outcome>>>;
+
     /// Writes block 0.
     fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()>;
-    /// Writes a block and its state in one step, so that a crash at any moment
+    /// Writes a block and its result in one step, so that a crash at any moment
     /// leaves either both or neither. Also drops the certificate of the block
     /// before, unless it has to be kept.
     fn append(
         &mut self,
         block: &Block,
         certificate: Option<&Certificate>,
-        update: StateUpdate,
+        result: BlockResult,
     ) -> Result<()>;
     /// Drops state that only versions before `oldest` need.
     fn prune_state(&mut self, oldest: u64) -> Result<()>;

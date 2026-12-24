@@ -88,7 +88,9 @@ impl Chain {
         assert_eq!(new.rejected, []);
         assert_eq!(new.block.transactions, txs);
         let block = new.block;
-        let update = verify_block(&self.spec, &self.tip, &self.store, &block).unwrap();
+        let update = verify_block(&self.spec, &self.tip, &self.store, &block)
+            .unwrap()
+            .update;
         self.store.write(update);
         self.tip = block.header.clone();
         block
@@ -379,7 +381,7 @@ fn blocks_fill_up_by_size_and_by_gas_together() {
     assert_eq!(new.block.transactions, txs[..38]);
     // The rest did not fit, but is still valid
     assert_eq!(new.rejected, []);
-    let (block, update) = (new.block, new.update);
+    let (block, update) = (new.block, new.result.update);
     let len = borsh::to_vec(&block).unwrap().len();
     assert_eq!(len, BLOCK_OVERHEAD + 38 * 2_539);
     assert!(len <= 100_000);
@@ -565,11 +567,13 @@ fn upgrades_change_the_rules_from_their_slot_on() {
             slot: 10,
             rules: Some(expensive.clone()),
             validators: None,
+            contracts: false,
         },
         Upgrade {
             slot: 20,
             rules: None,
             validators: Some(vec![new_validator.clone()].into()),
+            contracts: false,
         },
     ])
     .unwrap();
@@ -610,6 +614,7 @@ fn an_outdated_node_recognizes_newer_rules() {
         slot: 5,
         rules: Some(Rules::default()),
         validators: None,
+        contracts: false,
     };
     let new = Chain::with_spec(upgraded(vec![upgrade]).unwrap());
     let old = Chain::with_spec(upgraded(vec![]).unwrap());
@@ -634,6 +639,7 @@ fn broken_upgrades_are_refused() {
         slot,
         rules: None,
         validators: None,
+        contracts: false,
     };
     let invalid = Some(GenesisError::InvalidUpgrades);
     assert!(upgraded(vec![at(1), at(2)]).is_ok());

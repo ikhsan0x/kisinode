@@ -7,6 +7,7 @@
 pub mod block;
 pub mod consensus;
 pub mod crypto;
+pub mod evm;
 pub mod ledger;
 pub mod state;
 pub mod wallet;

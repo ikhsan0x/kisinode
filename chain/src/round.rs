@@ -10,8 +10,7 @@ use kisi_core::{
     block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, SecretKey, Signature, sha3_256},
-    ledger::{BlockError, build_block, next_base_fee, verify_block, verify_header},
-    state::StateUpdate,
+    ledger::{BlockError, BlockResult, build_block, next_base_fee, verify_block, verify_header},
 };
 use kisi_net::{ImportError, Message, NewProposal, Relevance};
 
@@ -22,7 +21,7 @@ pub(crate) struct Round {
     voter: Voter<Signature>,
     validators: ValidatorSet,
     /// Blocks that may become final, with what they change. All were checked.
-    candidates: BTreeMap<Hash, (Block, StateUpdate)>,
+    candidates: BTreeMap<Hash, (Block, BlockResult)>,
     /// The newest one, for nodes that connect later.
     proposal: Option<NewProposal>,
 }
@@ -98,7 +97,7 @@ impl Round {
         self.candidates.get(id).map(|(block, _)| block)
     }
 
-    pub fn take_candidate(&mut self, id: &Hash) -> Option<(Block, StateUpdate)> {
+    pub fn take_candidate(&mut self, id: &Hash) -> Option<(Block, BlockResult)> {
         self.candidates.remove(id)
     }
 
@@ -178,10 +177,10 @@ impl<S: Storage> Node<S> {
         Ok(())
     }
 
-    fn add_candidate(&mut self, block: Block, update: StateUpdate) {
+    fn add_candidate(&mut self, block: Block, result: BlockResult) {
         let id = block.header.id();
         self.round.voter.add_block(id);
-        self.round.candidates.insert(id, (block, update));
+        self.round.candidates.insert(id, (block, result));
     }
 
     /// Has to be called several times per second. `slot` is the current one, and
@@ -247,7 +246,7 @@ impl<S: Storage> Node<S> {
             return Ok(None);
         }
         let id = new.block.header.id();
-        self.add_candidate(new.block, new.update);
+        self.add_candidate(new.block, new.result);
         Ok(Some(id))
     }
 
@@ -406,8 +405,8 @@ impl<S: Storage> Node<S> {
                     precommits,
                 } => {
                     let candidate = self.round.take_candidate(&block);
-                    let (block, update) = candidate.context("a final block is missing")?;
-                    self.append(&block, Some(&certificate(slot, precommits)), update)?;
+                    let (block, result) = candidate.context("a final block is missing")?;
+                    self.append(&block, Some(&certificate(slot, precommits)), result)?;
                     // Replaces the ballot: nobody votes on this height again
                     return Ok(());
                 }

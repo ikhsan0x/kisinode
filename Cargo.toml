@@ -27,6 +27,11 @@ borsh = { version = "=1.9.0", features = ["derive"] }
 # State tree. Only core/src/state may use it, so that it can be replaced
 jmt = { version = "=0.12.0", default-features = false, features = ["std"] }
 
+# Runs contracts. No features at all, on every target: the defaults pick C
+# libraries for some precompiles on native only, and "std" links a random number
+# generator that does not build for wasm32
+revm = { version = "=43.0.3", default-features = false }
+
 # Wallet only. None of these may use their own randomness, see core/src/lib.rs
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 bech32 = { version = "=0.12.0", default-features = false, features = ["alloc"] }

@@ -517,7 +517,11 @@ impl WebNode {
         };
         let header = &block.header;
         let rules = self.node.spec().rules_at(header.slot);
-        let summary = BlockSummary::of(&block, rules);
+        let summary = BlockSummary::of(
+            &block,
+            &self.node.outcomes(&block).map_err(storage_error)?,
+            rules,
+        );
         let (community, proposer) = split_fees(rules, summary.fees).unwrap_or_default();
         let values = block.transactions.iter().map(|tx| tx.body.action.value());
         let value = values.fold(Amount::ZERO, |sum, value| {
@@ -676,7 +680,7 @@ impl WebNode {
         let genesis = self.node.genesis();
         let fee = place.and_then(|at| {
             let rules = self.node.spec().rules_at(at.slot);
-            paid_fee(body, at.base_fee, at.len, rules)
+            paid_fee(body, at.base_fee, intrinsic_gas(rules, at.len))
         });
         let price = place.and_then(|at| gas_price(body, at.base_fee));
         TransactionView {

@@ -29,6 +29,8 @@ struct UpgradeFile {
     slot: u64,
     rules: Option<RulesFile>,
     validators: Option<Vec<String>>,
+    #[serde(default)]
+    contracts: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -141,6 +143,7 @@ pub fn parse_upgrades(json: &str) -> Result<Vec<Upgrade>> {
             slot: file.slot,
             rules: file.rules.map(RulesFile::parse).transpose()?,
             validators: validators.transpose()?,
+            contracts: file.contracts,
         })
     });
     upgrades.collect()

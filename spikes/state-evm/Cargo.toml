@@ -16,10 +16,7 @@ anyhow.workspace = true
 hex-literal = "1"
 jmt.workspace = true
 kisi-core.workspace = true
-# No features at all, on every target. The defaults pick C libraries for some
-# precompiles on native only, and "std" links a random number generator that the
-# EVM never needs and that does not build for wasm32
-revm = { version = "=43.0.3", default-features = false }
+revm.workspace = true
 wasm-bindgen.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

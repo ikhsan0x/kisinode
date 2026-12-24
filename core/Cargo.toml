@@ -17,6 +17,7 @@ borsh.workspace = true
 chacha20poly1305.workspace = true
 jmt.workspace = true
 ml-dsa.workspace = true
+revm.workspace = true
 sha3.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true

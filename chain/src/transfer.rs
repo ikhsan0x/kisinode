@@ -1,12 +1,15 @@
 use kisi_core::{
     Action, Address, Amount, Rules, Transaction, TransactionBody,
     crypto::{MlDsa44, SignatureScheme},
-    ledger::intrinsic_gas,
+    evm::{CallError, MAX_CALL_GAS, Outcome},
+    ledger::{Simulation, required_gas},
     wallet::Account,
 };
 
-/// Encoded size of a transfer without key and signature.
-const BODY_LEN: usize = 117;
+use crate::{Node, Storage};
+
+/// Encoded size of the body without the action.
+const BODY_LEN: usize = 76;
 
 /// What a wallet offers to pay per gas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,16 +27,80 @@ pub fn suggested_fee(base_fee: Amount) -> Option<Fee> {
     Some(Fee { max, tip })
 }
 
-/// Gas that a transfer uses. `first` tells whether the ledger still lacks the
+/// Encoded size of a transaction. `first` tells whether the ledger still lacks the
 /// public key of the sender, which makes the transaction larger.
-pub fn transfer_gas(rules: &Rules, first: bool) -> u64 {
+pub fn transaction_len(action: &Action, first: bool) -> usize {
+    let action = borsh::object_length(action).expect("actions are short");
     // One byte says whether there is a key, and one the kind of each
     let key = if first {
         1 + MlDsa44::PUBLIC_KEY_LEN
     } else {
         0
     };
-    intrinsic_gas(rules, BODY_LEN + 1 + key + 1 + MlDsa44::SIGNATURE_LEN)
+    BODY_LEN + action + 1 + key + 1 + MlDsa44::SIGNATURE_LEN
+}
+
+/// Gas that a transfer to an address without a contract uses.
+pub fn transfer_gas(rules: &Rules, first: bool) -> u64 {
+    let action = Action::Call {
+        to: Address::from_bytes([0; Address::LEN]),
+        value: Amount::ZERO,
+        input: Vec::new(),
+    };
+    required_gas(rules, &action, transaction_len(&action, first))
+}
+
+impl<S: Storage> Node<S> {
+    /// Gas that a transaction needs at the moment, or what happens if it fails
+    /// anyway. `first` is explained at [`transaction_len`].
+    pub fn gas_for(
+        &self,
+        sender: Address,
+        action: &Action,
+        first: bool,
+    ) -> Result<Result<u64, Outcome>, CallError> {
+        let encoded_len = transaction_len(action, first);
+        let runs_code = self.has_contracts()
+            && (self.ledger().runs_code(action)).map_err(CallError::Storage)?;
+        if !runs_code {
+            let rules = self.spec().rules_at(self.next_slot());
+            return Ok(Ok(required_gas(rules, action, encoded_len)));
+        }
+        let (to, value, input) = match action {
+            Action::Call { to, value, input } => (Some(*to), *value, input.clone()),
+            Action::Create { value, init_code } => (None, *value, init_code.clone()),
+            Action::RotateKey { .. } => unreachable!("runs no code"),
+        };
+        self.estimate_gas(&Simulation {
+            sender,
+            to,
+            value,
+            input,
+            gas_limit: MAX_CALL_GAS,
+            encoded_len,
+        })
+    }
+
+    /// The same as [`Node::gas_for`], with 20% more for a contract. Other
+    /// transactions may change what it does before this one has its turn. What is
+    /// left over costs nothing.
+    pub fn gas_limit_for(
+        &self,
+        sender: Address,
+        action: &Action,
+        first: bool,
+    ) -> Result<Result<u64, Outcome>, CallError> {
+        let plain = required_gas(
+            self.spec().rules_at(self.next_slot()),
+            action,
+            transaction_len(action, first),
+        );
+        let gas = self.gas_for(sender, action, first)?;
+        Ok(gas.map(|gas| match gas {
+            gas if gas == plain => gas,
+            gas => (gas + gas / 5).min(MAX_CALL_GAS),
+        }))
+    }
 }
 
 /// The place of a transaction in the ledger.
@@ -54,25 +121,62 @@ pub fn transfer(
     fee: Fee,
     randomness: &[u8; 32],
 ) -> Transaction {
+    let action = Action::Call {
+        to,
+        value,
+        input: Vec::new(),
+    };
+    let gas_limit = transfer_gas(rules, position.first);
+    sign(account, position, action, gas_limit, fee, randomness)
+}
+
+/// Signs any transaction from `account`. `randomness` must never be used twice.
+pub fn sign(
+    account: &Account,
+    position: Position,
+    action: Action,
+    gas_limit: u64,
+    fee: Fee,
+    randomness: &[u8; 32],
+) -> Transaction {
     let body = TransactionBody {
         chain_id: position.chain_id,
         nonce: position.nonce,
         sender: account.address(),
-        gas_limit: transfer_gas(rules, position.first),
+        gas_limit,
         max_fee_per_gas: fee.max,
         max_tip_per_gas: fee.tip,
-        action: Action::Call {
-            to,
-            value,
-            input: Vec::new(),
-        },
+        action,
     };
     account.sign(body, position.first, randomness)
 }
 
+/// Why a contract refused a call, if it says so in one of the two ways that are
+/// built into Solidity: `Error(string)` and `Panic(uint256)`.
+pub fn revert_reason(output: &[u8]) -> Option<String> {
+    let (selector, data) = output.split_first_chunk::<4>()?;
+    let number = |at: usize| {
+        let word = data.get(at..at.checked_add(32)?)?;
+        let (zeros, number) = word.split_last_chunk::<8>()?;
+        let number = u64::from_be_bytes(*number);
+        zeros.iter().all(|byte| *byte == 0).then_some(number)
+    };
+    match selector {
+        [0x08, 0xc3, 0x79, 0xa0] => {
+            let start = usize::try_from(number(0)?).ok()?;
+            let len = usize::try_from(number(start)?).ok()?;
+            let text = data.get(start.checked_add(32)?..)?;
+            // Long ones were cut off
+            Some(String::from_utf8_lossy(&text[..len.min(text.len())]).into_owned())
+        }
+        [0x4e, 0x48, 0x7b, 0x71] => Some(format!("Panic(0x{:02x})", number(0)?)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use kisi_core::wallet::SeedPhrase;
+    use kisi_core::{evm::keccak, ledger::intrinsic_gas, wallet::SeedPhrase};
 
     use super::*;
 
@@ -92,5 +196,67 @@ mod tests {
             let needed = intrinsic_gas(&rules, tx.encode().len());
             assert_eq!(tx.body.gas_limit, needed);
         }
+    }
+
+    #[test]
+    fn the_length_is_known_before_signing() {
+        let account = Account::new(&SeedPhrase::from_entropy(&[0; 32]), 0, 0);
+        let fee = suggested_fee(Amount::from_units(1)).unwrap();
+        let (to, value) = (account.address(), Amount::ONE_KISI);
+        for first in [true, false] {
+            for len in [0, 1, 300] {
+                let bytes = vec![1; len];
+                let actions = [
+                    Action::Call {
+                        to,
+                        value,
+                        input: bytes.clone(),
+                    },
+                    Action::Create {
+                        value,
+                        init_code: bytes,
+                    },
+                    Action::RotateKey {
+                        new_key: account.public_key(),
+                    },
+                ];
+                for action in actions {
+                    let position = Position {
+                        chain_id: 1,
+                        nonce: 0,
+                        first,
+                    };
+                    let expected = transaction_len(&action, first);
+                    let tx = sign(&account, position, action, 0, fee, &[0; 32]);
+                    assert_eq!(tx.encode().len(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reads_the_reasons_of_solidity() {
+        let word = |number: u8| {
+            let mut word = [0; 32];
+            word[31] = number;
+            word
+        };
+        let selector = |name: &str| keccak(name.as_bytes())[..4].to_vec();
+        let mut text = [0; 32];
+        text[..5].copy_from_slice(b"mahal");
+        let error = selector("Error(string)");
+        let error = [&error[..], &word(32), &word(5), &text].concat();
+        assert_eq!(revert_reason(&error).as_deref(), Some("mahal"));
+        let panic = [&selector("Panic(uint256)")[..], &word(0x11)].concat();
+        assert_eq!(revert_reason(&panic).as_deref(), Some("Panic(0x11)"));
+        // Contracts can return anything
+        for len in 0..error.len() {
+            revert_reason(&error[..len]);
+        }
+        let hostile = [&error[..4], &[0xff; 96]].concat();
+        assert_eq!(revert_reason(&hostile), None);
+        let hostile = [&error[..4], &word(32), &[0; 24], &[0xff; 8], &text].concat();
+        assert_eq!(revert_reason(&hostile).unwrap().len(), 32);
+        assert_eq!(revert_reason(&[1, 2, 3, 4]), None);
     }
 }

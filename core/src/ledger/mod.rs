@@ -5,8 +5,9 @@
 
 mod execution;
 mod fees;
+mod simulate;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::anyhow;
 
@@ -14,12 +15,15 @@ use crate::{
     Address, ChainSpec, Transaction,
     block::{Block, Header, transactions_root, witness_root},
     crypto::Hash,
+    evm::Outcome,
     state::{Account, StateKey, StateStore, StateUpdate, commit_genesis},
 };
 use execution::Execution;
+use fees::required_gas_for;
 
 pub use execution::{ApplyError, InvalidTransaction, Ledger};
-pub use fees::{intrinsic_gas, next_base_fee, split_fees};
+pub use fees::{intrinsic_gas, next_base_fee, required_gas, split_fees};
+pub use simulate::Simulation;
 
 /// [`Header::results_root`] as long as there are no contracts.
 const NO_RESULTS: Hash = [0; 32];
@@ -94,10 +98,18 @@ fn encode_account(account: &Account) -> Option<Vec<u8>> {
         .then(|| borsh::to_vec(account).expect("writing to a Vec cannot fail"))
 }
 
-/// A new block together with what it changes.
+/// What a block changes, and what each of its transactions did.
+#[derive(Clone, Debug)]
+pub struct BlockResult {
+    pub update: StateUpdate,
+    /// In block order.
+    pub outcomes: Vec<Outcome>,
+}
+
+/// A new block together with its result.
 pub struct NewBlock {
     pub block: Block,
-    pub update: StateUpdate,
+    pub result: BlockResult,
     /// Candidates that can never be included and why. Those that merely did not
     /// fit are not listed.
     pub rejected: Vec<(Hash, InvalidTransaction)>,
@@ -114,22 +126,30 @@ pub fn build_block<S: StateStore>(
     let mut execution = Execution::new(spec, parent, store, slot)?;
     let mut transactions = Vec::new();
     let mut rejected = Vec::new();
+    // Senders with a transaction that did not fit. What they sent after it has to
+    // wait as well, and is not wrong
+    let mut waiting = BTreeSet::new();
     for tx in candidates {
+        if waiting.contains(&tx.body.sender) {
+            continue;
+        }
         match execution.apply(&tx) {
             Ok(()) => transactions.push(tx),
-            Err(ApplyError::BlockFull) => {}
+            Err(ApplyError::BlockFull) => {
+                waiting.insert(tx.body.sender);
+            }
             Err(ApplyError::Invalid(reason)) => rejected.push((tx.body.id(), reason)),
             Err(ApplyError::Storage(error)) => return Err(error.into()),
         }
     }
-    let (header, update) = execution.finish(&transactions)?;
+    let (header, result) = execution.finish(&transactions)?;
     let block = Block {
         header,
         transactions,
     };
     Ok(NewBlock {
         block,
-        update,
+        result,
         rejected,
     })
 }
@@ -171,7 +191,7 @@ pub fn verify_block<S: StateStore>(
     parent: &Header,
     store: &S,
     block: &Block,
-) -> Result<StateUpdate, BlockError> {
+) -> Result<BlockResult, BlockError> {
     let header = &block.header;
     verify_header(spec, parent, header)?;
     if !header.commits_to(&block.transactions) {
@@ -185,11 +205,11 @@ pub fn verify_block<S: StateStore>(
             ApplyError::Storage(error) => BlockError::Storage(error),
         })?;
     }
-    let (expected, update) = execution.finish(&block.transactions)?;
+    let (expected, result) = execution.finish(&block.transactions)?;
     if *header != expected {
         return Err(BlockError::WrongResult);
     }
-    Ok(update)
+    Ok(result)
 }
 
 fn overflow() -> anyhow::Error {

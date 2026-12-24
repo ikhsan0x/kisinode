@@ -7,7 +7,8 @@ use kisi_core::{
     Action, Address, Amount, Genesis, Rules, TransactionBody, ValidatorSet,
     block::{BLOCK_OVERHEAD, Block, Header},
     crypto::Hash,
-    ledger::{intrinsic_gas, split_fees},
+    evm::Outcome,
+    ledger::split_fees,
 };
 
 use crate::{Node, Storage};
@@ -45,7 +46,9 @@ pub struct BlockSummary {
 
 pub struct TransactionSummary {
     pub sender: Address,
+    /// Who got the value, or the new contract.
     pub receiver: Option<Address>,
+    pub success: bool,
     /// Paid per gas, tip included.
     pub gas_price: Amount,
 }
@@ -87,7 +90,7 @@ impl Explorer {
         for height in next..=node.tip().height {
             if let Some(block) = node.store().block(height)? {
                 let rules = node.spec().rules_at(block.header.slot);
-                let mut summary = BlockSummary::of(&block, rules);
+                let mut summary = BlockSummary::of(&block, &node.outcomes(&block)?, rules);
                 summary.signers = signers(node, &block.header)?;
                 self.blocks.insert(height, summary);
             }
@@ -187,21 +190,25 @@ pub fn signers<S: Storage>(node: &Node<S>, header: &Header) -> Result<Vec<Addres
 
 impl BlockSummary {
     /// Leaves out the signers, which are not part of the block.
-    pub fn of(block: &Block, rules: &Rules) -> Self {
+    pub fn of(block: &Block, outcomes: &[Outcome], rules: &Rules) -> Self {
         let header = &block.header;
         let mut bytes = BLOCK_OVERHEAD;
         let mut fees = Amount::ZERO;
-        let transactions = block.transactions.iter().map(|tx| {
-            let len = tx.encode().len();
-            bytes += len;
-            let fee = paid_fee(&tx.body, header.base_fee, len, rules);
-            fees = fee.and_then(|fee| fees.checked_add(fee)).unwrap_or(fees);
-            TransactionSummary {
-                sender: tx.body.sender,
-                receiver: receiver(&tx.body),
-                gas_price: gas_price(&tx.body, header.base_fee).unwrap_or(header.base_fee),
-            }
-        });
+        let transactions = block
+            .transactions
+            .iter()
+            .zip(outcomes)
+            .map(|(tx, outcome)| {
+                bytes += tx.encode().len();
+                let fee = paid_fee(&tx.body, header.base_fee, outcome.receipt.gas_used);
+                fees = fee.and_then(|fee| fees.checked_add(fee)).unwrap_or(fees);
+                TransactionSummary {
+                    sender: tx.body.sender,
+                    receiver: receiver(&tx.body).or(outcome.created),
+                    success: outcome.receipt.success,
+                    gas_price: gas_price(&tx.body, header.base_fee).unwrap_or(header.base_fee),
+                }
+            });
         let transactions = transactions.collect();
         Self {
             id: header.id(),
@@ -239,12 +246,7 @@ pub fn gas_price(body: &TransactionBody, base_fee: Amount) -> Option<Amount> {
     base_fee.checked_add(body.max_tip_per_gas.min(above_base))
 }
 
-/// What the sender paid on top of the value. `len` is the encoded size.
-pub fn paid_fee(
-    body: &TransactionBody,
-    base_fee: Amount,
-    len: usize,
-    rules: &Rules,
-) -> Option<Amount> {
-    gas_price(body, base_fee)?.checked_mul(intrinsic_gas(rules, len))
+/// What the sender paid on top of the value.
+pub fn paid_fee(body: &TransactionBody, base_fee: Amount, gas_used: u64) -> Option<Amount> {
+    gas_price(body, base_fee)?.checked_mul(gas_used)
 }

@@ -1884,6 +1884,7 @@ dependencies = [
  "fips204",
  "jmt",
  "ml-dsa",
+ "revm",
  "serde",
  "serde_json",
  "sha3 0.12.0",

@@ -1,15 +1,20 @@
-use std::path::Path;
+use std::{ops::RangeInclusive, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use kisi_chain::{Storage, keeps_certificate};
 use kisi_core::{
-    Transaction, TransactionBody,
+    Address, Transaction, TransactionBody,
     block::{Block, Header},
     consensus::Certificate,
     crypto::{Hash, PublicKey, Signature},
+    evm::Outcome,
+    ledger::BlockResult,
     state::{StateStore, StateUpdate},
 };
-use rusqlite::{Connection, OptionalExtension, Transaction as SqlTransaction, params};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction as SqlTransaction, params, params_from_iter,
+    types::Value,
+};
 
 const SCHEMA_VERSION: i64 = 2;
 
@@ -49,6 +54,23 @@ const SCHEMA: &str = "
     CREATE INDEX stale_values_version ON stale_values (version);
 ";
 
+/// Results of transactions, which older programs do not know. The version of the
+/// schema stays the same, so that such a program still accepts the file if somebody
+/// has to go back to it before the first contract exists.
+const RESULTS_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS outcomes (height INTEGER PRIMARY KEY, outcomes BLOB NOT NULL);
+    -- Only finds the transactions, whose logs are in `outcomes`
+    CREATE TABLE IF NOT EXISTS logs (
+        height INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        address BLOB NOT NULL,
+        topic BLOB NOT NULL, -- The first one, or empty
+        PRIMARY KEY (height, position, address, topic)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS logs_address ON logs (address, height);
+    CREATE INDEX IF NOT EXISTS logs_topic ON logs (topic, height);
+";
+
 /// Blocks and state in one SQLite file.
 pub struct Store {
     db: Connection,
@@ -57,6 +79,8 @@ pub struct Store {
 /// Where a transaction was included.
 pub struct Included {
     pub height: u64,
+    /// Place in the block.
+    pub position: u64,
     pub body: TransactionBody,
 }
 
@@ -85,7 +109,56 @@ impl Store {
                 "the database has format {version}, but this program needs {SCHEMA_VERSION}"
             ),
         }
+        db.execute_batch(&format!("BEGIN; {RESULTS_SCHEMA} COMMIT;"))?;
         Ok(Self { db })
+    }
+
+    pub fn height_of(&self, block: &Hash) -> Result<Option<u64>> {
+        self.db
+            .prepare_cached("SELECT height FROM blocks WHERE id = ?")?
+            .query_row([block], |row| row.get::<_, i64>(0))
+            .optional()?
+            .map(|height| Ok(height.try_into()?))
+            .transpose()
+    }
+
+    /// Height and place of up to `limit` transactions that have a log from one of
+    /// `addresses` with one of `topics` in first place, oldest first. An empty list
+    /// matches everything.
+    pub fn transactions_with_logs(
+        &self,
+        heights: RangeInclusive<u64>,
+        addresses: &[Address],
+        topics: &[Hash],
+        limit: usize,
+    ) -> Result<Vec<(u64, u64)>> {
+        let marks = |count: usize| vec!["?"; count].join(", ");
+        let mut query =
+            "SELECT DISTINCT height, position FROM logs WHERE height BETWEEN ? AND ?".to_owned();
+        let mut values: Vec<Value> = vec![
+            sql(*heights.start())?.into(),
+            sql((*heights.end()).min(i64::MAX as u64))?.into(),
+        ];
+        if !addresses.is_empty() {
+            query += &format!(" AND address IN ({})", marks(addresses.len()));
+            let addresses = addresses.iter().map(|address| address.as_bytes().to_vec());
+            values.extend(addresses.map(Value::from));
+        }
+        if !topics.is_empty() {
+            query += &format!(" AND topic IN ({})", marks(topics.len()));
+            values.extend(topics.iter().map(|topic| Value::from(topic.to_vec())));
+        }
+        query += " ORDER BY height, position LIMIT ?";
+        values.push(sql(limit as u64)?.into());
+        let mut query = self.db.prepare(&query)?;
+        let rows = query.query_map(params_from_iter(values), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        rows.map(|row| {
+            let (height, position) = row?;
+            Ok((height.try_into()?, position.try_into()?))
+        })
+        .collect()
     }
 
     /// Transaction ids of a block, in order.
@@ -99,14 +172,16 @@ impl Store {
 
     pub fn transaction(&self, id: &Hash) -> Result<Option<Included>> {
         self.db
-            .prepare_cached("SELECT height, body FROM transactions WHERE id = ?")?
+            .prepare_cached("SELECT height, position, body FROM transactions WHERE id = ?")?
             .query_row([id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+                let height: i64 = row.get(0)?;
+                Ok((height, row.get::<_, i64>(1)?, row.get::<_, Vec<u8>>(2)?))
             })
             .optional()?
-            .map(|(height, body)| {
+            .map(|(height, position, body)| {
                 Ok(Included {
                     height: height.try_into()?,
+                    position: position.try_into()?,
                     body: decode(&body)?,
                 })
             })
@@ -197,6 +272,15 @@ impl Storage for Store {
         Ok(1)
     }
 
+    fn outcomes(&self, height: u64) -> Result<Option<Vec<Outcome>>> {
+        self.db
+            .prepare_cached("SELECT outcomes FROM outcomes WHERE height = ?")?
+            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .optional()?
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
     fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()> {
         let sql = self.db.transaction()?;
         insert_block(&sql, header, None)?;
@@ -208,7 +292,7 @@ impl Storage for Store {
         &mut self,
         block: &Block,
         certificate: Option<&Certificate>,
-        update: StateUpdate,
+        result: BlockResult,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         insert_block(&tx, &block.header, certificate)?;
@@ -232,7 +316,8 @@ impl Storage for Store {
                 ])?;
             }
         }
-        insert_state(&tx, update)?;
+        insert_outcomes(&tx, block.header.height, &result.outcomes)?;
+        insert_state(&tx, result.update)?;
         Ok(tx.commit()?)
     }
 
@@ -283,6 +368,23 @@ fn insert_block(
     if let Some(certificate) = certificate {
         tx.prepare_cached("INSERT INTO certificates (height, certificate) VALUES (?, ?)")?
             .execute(params![sql(header.height)?, borsh::to_vec(certificate)?])?;
+    }
+    Ok(())
+}
+
+fn insert_outcomes(tx: &SqlTransaction<'_>, height: u64, outcomes: &[Outcome]) -> Result<()> {
+    let height = sql(height)?;
+    tx.prepare_cached("INSERT INTO outcomes (height, outcomes) VALUES (?, ?)")?
+        .execute(params![height, borsh::to_vec(outcomes)?])?;
+    let mut insert = tx.prepare_cached(
+        "INSERT OR IGNORE INTO logs (height, position, address, topic) VALUES (?, ?, ?, ?)",
+    )?;
+    for (position, outcome) in outcomes.iter().enumerate() {
+        for log in &outcome.receipt.logs {
+            let topic = log.topics.first().map_or(&[][..], |topic| topic);
+            let position = sql(position as u64)?;
+            insert.execute(params![height, position, log.address.as_bytes(), topic])?;
+        }
     }
     Ok(())
 }

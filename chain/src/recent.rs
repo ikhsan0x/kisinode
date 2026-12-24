@@ -7,6 +7,8 @@ use kisi_core::{
     block::{Block, Header},
     consensus::Certificate,
     crypto::Hash,
+    evm::{Log, Outcome},
+    ledger::BlockResult,
     state::{StateStore, StateUpdate},
 };
 
@@ -39,6 +41,9 @@ enum Table {
     Signers = 8,
     /// Votes of this validator, only while it decides on the next block.
     Ballot = 9,
+    /// Height to what the transactions of the block did. Missing for blocks from
+    /// before contracts existed.
+    Outcomes = 10,
 }
 
 impl Table {
@@ -73,9 +78,41 @@ pub struct OwnTransaction {
     pub height: u64,
     pub slot: u64,
     pub base_fee: Amount,
-    /// Encoded size, which decides the fee.
     pub len: u32,
     pub body: TransactionBody,
+    /// Logs only if they mention the watched address. `None` for a transfer from
+    /// before contracts existed. Stored behind the rest, if it is there.
+    #[borsh(skip)]
+    pub outcome: Option<Outcome>,
+}
+
+/// Longer data in a log of a transaction that is kept forever is cut off.
+const MAX_LOG_DATA: usize = 1_024;
+/// Likewise for more logs than this.
+const MAX_LOGS: usize = 64;
+
+impl OwnTransaction {
+    fn encode(&self) -> Vec<u8> {
+        let mut bytes = encode(self);
+        if let Some(outcome) = &self.outcome {
+            bytes.extend(encode(outcome));
+        }
+        bytes
+    }
+
+    fn decode(mut bytes: &[u8]) -> Result<Self> {
+        let mut own = Self::deserialize(&mut bytes).context("the data is damaged")?;
+        if !bytes.is_empty() {
+            own.outcome = Some(decode(bytes)?);
+        }
+        Ok(own)
+    }
+}
+
+/// Whether a log names an address in one of its topics, like a payment of a token.
+pub fn mentions(log: &Log, address: Address) -> bool {
+    let is_address = |topic: &Hash| topic[..12] == [0; 12] && topic[12..] == address.as_bytes()[..];
+    log.topics.iter().any(is_address)
 }
 
 impl RecentStore {
@@ -103,8 +140,10 @@ impl RecentStore {
             block_bytes: 0,
             max_blocks: max_blocks.max(1),
         };
-        let sizes = store.table(Table::Blocks).map(|(_, block)| block.len());
-        (store.blocks, store.block_bytes) = (sizes.clone().count(), sizes.sum());
+        let blocks = store.table(Table::Blocks);
+        let all = blocks.clone().chain(store.table(Table::Outcomes));
+        let bytes = all.map(|(_, value)| value.len()).sum();
+        (store.blocks, store.block_bytes) = (blocks.count(), bytes);
         store
     }
 
@@ -122,7 +161,8 @@ impl RecentStore {
     /// Transactions of the watched address, newest first.
     pub fn own_transactions(&self) -> Result<Vec<OwnTransaction>> {
         let own = self.table(Table::Own).rev();
-        own.map(|(_, transaction)| decode(transaction)).collect()
+        own.map(|(_, transaction)| OwnTransaction::decode(transaction))
+            .collect()
     }
 
     /// Remembers a transaction until a block includes it, so that it can be sent
@@ -201,9 +241,12 @@ impl RecentStore {
             for table in [Table::Certificates, Table::Signers] {
                 self.delete(table.key(&[&key[1..]]));
             }
+            let outcomes = Table::Outcomes.key(&[&key[1..]]);
+            let outcomes_len = self.entries.get(&outcomes).map_or(0, Vec::len);
+            self.delete(outcomes);
             self.delete(key);
             self.blocks -= 1;
-            self.block_bytes -= len;
+            self.block_bytes -= len + outcomes_len;
         }
     }
 }
@@ -256,6 +299,14 @@ impl Storage for RecentStore {
             .transpose()
     }
 
+    fn outcomes(&self, height: u64) -> Result<Option<Vec<Outcome>>> {
+        let key = Table::Outcomes.key(&[&height.to_be_bytes()]);
+        self.entries
+            .get(&key)
+            .map(|bytes| decode(bytes))
+            .transpose()
+    }
+
     fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()> {
         self.put(Table::Genesis.key(&[]), encode(header));
         self.write_state(update);
@@ -266,7 +317,7 @@ impl Storage for RecentStore {
         &mut self,
         block: &Block,
         certificate: Option<&Certificate>,
-        update: StateUpdate,
+        result: BlockResult,
     ) -> Result<()> {
         let previous = block.header.height.saturating_sub(1);
         if !keeps_certificate(previous) {
@@ -278,14 +329,21 @@ impl Storage for RecentStore {
             self.put(Table::Certificates.key(&[&height]), encode(certificate));
             self.put(Table::Signers.key(&[&height]), encode(&signers));
         }
-        let bytes = encode(block);
+        let (bytes, outcomes) = (encode(block), encode(&result.outcomes));
         self.blocks += 1;
-        self.block_bytes += bytes.len();
+        self.block_bytes += bytes.len() + outcomes.len();
         self.put(Table::Blocks.key(&[&height]), bytes);
-        for (position, tx) in (0u32..).zip(&block.transactions) {
+        self.put(Table::Outcomes.key(&[&height]), outcomes);
+        let transactions = block.transactions.iter().zip(result.outcomes);
+        for (position, (tx, mut outcome)) in (0u32..).zip(transactions) {
             let body = &tx.body;
             let receives = matches!(&body.action, Action::Call { to, .. } if *to == self.watched);
-            if body.sender == self.watched || receives {
+            let logs = &mut outcome.receipt.logs;
+            logs.retain(|log| mentions(log, self.watched));
+            logs.truncate(MAX_LOGS);
+            logs.iter_mut()
+                .for_each(|log| log.data.truncate(MAX_LOG_DATA));
+            if body.sender == self.watched || receives || !logs.is_empty() {
                 let key = Table::Own.key(&[&height, &position.to_be_bytes()]);
                 let own = OwnTransaction {
                     height: block.header.height,
@@ -293,13 +351,14 @@ impl Storage for RecentStore {
                     base_fee: block.header.base_fee,
                     len: tx.encode().len() as u32,
                     body: body.clone(),
+                    outcome: Some(outcome),
                 };
-                self.put(key, encode(&own));
+                self.put(key, own.encode());
                 self.own_version += 1;
             }
             self.drop_waiting(&body.id());
         }
-        self.write_state(update);
+        self.write_state(result.update);
         self.drop_old_blocks();
         Ok(())
     }
@@ -349,4 +408,42 @@ fn encode<T: BorshSerialize>(value: &T) -> Vec<u8> {
 
 fn decode<T: BorshDeserialize>(bytes: &[u8]) -> Result<T> {
     borsh::from_slice(bytes).context("the data is damaged")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Browsers keep these forever, and wrote them without a result before
+    /// contracts existed.
+    #[test]
+    fn reads_own_transactions_of_older_versions() {
+        let mut own = OwnTransaction {
+            height: 1,
+            slot: 2,
+            base_fee: Amount::from_units(3),
+            len: 4,
+            body: TransactionBody {
+                chain_id: 5,
+                nonce: 6,
+                sender: Address::from_bytes([7; 20]),
+                gas_limit: 8,
+                max_fee_per_gas: Amount::ZERO,
+                max_tip_per_gas: Amount::ZERO,
+                action: Action::Call {
+                    to: Address::from_bytes([9; 20]),
+                    value: Amount::ONE_KISI,
+                    input: Vec::new(),
+                },
+            },
+            outcome: None,
+        };
+        // Numbers, then the body with its action
+        let old_len = 8 + 8 + 16 + 4 + 76 + 41;
+        assert_eq!(own.encode().len(), old_len);
+        assert_eq!(OwnTransaction::decode(&own.encode()).unwrap(), own);
+        own.outcome = Some(Outcome::plain(21_000));
+        assert_eq!(OwnTransaction::decode(&own.encode()).unwrap(), own);
+        assert!(OwnTransaction::decode(&own.encode()[..old_len + 3]).is_err());
+    }
 }

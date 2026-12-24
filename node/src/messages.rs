@@ -2,7 +2,11 @@
 //! English for developers.
 
 use kisi_chain::{PoolError, SubmitError};
-use kisi_core::{AddressError, AmountError, TransactionError, ledger::InvalidTransaction};
+use kisi_core::{
+    AddressError, AmountError, TransactionError,
+    evm::{MAX_CALL_GAS, MAX_INIT_CODE_LEN},
+    ledger::InvalidTransaction,
+};
 
 pub trait Explain {
     fn explain(&self) -> String;
@@ -36,7 +40,14 @@ impl Explain for InvalidTransaction {
                 format!("Batas gas terlalu rendah. Minimal {required}.")
             }
             Self::FeeTooLow => "Biaya di bawah biaya dasar saat ini.".into(),
-            Self::ContractsNotSupported => "Smart contract belum didukung.".into(),
+            Self::ContractsNotSupported => "Smart contract belum aktif di jaringan ini.".into(),
+            Self::GasLimitTooHigh => format!(
+                "Batas gas terlalu tinggi. Paling banyak {MAX_CALL_GAS} untuk satu transaksi."
+            ),
+            Self::CodeTooLarge => {
+                format!("Kode kontrak terlalu besar. Paling banyak {MAX_INIT_CODE_LEN} byte.")
+            }
+            Self::Rejected => "Transaksi ditolak oleh mesin kontrak.".into(),
         }
     }
 }

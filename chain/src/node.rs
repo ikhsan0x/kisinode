@@ -1,15 +1,16 @@
 use anyhow::{Context, Result, ensure};
 use kisi_consensus::Memory;
 use kisi_core::{
-    Address, Amount, ChainSpec, Genesis, Transaction,
+    Action, Address, Amount, ChainSpec, Genesis, Transaction,
     block::{Block, Header},
     consensus::Certificate,
     crypto::Hash,
+    evm::{CallError, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
     ledger::{
-        BlockError, InvalidTransaction, Ledger, genesis_block, intrinsic_gas, next_base_fee,
-        verify_block,
+        BlockError, BlockResult, InvalidTransaction, Ledger, Simulation, genesis_block,
+        intrinsic_gas, next_base_fee, required_gas, verify_block,
     },
-    state::{Account, StateUpdate},
+    state::Account,
 };
 use kisi_net::Message;
 
@@ -134,7 +135,46 @@ impl<S: Storage> Node<S> {
     }
 
     pub fn account(&self, address: Address) -> Result<Account> {
-        Ledger::at(&self.tip, &self.store).account(address)
+        self.ledger().account(address)
+    }
+
+    /// The state after the newest block.
+    pub fn ledger(&self) -> Ledger<'_, S> {
+        Ledger::at(&self.tip, &self.store)
+    }
+
+    /// The earliest slot that the next block can have. Without transactions there
+    /// are no blocks, so the tip alone may be from long ago.
+    pub fn next_slot(&self) -> u64 {
+        self.round.slot().max(self.tip.slot + 1)
+    }
+
+    /// Whether the next block can create and call contracts.
+    pub fn has_contracts(&self) -> bool {
+        self.spec.contracts_at(self.next_slot())
+    }
+
+    /// Tries out a call as if it was in the next block.
+    pub fn simulate(&self, call: &Simulation) -> Result<Outcome, CallError> {
+        call.run(&self.spec, &self.tip, &self.store, self.next_slot())
+    }
+
+    /// See [`Simulation::estimate_gas`].
+    pub fn estimate_gas(&self, call: &Simulation) -> Result<Result<u64, Outcome>, CallError> {
+        call.estimate_gas(&self.spec, &self.tip, &self.store, self.next_slot())
+    }
+
+    /// What each transaction of a stored block did.
+    pub fn outcomes(&self, block: &Block) -> Result<Vec<Outcome>> {
+        if let Some(outcomes) = self.store.outcomes(block.header.height)? {
+            return Ok(outcomes);
+        }
+        // Older programs did not store this, but also knew only transfers, which
+        // always succeed
+        let rules = self.spec.rules_at(block.header.slot);
+        let gas = |tx: &Transaction| intrinsic_gas(rules, tx.encode().len());
+        let outcomes = block.transactions.iter().map(gas).map(Outcome::plain);
+        Ok(outcomes.collect())
     }
 
     /// What a wallet needs for its next transaction, waiting ones included.
@@ -143,7 +183,7 @@ impl<S: Storage> Node<S> {
     }
 
     fn pending_before(&self, address: Address, nonce: Option<u64>) -> Result<Pending> {
-        let ledger = Ledger::at(&self.tip, &self.store);
+        let ledger = self.ledger();
         let ledger_nonce = ledger.account(address)?.nonce;
         let key = ledger.public_key(address)?;
         Ok(self.mempool.pending(address, nonce, ledger_nonce, key))
@@ -152,13 +192,27 @@ impl<S: Storage> Node<S> {
     /// Checks a transaction and queues it for the next block.
     pub fn submit(&mut self, tx: Transaction) -> Result<Hash, SubmitError> {
         let body = &tx.body;
-        let rules = self.spec.rules_at(self.tip.slot + 1);
-        let gas = intrinsic_gas(rules, tx.encode().len());
+        let slot = self.next_slot();
+        let rules = self.spec.rules_at(slot);
+        let gas = required_gas(rules, &body.action, tx.encode().len());
         if gas > rules.gas_limit {
             return Err(SubmitError::TooLargeForBlock);
         }
         if body.gas_limit < gas {
             return Err(InvalidTransaction::GasLimitTooLow { required: gas }.into());
+        }
+        if body.action.needs_contracts() {
+            if !self.spec.contracts_at(slot) {
+                return Err(InvalidTransaction::ContractsNotSupported.into());
+            }
+            if body.gas_limit > MAX_CALL_GAS {
+                return Err(InvalidTransaction::GasLimitTooHigh.into());
+            }
+        }
+        if let Action::Create { init_code, .. } = &body.action
+            && init_code.len() > MAX_INIT_CODE_LEN
+        {
+            return Err(InvalidTransaction::CodeTooLarge.into());
         }
 
         let account = self.account(body.sender)?;
@@ -181,9 +235,6 @@ impl<S: Storage> Node<S> {
         if !affordable {
             return Err(InvalidTransaction::InsufficientBalance.into());
         }
-        if !body.action.is_supported() {
-            return Err(InvalidTransaction::ContractsNotSupported.into());
-        }
         tx.verify(self.genesis().chain_id, pending.key.as_ref())
             .map_err(InvalidTransaction::from)?;
 
@@ -200,11 +251,11 @@ impl<S: Storage> Node<S> {
         certificate: Option<&Certificate>,
     ) -> Result<(), BlockError> {
         // A validator has already checked it when it was proposed
-        let update = match self.round.take_candidate(&block.header.id()) {
-            Some((candidate, update)) if candidate == *block => update,
+        let result = match self.round.take_candidate(&block.header.id()) {
+            Some((candidate, result)) if candidate == *block => result,
             _ => verify_block(&self.spec, &self.tip, &self.store, block)?,
         };
-        self.append(block, certificate, update)?;
+        self.append(block, certificate, result)?;
         Ok(())
     }
 
@@ -212,9 +263,9 @@ impl<S: Storage> Node<S> {
         &mut self,
         block: &Block,
         certificate: Option<&Certificate>,
-        update: StateUpdate,
+        result: BlockResult,
     ) -> Result<()> {
-        self.store.append(block, certificate, update)?;
+        self.store.append(block, certificate, result)?;
         self.tip = block.header.clone();
         let (signer, slot) = (self.signer.as_ref(), self.round.slot());
         self.round = Round::new(&self.spec, &self.tip, signer, slot, Memory::default());

@@ -101,11 +101,105 @@ fn sqlite_and_memory_agree_on_every_block() {
     for height in 1..=30 {
         let block = node.store().block(height).unwrap().unwrap();
         let update = verify_block(node.spec(), &parent, &memory, &block).unwrap();
-        memory.write(update);
+        memory.write(update.update);
         follower.import(&block, None).unwrap();
         parent = block.header;
     }
     assert_eq!(parent, *node.tip());
+    assert_eq!(follower.tip(), node.tip());
+}
+
+/// Code that runs once: LOG1 with the byte at 31 of its own code as the topic.
+fn announcer(topic: u8) -> Vec<u8> {
+    vec![0x60, topic, 0x60, 0, 0x60, 0, 0xa1]
+}
+
+fn create(sender: &Account, nonce: u64, topic: u8) -> Transaction {
+    let mut body = transfer(sender, nonce, "0").body;
+    body.action = Action::Create {
+        value: Amount::ZERO,
+        init_code: announcer(topic),
+    };
+    sender.sign(body, nonce == 0, &[0; 32])
+}
+
+#[test]
+fn an_older_database_learns_to_store_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chain.sqlite");
+    let mut node = open(genesis(), &path).unwrap();
+    grow(&mut node, 3);
+    let expected: Vec<_> = (1..=3)
+        .map(|height| {
+            let block = node.store().block(height).unwrap().unwrap();
+            node.outcomes(&block).unwrap()
+        })
+        .collect();
+    assert!(expected.iter().all(|outcomes| outcomes.len() == 1));
+    drop(node);
+    // What an older program leaves behind
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch("DROP TABLE outcomes; DROP TABLE logs;")
+        .unwrap();
+    drop(old);
+
+    let upgrade = Upgrade {
+        slot: 10,
+        rules: None,
+        validators: None,
+        contracts: true,
+    };
+    let spec = ChainSpec::new(genesis(), vec![upgrade]).unwrap();
+    let mut node = Node::with_store(spec.clone(), Store::open(&path).unwrap()).unwrap();
+    node.vote_with(validator(), [1; 32]).unwrap();
+    // Everything could only succeed back then, and used the same gas
+    for height in 1..=3 {
+        assert_eq!(node.store().outcomes(height).unwrap(), None);
+        let block = node.store().block(height).unwrap().unwrap();
+        assert_eq!(
+            node.outcomes(&block).unwrap(),
+            expected[height as usize - 1]
+        );
+    }
+
+    node.tick(10, true).unwrap();
+    node.submit(create(&account(0), 3, 7)).unwrap();
+    node.submit(create(&account(1), 0, 8)).unwrap();
+    produce(&mut node, 11).unwrap();
+    node.submit(create(&account(0), 4, 7)).unwrap();
+    let block = produce(&mut node, 12).unwrap();
+    let topic = |number: u8| {
+        let mut topic = [0; 32];
+        topic[31] = number;
+        topic
+    };
+    let store = node.store();
+    let find = |heights, addresses: &[Address], topics: &[_], limit| {
+        store
+            .transactions_with_logs(heights, addresses, topics, limit)
+            .unwrap()
+    };
+    assert_eq!(find(1..=9, &[], &[], 9), [(4, 0), (4, 1), (5, 0)]);
+    assert_eq!(find(1..=9, &[], &[], 2), [(4, 0), (4, 1)]);
+    assert_eq!(find(0..=u64::MAX, &[], &[topic(8)], 9).len(), 1);
+    assert_eq!(find(1..=9, &[], &[topic(7), topic(8)], 9).len(), 3);
+    assert_eq!(find(1..=4, &[], &[topic(7)], 9).len(), 1);
+    let outcome = &node.outcomes(&block).unwrap()[0];
+    let created = outcome.created.unwrap();
+    assert_eq!(outcome.receipt.logs[0].address, created);
+    assert_eq!(find(1..=9, &[created], &[], 9), [(5, 0)]);
+    assert_eq!(find(1..=9, &[created], &[topic(8)], 9), []);
+    let found = store.transaction(&block.transactions[0].body.id());
+    let found = found.unwrap().unwrap();
+    assert_eq!((found.height, found.position), (5, 0));
+    assert_eq!(store.height_of(&block.header.id()).unwrap(), Some(5));
+
+    // A follower that stores everything itself agrees
+    let mut follower = Node::with_store(spec, Store::in_memory().unwrap()).unwrap();
+    for height in 1..=5 {
+        let block = node.store().block(height).unwrap().unwrap();
+        follower.import(&block, None).unwrap();
+    }
     assert_eq!(follower.tip(), node.tip());
 }
 
@@ -401,11 +495,13 @@ fn upgrades_are_read_from_a_file() {
             slot: 5,
             rules: None,
             validators: Some(vec![validator().public_key()].into()),
+            contracts: false,
         },
         Upgrade {
             slot: 9,
             rules: Some(Rules::default()),
             validators: None,
+            contracts: false,
         },
     ];
     assert_eq!(genesis_file::parse_upgrades(&json).unwrap(), expected);

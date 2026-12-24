@@ -133,6 +133,9 @@ pub struct Upgrade {
     pub rules: Option<Rules>,
     /// Decides on every block whose parent is in `slot` or later.
     pub validators: Option<ValidatorSet>,
+    /// Allows contracts, for good. Not part of [`Rules`], since those also exist
+    /// in the genesis, whose hash must not change.
+    pub contracts: bool,
 }
 
 /// The rules of a network over its whole life: where it starts, and everything
@@ -196,6 +199,11 @@ impl ChainSpec {
     pub fn rules_at(&self, slot: u64) -> &Rules {
         let changed = self.active(slot).find_map(|upgrade| upgrade.rules.as_ref());
         changed.unwrap_or(&self.genesis.rules)
+    }
+
+    /// Whether transactions in `slot` can create and call contracts.
+    pub fn contracts_at(&self, slot: u64) -> bool {
+        self.active(slot).any(|upgrade| upgrade.contracts)
     }
 
     /// Version of the rules in `slot`, which every header names.
