@@ -15,10 +15,6 @@ use crate::{
     mempool::{Mempool, Pending, PoolError},
 };
 
-/// Blocks whose state stays available. Phase 4 needs it to switch between
-/// branches that are not final yet.
-const KEPT_STATES: u64 = 1_000;
-
 /// The chain of one node together with the transactions waiting for a block.
 pub struct Node<S> {
     genesis: Genesis,
@@ -216,7 +212,7 @@ impl<S: Storage> Node<S> {
         for tx in &block.transactions {
             self.mempool.advance(tx.body.sender, tx.body.nonce + 1);
         }
-        if let Some(oldest) = self.tip.height.checked_sub(KEPT_STATES) {
+        if let Some(oldest) = self.tip.height.checked_sub(S::KEPT_STATES) {
             self.store.prune_state(oldest)?;
         }
         Ok(())

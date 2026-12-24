@@ -16,6 +16,8 @@ import { Storage, type Entry, type StoredWallet } from './storage';
 import type { NodeApi, NodeMethod, Request, Status, TransactionView, WorkerEvent } from './types';
 
 const TICK_MS = 200;
+/** While catching up, the history can change thousands of times. */
+const HISTORY_MS = 2_000;
 /** Slots that the page may show. */
 const SLOTS = 78;
 
@@ -81,15 +83,16 @@ async function start(address: string): Promise<void> {
 		await storage.clearChain();
 		node = await create();
 	}
-	step((node, now, unix) => node.tick(now, unix));
-	ticker = setInterval(() => step((node, now, unix) => node.tick(now, unix)), TICK_MS);
+	tick();
+	ticker = setInterval(tick, TICK_MS);
 }
 
 function stop(): void {
 	clearInterval(ticker);
 	node?.free();
 	node = undefined;
-	lastState = lastHistory = '';
+	lastState = '';
+	lastHistory = -1;
 }
 
 function step(action: (node: WebNode, now: number, unix: number) => unknown[]): void {
@@ -99,7 +102,6 @@ function step(action: (node: WebNode, now: number, unix: number) => unknown[]): 
 			if (typeof what === 'string') post({ type: 'drop', peer, reason: what });
 			else post({ type: 'send', peer, message: what }, [what.buffer]);
 		}
-		report();
 	} catch (error) {
 		console.error(error);
 		stop();
@@ -109,23 +111,37 @@ function step(action: (node: WebNode, now: number, unix: number) => unknown[]): 
 	void save();
 }
 
+/** The only place that reports. Doing it for every message would take several
+ * times longer than handling the messages while there is a lot to catch up. */
+function tick(): void {
+	step((node, now, unix) => {
+		const output = node.tick(now, unix);
+		report(node, now, unix);
+		return output;
+	});
+}
+
 let lastState = '';
-let lastHistory = '';
+let lastHistory = -1;
+let historyAt = 0;
 
 /** Tells the page what has changed, if anything. */
-function report(): void {
-	if (!node) return;
-	const status = node.status();
-	const slots = node.slots(SLOTS, Date.now());
-	if (status + slots === lastState) return;
-	lastState = status + slots;
-	const parsed = JSON.parse(status) as Status;
-	// Can be long, and changes only with blocks and waiting transactions
-	const version = `${parsed.height}/${parsed.waiting}/${parsed.available}`;
-	const history =
-		version === lastHistory ? undefined : (JSON.parse(node.history()) as TransactionView[]);
-	lastHistory = version;
-	post({ type: 'state', status: parsed, slots, history });
+function report(node: WebNode, now: number, unix: number): void {
+	const json = node.status();
+	const slots = node.slots(SLOTS, unix);
+	if (json + slots === lastState) return;
+	const status = JSON.parse(json) as Status;
+	let history: TransactionView[] | undefined;
+	const outdated = status.historyVersion !== lastHistory;
+	const due = !status.syncing || now - historyAt >= HISTORY_MS;
+	if (outdated && due) {
+		history = JSON.parse(node.history()) as TransactionView[];
+		lastHistory = status.historyVersion;
+		historyAt = now;
+	}
+	// Otherwise nothing would bring up the history that was left out
+	lastState = outdated && !due ? '' : json + slots;
+	post({ type: 'state', status, slots, history });
 }
 
 function running(): WebNode {
@@ -194,7 +210,7 @@ const handlers: Handlers = {
 	async send(password, to, amount) {
 		const id = running().send(vault(), password, to, amount, random(32));
 		// On the disk before the user is told, or closing the tab would lose it
-		step((node, now, unix) => node.tick(now, unix));
+		tick();
 		await writing;
 		return id;
 	},

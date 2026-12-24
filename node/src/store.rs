@@ -121,6 +121,8 @@ impl Store {
 }
 
 impl Storage for Store {
+    const KEPT_STATES: u64 = 1_000;
+
     fn header(&self, height: u64) -> Result<Option<Header>> {
         self.db
             .prepare_cached("SELECT header FROM blocks WHERE height = ?")?

@@ -62,6 +62,21 @@ WASM (V8 di Node 22, tiga varian bergantian dalam satu proses, median dan rentan
 
 Halaman `/bench` juga dijalankan di Chromium 159 sampai selesai. Angkanya berada di kisaran yang sama.
 
+## Node di browser
+
+Aplikasi web utuh di Chromium 159, container yang sama, 24 Desember 2026. Node baru menyusul rantai lewat WebSocket dari server di mesin yang sama.
+
+| Ukuran | Sebelum | Sesudah |
+|---|---|---|
+| Menyusul 1.500 blok, 12.000 transaksi | 19,5 detik | 6,5 detik |
+| Membuka ulang setelahnya | 2,4 detik | 0,9 detik |
+| CPU saat diam, seluruh browser | 2,6% satu inti | 1,6% satu inti |
+
+- Yang diperbaiki: riwayat transaksi disusun ulang di setiap blok, tampilan diberi tahu di setiap pesan, dan state 1.000 blok ikut disimpan. Sekarang riwayat hanya disusun saat berubah, tampilan diberi tahu paling banyak 5 kali per detik, dan browser menyimpan state 100 blok.
+- Sisa waktunya terutama verifikasi tanda tangan: ±0,3 ms per transaksi.
+- Berkas WASM 1 MB, menjadi 272 KB setelah kompresi Brotli. `wasm-opt` hanya menghemat 0,1% setelah kompresi, jadi tidak dipakai.
+- Validator di server memakai ±8 MB memori saat diam. Puncaknya 70 MB, saat wallet dibuka.
+
 ## Kesimpulan sementara
 
 1. **`opt-level = 3` untuk semua target.** Di WASM, `"z"` 2,5-3x lebih lambat dan hanya menghemat 16 KB setelah gzip.

@@ -31,6 +31,17 @@ pub struct WebNode {
     node: Node<RecentStore>,
     engine: Engine,
     address: Address,
+    /// Result of the last call of `slots` and what it was made from.
+    slots: Option<(SlotsInput, String)>,
+}
+
+/// Everything that `slots` depends on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SlotsInput {
+    count: u32,
+    current: u64,
+    height: u64,
+    syncing: bool,
 }
 
 #[derive(Serialize)]
@@ -47,6 +58,8 @@ struct Status {
     peers: usize,
     syncing: bool,
     waiting: usize,
+    /// Changes whenever `history` does.
+    history_version: u64,
     slot_seconds: u64,
     max_block_len: u32,
     gas_limit: u64,
@@ -141,6 +154,7 @@ impl WebNode {
             node,
             engine,
             address,
+            slots: None,
         })
     }
 
@@ -242,6 +256,7 @@ impl WebNode {
             peers: self.engine.peer_count(),
             syncing: self.is_syncing(),
             waiting: node.waiting(),
+            history_version: node.store().own_version(),
             slot_seconds: genesis.rules.slot_seconds,
             max_block_len: genesis.rules.max_block_len,
             gas_limit: genesis.rules.gas_limit,
@@ -259,29 +274,21 @@ impl WebNode {
     /// One letter per slot up to now: `b` for a block, `m` for a block with a
     /// transaction of the user, `-` for an empty slot, `?` for one that this node
     /// has not reached yet.
-    pub fn slots(&self, count: u32, unix: f64) -> Result<String, JsError> {
+    pub fn slots(&mut self, count: u32, unix: f64) -> Result<String, JsError> {
         let genesis = self.node.genesis();
-        let current = genesis.slot_at((unix / 1_000.0) as u64).unwrap_or(0);
-        let first = (current + 1).saturating_sub(count.into());
-        let unknown = if self.is_syncing() {
-            self.node.tip().slot + 1
-        } else {
-            u64::MAX
+        let input = SlotsInput {
+            count,
+            current: genesis.slot_at((unix / 1_000.0) as u64).unwrap_or(0),
+            height: self.node.tip().height,
+            syncing: self.is_syncing(),
         };
-        let empty = |slot| if slot >= unknown { b'?' } else { b'-' };
-        let mut letters: Vec<u8> = (first..=current).map(empty).collect();
-        let mut height = self.node.tip().height;
-        while let Some(block) = self.node.store().block(height).map_err(storage_error)? {
-            // A block may be one slot ahead of this device's clock
-            let slot = block.header.slot.min(current);
-            let Some(index) = slot.checked_sub(first) else {
-                break;
-            };
-            let mine = self.is_mine(&block);
-            letters[index as usize] = if mine { b'm' } else { b'b' };
-            height -= 1;
+        // Reads whole blocks, while the page asks several times per second
+        if let Some((_, slots)) = self.slots.as_ref().filter(|(last, _)| *last == input) {
+            return Ok(slots.clone());
         }
-        Ok(String::from_utf8(letters).expect("only ASCII letters"))
+        let slots = self.read_slots(input)?;
+        self.slots = Some((input, slots.clone()));
+        Ok(slots)
     }
 
     /// Blocks below `before`, newest first. Only those still on this device.
@@ -375,6 +382,30 @@ impl WebNode {
         let mut chain = ChainView::at(&mut self.node, (unix / 1_000.0) as u64);
         let output = action(&mut self.engine, &mut chain).map_err(storage_error)?;
         Ok(output.into_iter().map(output_to_js).collect())
+    }
+
+    fn read_slots(&self, input: SlotsInput) -> Result<String, JsError> {
+        let SlotsInput { count, current, .. } = input;
+        let first = (current + 1).saturating_sub(count.into());
+        let unknown = if input.syncing {
+            self.node.tip().slot + 1
+        } else {
+            u64::MAX
+        };
+        let empty = |slot| if slot >= unknown { b'?' } else { b'-' };
+        let mut letters: Vec<u8> = (first..=current).map(empty).collect();
+        let mut height = input.height;
+        while let Some(block) = self.node.store().block(height).map_err(storage_error)? {
+            // A block may be one slot ahead of this device's clock
+            let slot = block.header.slot.min(current);
+            let Some(index) = slot.checked_sub(first) else {
+                break;
+            };
+            let mine = self.is_mine(&block);
+            letters[index as usize] = if mine { b'm' } else { b'b' };
+            height -= 1;
+        }
+        Ok(String::from_utf8(letters).expect("only ASCII letters"))
     }
 
     fn is_syncing(&self) -> bool {

@@ -53,6 +53,7 @@ pub struct RecentStore {
     changes: Changes,
     /// The user's address, whose transactions are kept forever.
     watched: Address,
+    own_version: u64,
     /// Number and total size of the stored blocks.
     blocks: usize,
     block_bytes: usize,
@@ -101,6 +102,7 @@ impl RecentStore {
             entries: entries.into_iter().collect(),
             changes: Changes::new(),
             watched,
+            own_version: 0,
             blocks: 0,
             block_bytes: 0,
             max_blocks: max_blocks.max(1),
@@ -115,6 +117,12 @@ impl RecentStore {
         std::mem::take(&mut self.changes)
     }
 
+    /// Grows whenever `own_transactions` or `kept_waiting` changes, which are slow
+    /// to read once there are thousands.
+    pub fn own_version(&self) -> u64 {
+        self.own_version
+    }
+
     /// Transactions of the watched address, newest first.
     pub fn own_transactions(&self) -> Result<Vec<OwnTransaction>> {
         let own = self.table(Table::Own).rev();
@@ -125,10 +133,13 @@ impl RecentStore {
     /// again after a restart.
     pub fn keep_waiting(&mut self, tx: &Transaction) {
         self.put(Table::Waiting.key(&[&tx.body.id()]), encode(tx));
+        self.own_version += 1;
     }
 
     pub fn drop_waiting(&mut self, id: &Hash) {
-        self.delete(Table::Waiting.key(&[id]));
+        if self.delete(Table::Waiting.key(&[id])) {
+            self.own_version += 1;
+        }
     }
 
     /// Transactions of the user that were not in a block yet, in nonce order.
@@ -149,10 +160,13 @@ impl RecentStore {
         self.entries.insert(key, value);
     }
 
-    fn delete(&mut self, key: Vec<u8>) {
-        if self.entries.remove(&key).is_some() {
+    /// Returns whether there was something to delete.
+    fn delete(&mut self, key: Vec<u8>) -> bool {
+        let existed = self.entries.remove(&key).is_some();
+        if existed {
             self.changes.insert(key, None);
         }
+        existed
     }
 
     fn write_state(&mut self, update: StateUpdate) {
@@ -196,6 +210,9 @@ impl RecentStore {
 }
 
 impl Storage for RecentStore {
+    // Most entries belong to the state, and a browser reads them all at once
+    const KEPT_STATES: u64 = 100;
+
     fn header(&self, height: u64) -> Result<Option<Header>> {
         if height == 0 {
             let header = self.entries.get(&Table::Genesis.key(&[]));
@@ -253,6 +270,7 @@ impl Storage for RecentStore {
                     body: body.clone(),
                 };
                 self.put(key, encode(&own));
+                self.own_version += 1;
             }
             self.drop_waiting(&body.id());
         }

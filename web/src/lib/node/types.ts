@@ -11,6 +11,8 @@ export interface Status {
 	peers: number;
 	syncing: boolean;
 	waiting: number;
+	/** Changes whenever the history does. */
+	historyVersion: number;
 	slotSeconds: number;
 	maxBlockLen: number;
 	gasLimit: number;

@@ -28,6 +28,10 @@ pub use view::ChainView;
 ///
 /// Errors mean that the storage itself failed, after which the node must stop.
 pub trait Storage: StateStore {
+    /// Blocks whose state stays available. Phase 4 needs it to switch between
+    /// branches that are not final yet.
+    const KEPT_STATES: u64;
+
     fn header(&self, height: u64) -> Result<Option<Header>>;
     /// Header of the newest block, or `None` if there is not even block 0.
     fn tip(&self) -> Result<Option<Header>>;
