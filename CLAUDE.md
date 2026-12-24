@@ -14,6 +14,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - Use `revm` with no features on every target, and sort its state changes before hashing them. See `docs/PHASE-0B.md`.
 - Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
 - `core/` never writes to storage. It returns a `StateUpdate`, which must be stored in the same database transaction as its block.
+- `net/` opens no sockets and reads no clock. Test protocol changes with the simulations in `node/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 

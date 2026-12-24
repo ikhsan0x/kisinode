@@ -102,6 +102,17 @@ impl Store {
             .transpose()
     }
 
+    /// Signature of the proposer. `None` for block 0 and unknown blocks.
+    pub fn signature(&self, height: u64) -> Result<Option<Signature>> {
+        self.db
+            .prepare_cached("SELECT signature FROM blocks WHERE height = ?")?
+            .query_row([sql(height)?], |row| row.get::<_, Option<Vec<u8>>>(0))
+            .optional()?
+            .flatten()
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
     /// Transaction ids of a block, in order.
     pub fn transaction_ids(&self, height: u64) -> Result<Vec<Hash>> {
         let mut query = self

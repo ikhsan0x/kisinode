@@ -7,13 +7,24 @@ pub mod api;
 pub mod genesis_file;
 mod mempool;
 mod messages;
+pub mod network;
 mod node;
+mod shared;
 mod store;
 
 pub use mempool::PoolError;
 pub use messages::Explain;
+pub use network::ChainView;
 pub use node::{Node, SubmitError};
+pub use shared::SharedNode;
 pub use store::Store;
+
+/// Time since 1970. Everything in this crate that depends on the date uses this.
+pub fn unix_time() -> std::time::Duration {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is set to a date after 1970")
+}
 
 /// Bytes from the operating system's random number generator.
 pub fn random<const N: usize>() -> [u8; N] {

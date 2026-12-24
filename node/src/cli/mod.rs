@@ -1,10 +1,11 @@
 mod serve;
 mod wallet;
 
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use kisinode::network;
 
 /// Node dan wallet Kisinode, blockchain post-quantum untuk edukasi.
 ///
@@ -41,7 +42,13 @@ enum Command {
         wallet: Option<PathBuf>,
         /// Alamat API lokal.
         #[arg(long, default_value = "127.0.0.1:5474")]
-        listen: std::net::SocketAddr,
+        listen: SocketAddr,
+        /// Terima koneksi dari node lain di alamat ini, misalnya 0.0.0.0:5475.
+        #[arg(long)]
+        p2p: Option<SocketAddr>,
+        /// Node lain yang dihubungi, misalnya ws://192.168.1.5:5475. Boleh diulang.
+        #[arg(long = "peer")]
+        peers: Vec<String>,
     },
     /// Mengelola wallet.
     #[command(subcommand)]
@@ -60,7 +67,12 @@ pub fn run(cli: Cli) -> Result<()> {
             dir,
             wallet,
             listen,
-        } => serve::run(&dir, wallet.as_deref(), listen),
+            p2p,
+            peers,
+        } => {
+            let network = network::Config { listen: p2p, peers };
+            serve::run(&dir, wallet.as_deref(), listen, network)
+        }
         Command::Wallet(command) => wallet::run(command),
     }
 }

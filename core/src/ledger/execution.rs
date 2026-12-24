@@ -102,14 +102,6 @@ impl<'a, S: StateStore> Execution<'a, S> {
         })
     }
 
-    pub fn proposer(&self) -> Address {
-        self.proposer
-    }
-
-    pub fn base_fee(&self) -> Amount {
-        self.base_fee
-    }
-
     fn account(&self, address: Address) -> anyhow::Result<Account> {
         match self.accounts.get(&address) {
             Some(account) => Ok(*account),

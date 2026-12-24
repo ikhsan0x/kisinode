@@ -1,7 +1,5 @@
 //! Local HTTP API for wallets and the explorer. Amounts are strings in KISI.
 
-use std::sync::{Arc, Mutex, MutexGuard};
-
 use axum::{
     Json, Router,
     body::Bytes,
@@ -16,35 +14,7 @@ use kisi_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Explain, Node, SubmitError, hex, unhex};
-
-/// A node shared between the API and the block producer.
-#[derive(Clone)]
-pub struct SharedNode(Arc<Mutex<Node>>);
-
-impl SharedNode {
-    pub fn new(node: Node) -> Self {
-        Self(Arc::new(Mutex::new(node)))
-    }
-
-    /// Waits for exclusive access. Do not hold it across an `await`.
-    pub fn lock(&self) -> MutexGuard<'_, Node> {
-        // A panic while locked may have left the chain half updated in memory.
-        // Going on could produce invalid blocks, so stop instead
-        self.0.lock().expect("the node crashed in another thread")
-    }
-
-    /// Runs `work` where it may block, since storage and signatures are slow.
-    async fn run<T: Send + 'static>(
-        self,
-        work: impl FnOnce(&mut Node) -> Result<T, ApiError> + Send + 'static,
-    ) -> Result<Json<T>, ApiError> {
-        tokio::task::spawn_blocking(move || work(&mut self.lock()))
-            .await
-            .map_err(|_| ApiError::internal())?
-            .map(Json)
-    }
-}
+use crate::{Explain, Node, SharedNode, SubmitError, hex, unhex};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Status {
@@ -58,6 +28,10 @@ pub struct Status {
     pub base_fee: String,
     pub gas_per_byte: u64,
     pub waiting_transactions: usize,
+    /// Connected nodes.
+    pub peers: usize,
+    /// Whether this node still has to catch up with its peers.
+    pub syncing: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -172,8 +146,20 @@ pub fn router(node: SharedNode) -> Router {
 
 type Reply<T> = Result<Json<T>, ApiError>;
 
+/// Runs `work` where it may block, since storage and signatures are slow.
+async fn run<T: Send + 'static>(
+    node: SharedNode,
+    work: impl FnOnce(&mut Node) -> Result<T, ApiError> + Send + 'static,
+) -> Reply<T> {
+    tokio::task::spawn_blocking(move || work(&mut node.lock()))
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map(Json)
+}
+
 async fn status(State(node): State<SharedNode>) -> Reply<Status> {
-    node.run(|node| {
+    let (peers, syncing) = (node.peers(), node.is_syncing());
+    run(node, move |node| {
         let tip = node.tip();
         Ok(Status {
             chain_id: node.genesis().chain_id,
@@ -185,6 +171,8 @@ async fn status(State(node): State<SharedNode>) -> Reply<Status> {
             base_fee: node.base_fee().to_string(),
             gas_per_byte: node.genesis().rules.gas_per_byte,
             waiting_transactions: node.waiting(),
+            peers,
+            syncing,
         })
     })
     .await
@@ -197,7 +185,7 @@ async fn account(
     let address: Address = address.parse().map_err(|error: kisi_core::AddressError| {
         ApiError::new(StatusCode::BAD_REQUEST, error.explain())
     })?;
-    node.run(move |node| {
+    run(node, move |node| {
         let account = node.account(address)?;
         let pending = node.pending(address)?;
         Ok(AccountInfo {
@@ -212,7 +200,7 @@ async fn account(
 }
 
 async fn block(State(node): State<SharedNode>, Path(height): Path<String>) -> Reply<BlockInfo> {
-    node.run(move |node| {
+    run(node, move |node| {
         let header: Option<Header> = match height.as_str() {
             "latest" => Some(node.tip().clone()),
             // Anything that is not a number, or too large for one, does not exist
@@ -243,12 +231,12 @@ async fn transaction(
     State(node): State<SharedNode>,
     Path(id): Path<String>,
 ) -> Reply<TransactionInfo> {
-    node.run(move |node| {
+    run(node, move |node| {
         let not_found = || ApiError::not_found("Transaksi tidak ditemukan.");
         let hash: Hash = unhex(&id).ok_or_else(not_found)?;
         let (height, details) = match node.store().transaction(&hash)? {
             Some(included) => (Some(included.height), Some(details(&included.body))),
-            None if node.is_waiting(&hash) => (None, None),
+            None if node.waiting_transaction(&hash).is_some() => (None, None),
             None => return Err(not_found()),
         };
         Ok(TransactionInfo {
@@ -277,7 +265,7 @@ fn details(body: &TransactionBody) -> TransactionDetails {
 
 /// Takes the encoded transaction as the raw request body.
 async fn submit(State(node): State<SharedNode>, bytes: Bytes) -> Reply<Submitted> {
-    node.run(move |node| {
+    run(node, move |node| {
         let tx = Transaction::decode(&bytes)
             .map_err(InvalidTransaction::from)
             .map_err(SubmitError::from)?;

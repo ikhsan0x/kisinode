@@ -1,12 +1,8 @@
-use std::{
-    net::SocketAddr,
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{net::SocketAddr, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use kisi_core::{Address, Amount, Genesis, Rules, crypto::SecretKey, crypto::tagged_hash};
-use kisinode::{Node, api, genesis_file, hex};
+use kisinode::{Node, SharedNode, api, genesis_file, hex, network, unix_time};
 
 use super::wallet;
 
@@ -23,7 +19,7 @@ pub fn init(dir: &Path, wallet: &Path, chain_id: u64, slot_seconds: u64) -> Resu
     let balance: Amount = INITIAL_BALANCE.parse()?;
     let genesis = Genesis {
         chain_id,
-        start_time: now().as_secs(),
+        start_time: unix_time().as_secs(),
         rules: Rules {
             slot_seconds,
             ..Rules::default()
@@ -46,16 +42,26 @@ fn community_pool() -> Address {
     Address::from_bytes(*hash.first_chunk().expect("a hash has 32 bytes"))
 }
 
-pub fn run(dir: &Path, wallet: Option<&Path>, listen: SocketAddr) -> Result<()> {
+pub fn run(
+    dir: &Path,
+    wallet: Option<&Path>,
+    listen: SocketAddr,
+    network: network::Config,
+) -> Result<()> {
     let genesis = genesis_file::read(&dir.join(GENESIS_FILE))?;
     let key = wallet.map(wallet::open).transpose()?.map(|a| a.into_key());
     let node = Node::open(genesis, &dir.join(DATABASE_FILE))?;
     println!("Blok terbaru: {}", node.tip().height);
-    tokio::runtime::Runtime::new()?.block_on(serve(node, key, listen))
+    tokio::runtime::Runtime::new()?.block_on(serve(node, key, listen, network))
 }
 
-async fn serve(node: Node, key: Option<SecretKey>, listen: SocketAddr) -> Result<()> {
-    let node = api::SharedNode::new(node);
+async fn serve(
+    node: Node,
+    key: Option<SecretKey>,
+    listen: SocketAddr,
+    network: network::Config,
+) -> Result<()> {
+    let node = SharedNode::new(node);
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("tidak bisa memakai alamat {listen}"))?;
@@ -64,6 +70,7 @@ async fn serve(node: Node, key: Option<SecretKey>, listen: SocketAddr) -> Result
     let server = axum::serve(listener, api::router(node.clone()));
     tokio::select! {
         result = server => result?,
+        result = network::run(node.clone(), network) => result?,
         result = produce_blocks(node, key) => result?,
         _ = tokio::signal::ctrl_c() => println!("Berhenti."),
     }
@@ -72,7 +79,7 @@ async fn serve(node: Node, key: Option<SecretKey>, listen: SocketAddr) -> Result
 
 /// Tries to produce a block at the start of every slot. Only returns on errors,
 /// after which the node cannot trust its own storage anymore.
-async fn produce_blocks(node: api::SharedNode, key: Option<SecretKey>) -> Result<()> {
+async fn produce_blocks(node: SharedNode, key: Option<SecretKey>) -> Result<()> {
     let Some(key) = key else {
         println!("Tanpa wallet validator: node ini tidak memproduksi blok.");
         return std::future::pending().await;
@@ -82,10 +89,14 @@ async fn produce_blocks(node: api::SharedNode, key: Option<SecretKey>) -> Result
         // In its own statement, or the node stays locked while this sleeps
         let wait = until_next_slot(node.lock().genesis());
         tokio::time::sleep(wait).await;
+        // A block on top of an old one would start a second branch
+        if node.is_syncing() {
+            continue;
+        }
         let (node, key) = (node.clone(), key.clone());
         let block = tokio::task::spawn_blocking(move || {
             let mut node = node.lock();
-            match node.genesis().slot_at(now().as_secs()) {
+            match node.genesis().slot_at(unix_time().as_secs()) {
                 Some(slot) => node.produce(slot, &key),
                 None => Ok(None),
             }
@@ -103,16 +114,10 @@ async fn produce_blocks(node: api::SharedNode, key: Option<SecretKey>) -> Result
 }
 
 fn until_next_slot(genesis: &Genesis) -> Duration {
-    let now = now();
+    let now = unix_time();
     let next = match genesis.slot_at(now.as_secs()) {
         Some(slot) => genesis.slot_time(slot + 1),
         None => genesis.start_time,
     };
     Duration::from_secs(next).saturating_sub(now)
-}
-
-fn now() -> Duration {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the clock is set to a date after 1970")
 }

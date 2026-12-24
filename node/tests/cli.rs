@@ -4,7 +4,10 @@ use std::{
     io::{BufRead, BufReader},
     path::Path,
     process::{Child, Command, Output, Stdio},
+    time::Duration,
 };
+
+use kisinode::api::Status;
 
 const PASSWORD: &str = "kata sandi uji";
 
@@ -44,29 +47,54 @@ fn after<'a>(text: &'a str, label: &str) -> &'a str {
 struct Running {
     process: Child,
     url: String,
+    /// Address for other nodes, if it accepts any.
+    p2p: String,
+}
+
+impl Running {
+    fn status(&self) -> Status {
+        let mut response = ureq::get(format!("{}/status", self.url)).call().unwrap();
+        response.body_mut().read_json().unwrap()
+    }
+}
+
+/// Polls until `done`, or fails after 20 seconds.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("timed out: {what}");
 }
 
 impl Running {
     fn start(dir: &Path) -> Self {
-        let args = [
-            "run",
-            "net",
-            "--wallet",
-            "a.kisi",
-            "--listen",
-            "127.0.0.1:0",
-        ];
+        Self::start_with(dir, &["net", "--wallet", "a.kisi"])
+    }
+
+    fn start_with(dir: &Path, args: &[&str]) -> Self {
+        let args = [&["run", "--listen", "127.0.0.1:0"], args].concat();
         let mut process = kisinode(dir, &args).stdout(Stdio::piped()).spawn().unwrap();
         let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
-        let url = loop {
+        // The two addresses may appear in any order
+        let (mut url, mut p2p) = (None, None);
+        while url.is_none() || (p2p.is_none() && args.contains(&"--p2p")) {
             let line = lines.next().expect("the node stopped early").unwrap();
-            if let Some(url) = line.strip_prefix("API: ") {
-                break url.to_owned();
+            if let Some(address) = line.strip_prefix("API: ") {
+                url = Some(address.to_owned());
+            } else if let Some(address) = line.strip_prefix("P2P: ") {
+                p2p = Some(address.to_owned());
             }
-        };
+        }
         // Keep reading, or the node blocks once the pipe is full
         std::thread::spawn(move || lines.for_each(drop));
-        Self { process, url }
+        Self {
+            process,
+            url: url.unwrap_or_default(),
+            p2p: p2p.unwrap_or_default(),
+        }
     }
 }
 
@@ -124,6 +152,62 @@ fn send_money_and_survive_crashes() {
     assert!(send(&bob[..40], "1").contains("salah ketik"));
 }
 
+/// Validator - relay - reader, each a process of its own. The reader only knows
+/// the relay.
+#[test]
+fn three_nodes_stay_in_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
+    let bob = after(&bob, "Alamat:").to_owned();
+    succeed(
+        dir,
+        &["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"],
+    );
+    for name in ["relay", "reader"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        let copy = dir.join(name).join("genesis.json");
+        std::fs::copy(dir.join("net/genesis.json"), copy).unwrap();
+    }
+    let any = "127.0.0.1:0";
+    let validator = Running::start_with(dir, &["net", "--wallet", "a.kisi", "--p2p", any]);
+    let send = |node: &Running| {
+        succeed(
+            dir,
+            &["wallet", "send", "a.kisi", &bob, "1", "--node", &node.url],
+        )
+    };
+    send(&validator);
+
+    let relay = Running::start_with(dir, &["relay", "--p2p", any, "--peer", &validator.p2p]);
+    let reader = Running::start_with(dir, &["reader", "--peer", &relay.p2p]);
+    let agree = |a: &Running, b: &Running| a.status().block == b.status().block;
+    wait_until("the reader catches up", || agree(&reader, &validator));
+    assert_eq!(reader.status().peers, 1);
+    assert_eq!(relay.status().peers, 2);
+
+    // Sent at the far end, included by the validator, and confirmed back there
+    assert!(send(&reader).contains("masuk blok 2"));
+    assert_eq!(validator.status().height, 2);
+
+    // The relay crashes, and the chain moves on without the reader
+    let address = relay.p2p.trim_start_matches("ws://").to_owned();
+    drop(relay);
+    send(&validator);
+    assert_eq!(reader.status().height, 2);
+    let args = ["relay", "--p2p", &address, "--peer", &validator.p2p];
+    let relay = Running::start_with(dir, &args);
+    wait_until("the reader reconnects", || agree(&reader, &validator));
+    assert_eq!(relay.status().height, 3);
+
+    // A node of another network is refused
+    succeed(dir, &["init", "other", "--wallet", "b.kisi"]);
+    let stranger = Running::start_with(dir, &["other", "--peer", &validator.p2p]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(stranger.status().peers, 0);
+}
+
 /// The node once held its lock while it slept until the next slot.
 #[test]
 fn the_api_answers_between_two_blocks() {
@@ -134,7 +218,7 @@ fn the_api_answers_between_two_blocks() {
     succeed(dir, &slow);
     let node = Running::start(dir);
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(5)))
         .build()
         .into();
     for _ in 0..3 {

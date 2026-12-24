@@ -13,7 +13,7 @@ use anyhow::anyhow;
 use crate::{
     Address, Genesis, Transaction,
     block::{Block, Header, transactions_root, witness_root},
-    crypto::{CryptoError, Domain, Hash, SecretKey},
+    crypto::{CryptoError, Domain, Hash, SecretKey, Signature},
     state::{Account, StateKey, StateStore, StateUpdate, commit_genesis},
 };
 use execution::Execution;
@@ -136,10 +136,49 @@ pub fn propose_block<S: StateStore>(
     })
 }
 
-/// Checks a block from another node by executing it again.
+/// Checks that the validator whose turn it was has signed this header.
+///
+/// Proves that the chain has really reached this height, even if the blocks in
+/// between are still unknown. Only a validator could lie about that.
+pub fn verify_proposer(
+    genesis: &Genesis,
+    header: &Header,
+    signature: &Signature,
+) -> Result<(), BlockError> {
+    let proposer = genesis.proposer(header.slot);
+    if header.proposer != Address::from_first_key(proposer) {
+        return Err(BlockError::WrongProposer);
+    }
+    proposer.verify(Domain::BlockProposal, &header.id(), signature)?;
+    Ok(())
+}
+
+/// Checks everything about a header that needs neither the transactions nor the
+/// state. Costs a single signature check, so a node can do this before it spends
+/// more time or bandwidth on a block.
 ///
 /// Whether the slot lies in the future depends on the clock, so the caller has
 /// to check that.
+pub fn verify_header(
+    genesis: &Genesis,
+    parent: &Header,
+    header: &Header,
+    signature: &Signature,
+) -> Result<(), BlockError> {
+    if header.parent != parent.id() || Some(header.height) != parent.height.checked_add(1) {
+        return Err(BlockError::WrongParent);
+    }
+    if header.slot <= parent.slot {
+        return Err(BlockError::WrongSlot);
+    }
+    if header.base_fee != next_base_fee(genesis, parent, header.slot) {
+        return Err(BlockError::WrongBaseFee);
+    }
+    verify_proposer(genesis, header, signature)
+}
+
+/// Checks a block from another node by executing it again. See [`verify_header`]
+/// about blocks from the future.
 pub fn verify_block<S: StateStore>(
     genesis: &Genesis,
     parent: &Header,
@@ -147,26 +186,11 @@ pub fn verify_block<S: StateStore>(
     block: &Block,
 ) -> Result<StateUpdate, BlockError> {
     let header = &block.header;
-    if header.parent != parent.id() || Some(header.height) != parent.height.checked_add(1) {
-        return Err(BlockError::WrongParent);
-    }
-    let mut execution = Execution::new(genesis, parent, store, header.slot)?;
-    if header.proposer != execution.proposer() {
-        return Err(BlockError::WrongProposer);
-    }
-    if header.base_fee != execution.base_fee() {
-        return Err(BlockError::WrongBaseFee);
-    }
-    // One signature is far cheaper to check than all transactions, so do not
-    // execute anything for someone who is not the proposer
-    genesis
-        .proposer(header.slot)
-        .verify(Domain::BlockProposal, &header.id(), &block.signature)?;
-    if header.transactions_root != transactions_root(&block.transactions)
-        || header.witness_root != witness_root(&block.transactions)
-    {
+    verify_header(genesis, parent, header, &block.signature)?;
+    if !header.commits_to(&block.transactions) {
         return Err(BlockError::WrongRoot);
     }
+    let mut execution = Execution::new(genesis, parent, store, header.slot)?;
     for (index, tx) in block.transactions.iter().enumerate() {
         execution.apply(tx).map_err(|error| match error {
             ApplyError::Invalid(reason) => BlockError::Transaction { index, reason },

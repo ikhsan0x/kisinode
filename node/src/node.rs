@@ -92,8 +92,18 @@ impl Node {
         self.mempool.len()
     }
 
-    pub fn is_waiting(&self, id: &Hash) -> bool {
-        self.mempool.contains(id)
+    pub(crate) fn mempool(&mut self) -> &mut Mempool {
+        &mut self.mempool
+    }
+
+    /// Earlier transactions of a sender come before later ones.
+    pub fn waiting_ids(&self) -> Vec<Hash> {
+        self.mempool.ids_in_order()
+    }
+
+    /// A transaction that waits for a block.
+    pub fn waiting_transaction(&self, id: &Hash) -> Option<&Transaction> {
+        self.mempool.get(id)
     }
 
     /// Lowest base fee that the next block can have.
@@ -180,12 +190,13 @@ impl Node {
             return Ok(None);
         }
         let (block, update) = proposal.sign(key, &crate::random());
-        // Stored before anyone else sees it. See Store::prepare for why
+        // Stored before anyone else can see it. See Store::prepare for why
         self.append(&block, update)?;
         Ok(Some(block))
     }
 
-    /// Checks and stores a block that another node produced.
+    /// Checks and stores a block that another node produced. The caller has to
+    /// make sure that it is not from the future.
     pub fn import(&mut self, block: &Block) -> Result<(), BlockError> {
         let update = verify_block(&self.genesis, &self.tip, &self.store, block)?;
         self.append(block, update)?;

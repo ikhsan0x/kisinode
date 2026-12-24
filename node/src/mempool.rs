@@ -17,7 +17,11 @@ const MIN_FEE_BUMP: u64 = 10;
 #[derive(Default)]
 pub struct Mempool {
     senders: BTreeMap<Address, BTreeMap<u64, Transaction>>,
+    /// Finds a transaction by its id.
+    ids: BTreeMap<Hash, (Address, u64)>,
     bytes: usize,
+    /// Accepted since the last call of [`Mempool::take_new`].
+    new: Vec<Hash>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -45,15 +49,26 @@ pub struct Pending {
 
 impl Mempool {
     pub fn len(&self) -> usize {
-        self.senders.values().map(BTreeMap::len).sum()
+        self.ids.len()
     }
 
-    pub fn contains(&self, id: &Hash) -> bool {
-        self.transactions().any(|tx| tx.body.id() == *id)
+    pub fn get(&self, id: &Hash) -> Option<&Transaction> {
+        let (sender, nonce) = self.ids.get(id)?;
+        self.senders.get(sender)?.get(nonce)
     }
 
-    fn transactions(&self) -> impl Iterator<Item = &Transaction> {
-        self.senders.values().flat_map(BTreeMap::values)
+    /// Sorted by sender and nonce, so that others can accept them one by one.
+    pub fn ids_in_order(&self) -> Vec<Hash> {
+        let mut ids: Vec<_> = self.ids.iter().collect();
+        ids.sort_by_key(|(_, position)| **position);
+        ids.into_iter().map(|(id, _)| *id).collect()
+    }
+
+    /// Ids of the transactions that arrived since the last call and still wait.
+    pub fn take_new(&mut self) -> Vec<Hash> {
+        let mut new = std::mem::take(&mut self.new);
+        new.retain(|id| self.ids.contains_key(id));
+        new
     }
 
     /// State of `sender` right before its transaction `nonce`, given the values
@@ -110,6 +125,9 @@ impl Mempool {
             return Err(PoolError::Full);
         }
         self.bytes += len;
+        let id = tx.body.id();
+        self.ids.insert(id, (tx.body.sender, tx.body.nonce));
+        self.new.push(id);
         self.senders
             .entry(tx.body.sender)
             .or_default()
@@ -121,18 +139,25 @@ impl Mempool {
     fn remove_from(&mut self, sender: Address, nonce: u64) {
         if let Some(waiting) = self.senders.get_mut(&sender) {
             let removed = waiting.split_off(&nonce);
-            self.bytes -= removed.values().map(|tx| tx.encode().len()).sum::<usize>();
-            if waiting.is_empty() {
-                self.senders.remove(&sender);
-            }
+            self.forget(sender, removed);
+        }
+    }
+
+    /// Updates the totals after `removed` was taken out of `senders`.
+    fn forget(&mut self, sender: Address, removed: BTreeMap<u64, Transaction>) {
+        for tx in removed.values() {
+            self.bytes -= tx.encode().len();
+            self.ids.remove(&tx.body.id());
+        }
+        if self.senders.get(&sender).is_some_and(BTreeMap::is_empty) {
+            self.senders.remove(&sender);
         }
     }
 
     /// Drops an invalid transaction. Later ones of the sender go too, since they
     /// can never follow it.
     pub fn remove(&mut self, id: &Hash) {
-        let found = self.transactions().find(|tx| tx.body.id() == *id);
-        if let Some((sender, nonce)) = found.map(|tx| (tx.body.sender, tx.body.nonce)) {
+        if let Some((sender, nonce)) = self.ids.get(id).copied() {
             self.remove_from(sender, nonce);
         }
     }
@@ -142,10 +167,7 @@ impl Mempool {
         if let Some(waiting) = self.senders.get_mut(&sender) {
             let kept = waiting.split_off(&ledger_nonce);
             let done = std::mem::replace(waiting, kept);
-            self.bytes -= done.values().map(|tx| tx.encode().len()).sum::<usize>();
-            if waiting.is_empty() {
-                self.senders.remove(&sender);
-            }
+            self.forget(sender, done);
         }
     }
 
@@ -224,7 +246,9 @@ mod tests {
     }
 
     fn total_bytes(pool: &Mempool) -> usize {
-        pool.transactions().map(|tx| tx.encode().len()).sum()
+        let ids = pool.ids_in_order();
+        let found = ids.iter().map(|id| pool.get(id).unwrap());
+        found.map(|tx| tx.encode().len()).sum()
     }
 
     #[test]
@@ -259,6 +283,8 @@ mod tests {
         pool.remove(&tx(0, 2, 100, 10).body.id());
         assert_eq!(pool.len(), 1);
         assert_eq!(pool.bytes, total_bytes(&pool));
+        assert_eq!(pool.take_new(), [tx(0, 1, 100, 10).body.id()]);
+        assert_eq!(pool.take_new(), [[0u8; 32]; 0]);
         pool.advance(sender, 9);
         assert_eq!((pool.len(), pool.bytes), (0, 0));
     }

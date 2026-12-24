@@ -13,14 +13,17 @@ anyhow.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 borsh.workspace = true
 clap = { version = "4.6", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4"
 kisi-core.workspace = true
+kisi-net.workspace = true
 rpassword = "7.5"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = "0.30"
 # Only talks to a node over plain HTTP on the same machine, so no TLS
 ureq = { version = "3.6", default-features = false, features = ["json"] }
 zeroize.workspace = true

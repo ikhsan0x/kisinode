@@ -41,6 +41,13 @@ impl Header {
         let encoded = borsh::to_vec(self).expect("writing to a Vec cannot fail");
         tagged_hash("KISI-v1/block-id", &[&encoded])
     }
+
+    /// Whether these are exactly the transactions of this block, signatures
+    /// included.
+    pub fn commits_to(&self, transactions: &[Transaction]) -> bool {
+        self.transactions_root == transactions_root(transactions)
+            && self.witness_root == witness_root(transactions)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

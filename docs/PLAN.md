@@ -148,6 +148,18 @@ Saldo disimpan sebagai `u128`. Di JavaScript **wajib** `BigInt`, dan di JSON sel
 
 Status transaksi: **Pending -> Masuk blok -> Final**. Hal penting menunggu Final.
 
+### Protokol antar node
+
+Kode: `net/`. Crate ini hanya memutuskan apa yang dikirim, tanpa membuka koneksi atau membaca jam, sehingga kode yang sama dipakai untuk WebSocket, WebRTC, dan simulasi.
+
+- **Perkenalan** memuat hash genesis dan header terbaru **beserta tanda tangan validator**. Tanpa bukti itu, siapa pun bisa mengaku punya rantai lebih panjang, dan validator akan berhenti memproduksi blok untuk menunggunya.
+- **Mengejar ketinggalan:** 16 blok per permintaan dari satu node. Node yang diam lebih dari 10 detik diputus, lalu dicoba node lain.
+- **Transaksi:** ditawarkan lewat ID, dan hanya diminta dari satu node sekaligus.
+- **Pelanggaran** (tanda tangan palsu, pesan rusak, blok dari masa depan) memutus koneksi dan memblokir IP-nya 10 menit.
+- **Validator yang tertinggal tidak memproduksi blok**, supaya rantai tidak bercabang.
+
+Batasan sampai Tahap 4: node tidak bisa pindah cabang. Jaringan dengan beberapa validator bisa macet jika dua blok muncul bersamaan, jadi untuk sekarang pakai satu validator.
+
 ### Kembali online setelah lama offline
 
 Aplikasi membawa checkpoint tepercaya. Node yang offline kurang dari 14 hari mengejar lewat bukti pergantian validator per epoch, paling banyak ±5,5 MB. Lebih lama dari itu, node meminta checkpoint baru dari rilis aplikasi. Masa checkpoint harus lebih pendek dari masa unbonding, supaya validator lama yang curang masih bisa dihukum.
@@ -252,7 +264,9 @@ Asumsi: 100 ribu transaksi per hari, 32 validator, finalisasi tiap 10 blok.
 | 0b | Uji risiko: `webrtc` native ke Chromium, `revm` dan `jmt` di wasm32 | **Selesai**, lihat [hasilnya](PHASE-0B.md) |
 | 1 | Wallet dan transaksi | **Selesai**: vektor ACVP dan Wycheproof lulus di native dan WASM |
 | 2 | Ledger 1 node | **Selesai**: state root sama di native, WASM, dan SQLite |
-| 3 | P2P dan sinkronisasi | 2 browser + 1 HP sinkron |
+| 3a | P2P antar node server | **Selesai**: node baru mengejar seluruh rantai, transaksi dan blok menyebar lewat node perantara |
+| 3b | Node di browser | 2 browser sinkron lewat WebRTC, wallet web bisa mengirim koin |
+| 3c | APK Android | 2 browser + 1 HP sinkron |
 | 4 | Konsensus dan finalisasi | Simulasi deterministik lulus (node mati, jaringan pecah, validator curang), lalu diulang di jaringan asli |
 | 5 | Staking, reward, kas komunitas | Total emisi simulasi tepat 1B |
 | 6 | Explorer dan testnet publik | Berjalan 30 hari, pemakaian data terukur |
@@ -289,7 +303,8 @@ Dicek langsung di registry resmi pada 23 Desember 2026 (UTC). Cek ulang saat set
 | `argon2` / `chacha20poly1305` | 0.6.0 / 0.11.0 |
 | `bip39` / `bech32` | 3.0.0 / 0.12.0 |
 | `revm` | 43.0.3 |
-| `webrtc` / `rusqlite` / `axum` | 0.21.5 / 0.44.0 / 0.8.9 |
+| `webrtc` / `tokio-tungstenite` | 0.21.5 / 0.30.0 |
+| `rusqlite` / `axum` | 0.44.0 / 0.8.9 |
 | `wasm-bindgen` / `uniffi` | 0.2.130 / 0.33.0 |
 | SvelteKit / Svelte / adapter-static | 3.7.0 / 5.63.0 / 4.0.2 |
 | Android Gradle Plugin | 9.5.3 |
@@ -390,6 +405,7 @@ Node web harus bisa sinkron ulang jika IndexedDB terhapus. Ini kejadian biasa: S
 
 ```
 core/       Rust: consensus, validation, crypto, wallet
+net/        Rust: peer-to-peer protocol, no sockets
 node/       Rust: full node, local API, command line wallet
 bench/      Rust: ML-DSA benchmark, native and browser
 wasm/       Rust: browser bindings
