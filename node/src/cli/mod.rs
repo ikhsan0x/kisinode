@@ -49,6 +49,10 @@ enum Command {
         /// Node lain yang dihubungi, misalnya ws://192.168.1.5:5475. Boleh diulang.
         #[arg(long = "peer")]
         peers: Vec<String>,
+        /// Baca alamat pengunjung dari header X-Real-IP. Hanya aman jika semua
+        /// koneksi datang lewat proxy yang menulis header itu sendiri.
+        #[arg(long, requires = "p2p")]
+        behind_proxy: bool,
     },
     /// Mengelola wallet.
     #[command(subcommand)]
@@ -69,8 +73,13 @@ pub fn run(cli: Cli) -> Result<()> {
             listen,
             p2p,
             peers,
+            behind_proxy,
         } => {
-            let network = network::Config { listen: p2p, peers };
+            let network = network::Config {
+                listen: p2p,
+                peers,
+                behind_proxy,
+            };
             serve::run(&dir, wallet.as_deref(), listen, network)
         }
         Command::Wallet(command) => wallet::run(command),

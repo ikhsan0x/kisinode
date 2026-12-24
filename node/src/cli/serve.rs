@@ -78,9 +78,27 @@ async fn serve(
         result = server => result?,
         result = network::run(node.clone(), network) => result?,
         result = produce_blocks(node, key) => result?,
-        _ = tokio::signal::ctrl_c() => println!("Berhenti."),
+        () = asked_to_stop() => println!("Berhenti."),
     }
     Ok(())
+}
+
+/// Ctrl+C, or the signal that service managers and containers send. As the first
+/// process of a container, the node would otherwise ignore that one. The next
+/// one could then start while this validator still signs blocks.
+async fn asked_to_stop() {
+    let interrupt = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate()).expect("no reason to be refused");
+        tokio::select! {
+            _ = interrupt => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = interrupt.await;
 }
 
 /// Tries to produce a block at the start of every slot. Only returns on errors,

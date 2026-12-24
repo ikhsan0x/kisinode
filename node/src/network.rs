@@ -24,13 +24,19 @@ use tokio::{
     time::timeout,
 };
 use tokio_tungstenite::{
-    WebSocketStream, accept_async_with_config, connect_async_with_config,
-    tungstenite::{Message as Frame, protocol::WebSocketConfig},
+    WebSocketStream, accept_hdr_async_with_config, connect_async_with_config,
+    tungstenite::{
+        Message as Frame,
+        handshake::server::{ErrorResponse, Request, Response},
+        http::StatusCode,
+        protocol::WebSocketConfig,
+    },
 };
 
 use crate::{SharedNode, random, unix_time};
 
-const MAX_INCOMING: usize = 64;
+/// Every browser of the network may keep a connection to a public server.
+const MAX_INCOMING: usize = 500;
 /// Messages that may wait for a slow peer. More than one full batch of blocks.
 const MAX_QUEUED: usize = 64;
 const TICK: Duration = Duration::from_millis(100);
@@ -49,6 +55,9 @@ pub struct Config {
     pub listen: Option<SocketAddr>,
     /// Nodes to stay connected to, such as `ws://example.com:5475`.
     pub peers: Vec<String>,
+    /// All connections come from a reverse proxy, which names the real address in
+    /// the header `X-Real-IP`. Without one, anybody could claim any address.
+    pub behind_proxy: bool,
 }
 
 enum Event {
@@ -91,7 +100,7 @@ pub async fn run(node: SharedNode, config: Config) -> Result<()> {
             .await
             .with_context(|| format!("tidak bisa memakai alamat {address}"))?;
         println!("P2P: ws://{}", listener.local_addr()?);
-        tokio::spawn(accept(listener, hub.clone()));
+        tokio::spawn(accept(listener, config.behind_proxy, hub.clone()));
     }
     for peer in config.peers {
         tokio::spawn(stay_connected(peer, hub.clone()));
@@ -200,30 +209,50 @@ fn websocket_config() -> WebSocketConfig {
         .max_frame_size(Some(MAX_MESSAGE_LEN))
 }
 
-async fn accept(listener: TcpListener, hub: Hub) {
+async fn accept(listener: TcpListener, behind_proxy: bool, hub: Hub) {
     let slots = Arc::new(Semaphore::new(MAX_INCOMING));
     loop {
-        let slot = slots.clone().acquire_owned().await;
-        let slot = slot.expect("the semaphore is never closed");
         let Ok((socket, address)) = listener.accept().await else {
             // Usually out of file descriptors. Give others time to close some
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };
-        if hub.is_banned(address.ip()) {
+        // Closed at once if there is no room, so that they try somebody else
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
-        }
+        };
         let hub = hub.clone();
         tokio::spawn(async move {
             let _slot = slot;
             let _ = socket.set_nodelay(true);
-            let handshake = accept_async_with_config(socket, Some(websocket_config()));
+            let mut ip = Some(address.ip());
+            let check = |request: &Request, response: Response| {
+                if behind_proxy {
+                    ip = real_ip(request);
+                }
+                if ip.is_some_and(|ip| hub.is_banned(ip)) {
+                    return Err(forbidden());
+                }
+                Ok(response)
+            };
+            let handshake = accept_hdr_async_with_config(socket, check, Some(websocket_config()));
             if let Ok(Ok(socket)) = timeout(HANDSHAKE_TIMEOUT, handshake).await {
-                hub.connection(socket, false, address.to_string(), Some(address.ip()))
-                    .await;
+                let name = ip.map_or_else(|| address.to_string(), |ip| ip.to_string());
+                hub.connection(socket, false, name, ip).await;
             }
         });
     }
+}
+
+fn real_ip(request: &Request) -> Option<IpAddr> {
+    let header = request.headers().get("X-Real-IP")?;
+    header.to_str().ok()?.trim().parse().ok()
+}
+
+fn forbidden() -> ErrorResponse {
+    let mut response = ErrorResponse::new(None);
+    *response.status_mut() = StatusCode::FORBIDDEN;
+    response
 }
 
 async fn stay_connected(url: String, hub: Hub) {

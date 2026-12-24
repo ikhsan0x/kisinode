@@ -7,7 +7,12 @@ use std::{
     time::Duration,
 };
 
+use futures_util::{SinkExt, StreamExt};
 use kisinode::api::Status;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
 
 const PASSWORD: &str = "kata sandi uji";
 
@@ -252,4 +257,52 @@ fn wallets_are_protected() {
 
     let offline = ["wallet", "show", "a.kisi", "--node", "http://127.0.0.1:1"];
     assert!(fail(dir, &offline).contains("tidak bisa dihubungi"));
+}
+
+/// Connects as a proxy would for a visitor with this address, says something, and
+/// returns whether the node still talks to that visitor afterwards.
+async fn visit(url: &str, ip: &str, message: &'static [u8]) -> bool {
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("X-Real-IP", ip.parse().unwrap());
+    let Ok((mut socket, _)) = connect_async(request).await else {
+        return false;
+    };
+    // The node introduces itself first
+    assert!(matches!(socket.next().await, Some(Ok(Message::Binary(_)))));
+    socket.send(Message::Binary(message.into())).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_millis(500), socket.next()).await;
+    // Still open if there was nothing to read
+    answer.is_err()
+}
+
+#[test]
+fn a_banned_visitor_does_not_lock_out_others_behind_the_same_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    succeed(dir, &["init", "net", "--wallet", "a.kisi"]);
+    let run = |extra: &[&str]| {
+        let args = [&["net", "--p2p", "127.0.0.1:0"], extra].concat();
+        Running::start_with(dir, &args)
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    let node = run(&["--behind-proxy"]);
+    runtime.block_on(async {
+        assert!(!visit(&node.p2p, "203.0.113.7", b"garbage").await);
+        assert!(!visit(&node.p2p, "203.0.113.7", b"").await, "banned");
+        let polite = connect_async(node.p2p.as_str()).await;
+        assert!(polite.is_ok(), "others are still welcome");
+        assert!(!visit(&node.p2p, "203.0.113.8", b"garbage").await);
+    });
+    drop(node);
+
+    // Without a proxy, visitors cannot hide behind a header
+    let node = run(&[]);
+    runtime.block_on(async {
+        assert!(!visit(&node.p2p, "203.0.113.7", b"garbage").await);
+        assert!(connect_async(node.p2p.as_str()).await.is_err());
+    });
 }
