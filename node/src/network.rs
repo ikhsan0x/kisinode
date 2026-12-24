@@ -28,7 +28,7 @@ use tokio_tungstenite::{
     tungstenite::{
         Message as Frame,
         handshake::server::{ErrorResponse, Request, Response},
-        http::{HeaderName, StatusCode},
+        http::{HeaderMap, HeaderName, StatusCode},
         protocol::WebSocketConfig,
     },
 };
@@ -282,7 +282,7 @@ async fn accept(listener: TcpListener, proxy_header: Option<HeaderName>, hub: Hu
             let mut ip = Some(address.ip());
             let check = |request: &Request, response: Response| {
                 if let Some(header) = &proxy_header {
-                    ip = real_ip(request, header);
+                    ip = address_in(request.headers(), header);
                 }
                 if ip.is_some_and(|ip| hub.is_banned(ip)) {
                     return Err(forbidden());
@@ -298,8 +298,9 @@ async fn accept(listener: TcpListener, proxy_header: Option<HeaderName>, hub: Hu
     }
 }
 
-fn real_ip(request: &Request, header: &HeaderName) -> Option<IpAddr> {
-    let value = request.headers().get(header)?;
+/// The address that a proxy wrote into this header.
+pub(crate) fn address_in(headers: &HeaderMap, header: &HeaderName) -> Option<IpAddr> {
+    let value = headers.get(header)?;
     value.to_str().ok()?.trim().parse().ok()
 }
 

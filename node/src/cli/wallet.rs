@@ -7,17 +7,18 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Subcommand;
-use kisi_chain::{Position, genesis_file, suggested_fee, transfer};
+use kisi_chain::{Fee, Position, genesis_file, hex, hex_address, parse_address, sign};
 use kisi_core::{
-    Address, Amount, Rules, Transaction,
+    Action, Amount, Transaction,
     wallet::{Account, MIN_PASSWORD_CHARS, SeedPhrase, Vault, VaultError, VaultRandomness},
 };
 use kisinode::{
     Explain,
-    api::{AccountInfo, ApiError, Status, Submitted, TransactionInfo},
+    api::{AccountInfo, ApiError, Submitted},
     random,
 };
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 /// For scripts. Other programs of the same user can read it, so people should
@@ -44,7 +45,7 @@ pub enum Command {
     /// Mengirim KISI.
     Send {
         file: PathBuf,
-        /// Alamat penerima, berawalan kisi1.
+        /// Alamat penerima, berawalan kisi1 atau 0x.
         to: String,
         /// Jumlah dalam KISI, misalnya 1.5.
         amount: String,
@@ -179,33 +180,70 @@ fn explain_vault(error: VaultError) -> anyhow::Error {
 fn show(file: &Path, api: &Api) -> Result<()> {
     let address = open(file)?.address();
     println!("Alamat: {address}");
+    println!("        {}", hex_address(address));
     let info: AccountInfo = api.get(&format!("/accounts/{address}"))?;
     println!("Saldo:  {} KISI", info.balance);
     Ok(())
 }
 
 fn send(file: &Path, to: &str, amount: &str, api: &Api) -> Result<()> {
-    let to: Address = to
-        .parse()
-        .map_err(|error: kisi_core::AddressError| anyhow!(error.explain()))?;
+    let to = parse_address(to).map_err(|error| anyhow!(error.explain()))?;
     let value: Amount = amount
         .parse()
         .map_err(|error: kisi_core::AmountError| anyhow!(error.explain()))?;
-    let account = open(file)?;
-    let status: Status = api.get("/status")?;
-    let info: AccountInfo = api.get(&format!("/accounts/{}", account.address()))?;
+    let input = Vec::new();
+    execute(file, Action::Call { to, value, input }, api)?;
+    Ok(())
+}
 
-    let fee = suggested_fee(status.base_fee.parse()?).context("biaya terlalu besar")?;
-    let rules = Rules {
-        gas_per_byte: status.gas_per_byte,
-        ..Rules::default()
+/// What the node says about the next transaction of an account.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Prepared {
+    chain_id: String,
+    nonce: String,
+    needs_public_key: bool,
+    gas: String,
+    max_fee_per_gas: String,
+    max_priority_fee_per_gas: String,
+}
+
+/// Signs and sends a transaction, and waits until it is in a block. Returns the
+/// receipt in the format of Ethereum.
+pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
+    let account = open(file)?;
+    let mut call = json!({
+        "from": hex_address(account.address()),
+        "value": format!("{:#x}", action.value().units()),
+    });
+    let input = match &action {
+        Action::Call { to, input, .. } => {
+            call["to"] = hex_address(*to).into();
+            input
+        }
+        Action::Create { init_code, .. } => init_code,
+        Action::RotateKey { .. } => bail!("belum didukung"),
+    };
+    call["input"] = format!("0x{}", hex(input)).into();
+    let prepared: Prepared = api.rpc("kisi_prepareTransaction", json!([call]))?;
+
+    let number = |text: &str| {
+        let number = text
+            .strip_prefix("0x")
+            .map(|text| u128::from_str_radix(text, 16));
+        number.and_then(Result::ok).context("jawaban node rusak")
     };
     let position = Position {
-        chain_id: status.chain_id,
-        nonce: info.next_nonce,
-        first: info.needs_public_key,
+        chain_id: number(&prepared.chain_id)?.try_into()?,
+        nonce: number(&prepared.nonce)?.try_into()?,
+        first: prepared.needs_public_key,
     };
-    let tx = transfer(&account, position, &rules, (to, value), fee, &random());
+    let fee = Fee {
+        max: Amount::from_units(number(&prepared.max_fee_per_gas)?),
+        tip: Amount::from_units(number(&prepared.max_priority_fee_per_gas)?),
+    };
+    let gas_limit = number(&prepared.gas)?.try_into()?;
+    let tx = sign(&account, position, action, gas_limit, fee, &random());
 
     let id = api.submit(&tx)?;
     println!("Transaksi {id}");
@@ -213,10 +251,15 @@ fn send(file: &Path, to: &str, amount: &str, api: &Api) -> Result<()> {
     std::io::stdout().flush()?;
     let started = std::time::Instant::now();
     while started.elapsed() < WAIT {
-        let info: TransactionInfo = api.get(&format!("/transactions/{id}"))?;
-        if let Some(height) = info.height {
-            println!(" masuk blok {height}.");
-            return Ok(());
+        let receipt: Value = api.rpc("eth_getTransactionReceipt", json!([format!("0x{id}")]))?;
+        if !receipt.is_null() {
+            let of = |name: &str| number(receipt[name].as_str().unwrap_or_default());
+            println!(" masuk blok {}.", of("blockNumber")?);
+            ensure!(
+                of("status")? == 1,
+                "transaksinya gagal di dalam kontrak, dan hanya biaya gas yang terpakai"
+            );
+            return Ok(receipt);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -234,6 +277,21 @@ impl Api {
         let request = AGENT.post(format!("{}/transactions", self.node));
         let submitted: Submitted = self.read(request.send(&tx.encode()[..]))?;
         Ok(submitted.id)
+    }
+
+    /// Calls a method of the JSON-RPC interface.
+    pub fn rpc<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let response = AGENT.post(format!("{}/rpc", self.node)).send_json(request);
+        let mut response: Value = self.read(response)?;
+        let error = &response["error"];
+        if let Some(message) = error["message"].as_str() {
+            match message.strip_prefix("execution reverted") {
+                Some(reason) => bail!("kontrak menolak{reason}"),
+                None => bail!("node menolak: {message}"),
+            }
+        }
+        Ok(serde_json::from_value(response["result"].take())?)
     }
 
     fn read<T: DeserializeOwned>(

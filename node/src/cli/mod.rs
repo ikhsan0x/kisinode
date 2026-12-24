@@ -1,11 +1,12 @@
 mod bench;
+mod contract;
 mod export;
 mod serve;
 mod wallet;
 
 use std::{net::SocketAddr, path::PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use kisinode::network;
 use tokio_tungstenite::tungstenite::http::HeaderName;
@@ -54,6 +55,9 @@ enum Command {
     },
     /// Mengukur jaringan: mengirim ke banyak alamat baru, lalu balik lagi.
     Bench(bench::Options),
+    /// Memasang, menjalankan, dan membaca smart contract.
+    #[command(subcommand)]
+    Contract(contract::Command),
     /// Mengelola wallet.
     #[command(subcommand)]
     Wallet(wallet::Command),
@@ -67,6 +71,10 @@ struct NetworkOptions {
     /// Terima koneksi dari node lain di alamat ini, misalnya 0.0.0.0:5475.
     #[arg(long)]
     p2p: Option<SocketAddr>,
+    /// Buka JSON-RPC untuk umum di alamat ini, misalnya 0.0.0.0:8545. Dengan ini,
+    /// alat Ethereum bisa membaca rantai. Sebaiknya bukan di validator.
+    #[arg(long)]
+    rpc: Option<SocketAddr>,
     /// Node lain yang dihubungi, misalnya ws://192.168.1.5:5475 atau
     /// wss://node.kevincode.space. Boleh diulang.
     #[arg(long = "peer")]
@@ -75,7 +83,6 @@ struct NetworkOptions {
     /// jika semua koneksi datang lewat proxy yang menulis header itu sendiri.
     #[arg(
         long,
-        requires = "p2p",
         value_name = "HEADER",
         num_args = 0..=1,
         require_equals = true,
@@ -85,12 +92,16 @@ struct NetworkOptions {
 }
 
 impl NetworkOptions {
-    fn config(self) -> network::Config {
-        network::Config {
+    fn config(self) -> Result<network::Config> {
+        ensure!(
+            self.behind_proxy.is_none() || self.p2p.is_some() || self.rpc.is_some(),
+            "--behind-proxy hanya berguna bersama --p2p atau --rpc"
+        );
+        Ok(network::Config {
             listen: self.p2p,
             peers: self.peers,
             proxy_header: self.behind_proxy,
-        }
+        })
     }
 }
 
@@ -101,14 +112,21 @@ pub fn run(cli: Cli) -> Result<()> {
             dir,
             wallet,
             network,
-        } => serve::run(&dir, wallet.as_deref(), network.listen, network.config()),
+        } => {
+            let (listen, rpc) = (network.listen, network.rpc);
+            serve::run(&dir, wallet.as_deref(), listen, rpc, network.config()?)
+        }
         Command::Join {
             dir,
             wallet,
             network,
-        } => serve::join(&dir, wallet.as_deref(), network.listen, network.config()),
+        } => {
+            let (listen, rpc) = (network.listen, network.rpc);
+            serve::join(&dir, wallet.as_deref(), listen, rpc, network.config()?)
+        }
         Command::Export { dir } => export::run(&dir),
         Command::Bench(options) => bench::run(&options),
+        Command::Contract(command) => contract::run(command),
         Command::Wallet(command) => wallet::run(command),
     }
 }

@@ -1,0 +1,200 @@
+//! Contracts from the command line and over JSON-RPC, with the real program.
+
+use std::path::Path;
+
+use kisinode::random;
+use serde_json::{Value, json};
+
+mod common;
+use common::{Running, after, fail, succeed};
+
+const TOKEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/build/Token.json");
+const PROBE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/build/Probe.json");
+
+/// A network with one validator, where contracts exist from the start.
+fn start(dir: &Path) -> (Running, String) {
+    let created = succeed(dir, &["wallet", "create", "a.kisi"]);
+    let address = after(&created, "Alamat:").to_owned();
+    let init = ["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"];
+    succeed(dir, &init);
+    let upgrades = r#"[{"slot": 1, "contracts": true}]"#;
+    std::fs::write(dir.join("net/upgrades.json"), upgrades).unwrap();
+    let args = ["net", "--wallet", "a.kisi", "--rpc", "127.0.0.1:0"];
+    (Running::start_with(dir, &args), address)
+}
+
+fn post(url: &str, body: &[u8]) -> (u16, Value) {
+    let request = ureq::post(url).config().http_status_as_error(false).build();
+    let mut response = request.send(body).unwrap();
+    let status = response.status().as_u16();
+    (status, response.body_mut().read_json().unwrap())
+}
+
+fn ask(url: &str, method: &str, params: Value) -> Value {
+    let request = json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params});
+    let (_, reply) = post(url, request.to_string().as_bytes());
+    assert_eq!(reply["id"], 7);
+    reply
+}
+
+#[test]
+fn deploy_call_and_read_a_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (node, alice) = start(dir);
+    let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
+    let bob = after(&bob, "Alamat:").to_owned();
+    let run = |args: &[&str]| succeed(dir, &[args, &["--node", &node.url]].concat());
+    let refuse = |args: &[&str]| fail(dir, &[args, &["--node", &node.url]].concat());
+
+    let missing = refuse(&["contract", "deploy", "a.kisi", TOKEN, "Kopi"]);
+    assert!(missing.contains("butuh 3 isian"), "{missing}");
+    let deployed = run(&[
+        "contract",
+        "deploy",
+        "a.kisi",
+        TOKEN,
+        "Kopi Susu",
+        "KOPI",
+        "1000",
+    ]);
+    let token = after(&deployed, "Kontrak:").to_owned();
+    let read = |function: &str, arguments: &[&str]| {
+        let args = [&["contract", "read", &token, function], arguments].concat();
+        run(&args).trim().to_owned()
+    };
+    assert_eq!(read("name() returns (string)", &[]), "Kopi Susu");
+    let balance = "balanceOf(address) returns (uint256)";
+    assert_eq!(read(balance, &[&alice]), "1000");
+
+    let transfer = "transfer(address,uint256)";
+    let call = |amount| ["contract", "call", "a.kisi", &token, transfer, &bob, amount];
+    run(&call("250"));
+    assert_eq!(read(balance, &[&bob]), "250");
+    // Refused before anything is paid. The contract gives no text, only a code
+    let refused = refuse(&call("9999"));
+    assert!(refused.contains("kontrak menolak"), "{refused}");
+    let nothing = refuse(&["contract", "call", "a.kisi", &bob, transfer, &bob, "1"]);
+    assert!(nothing.contains("tidak ada kontrak"), "{nothing}");
+
+    // A payable function, and a plain transfer to a contract that refuses it
+    let deployed = run(&["contract", "deploy", "a.kisi", PROBE]);
+    let probe = after(&deployed, "Kontrak:").to_owned();
+    let deposit = ["contract", "call", "a.kisi", &probe, "deposit()", "--value"];
+    let refused = refuse(&[&deposit[..], &["2"]].concat());
+    assert!(refused.contains("send exactly 1 KISI"), "{refused}");
+    run(&[&deposit[..], &["1"]].concat());
+    let deposits = "deposits(address) returns (uint256)";
+    let read = ["contract", "read", &probe, deposits, &alice];
+    assert_eq!(run(&read).trim(), "1000000000000000000");
+    let refused = refuse(&["wallet", "send", "a.kisi", &probe, "1"]);
+    assert!(refused.contains("kontrak menolak"), "{refused}");
+}
+
+#[test]
+fn strangers_cannot_harm_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node, alice) = start(dir.path());
+    let url = &node.rpc;
+    assert_eq!(ask(url, "eth_chainId", json!([]))["result"], "0x1562");
+
+    // The old kind of signature, with an explanation
+    let refused = ask(url, "eth_sendRawTransaction", json!(["0x02f8"]));
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("quantum"), "{message}");
+    // ethers looks for these words, and then tries another way
+    let unknown = ask(url, "eth_newFilter", json!([{}]));
+    assert_eq!(unknown["error"]["code"], -32_601);
+    let message = unknown["error"]["message"].as_str().unwrap();
+    assert!(message.contains("does not exist"));
+
+    // Nonsense in every place
+    let values = [
+        json!(null),
+        json!([]),
+        json!({}),
+        json!(""),
+        json!("0x"),
+        json!("0xzz"),
+        json!("0x+1"),
+        json!("latest"),
+        json!(-1),
+        json!(1e300),
+        json!("0xffffffffffffffffffffffffffffffffffffffffffff"),
+        json!("0xffffffffffffffff"),
+        json!(format!("0x{}", "f".repeat(64))),
+        json!(alice),
+        json!({"blockHash": 5}),
+        json!({"to": alice, "value": "0xffffffffffffffffffffffffffffffff"}),
+        json!({"to": alice, "gas": "0x1"}),
+        json!({"input": "0x5b600056"}),
+        json!({"input": format!("0x{}", "00".repeat(60_000))}),
+        json!({"fromBlock": "0x5", "toBlock": "0x1"}),
+        json!({"fromBlock": "0x0", "toBlock": "0xffffffffffffffff", "topics": [[], null]}),
+        json!({"topics": "0x"}),
+    ];
+    let methods = [
+        "eth_getBalance",
+        "eth_getTransactionCount",
+        "eth_getCode",
+        "eth_getStorageAt",
+        "eth_call",
+        "eth_estimateGas",
+        "eth_feeHistory",
+        "eth_getBlockByNumber",
+        "eth_getBlockByHash",
+        "eth_getBlockReceipts",
+        "eth_getBlockTransactionCountByNumber",
+        "eth_getTransactionByHash",
+        "eth_getTransactionByBlockNumberAndIndex",
+        "eth_getTransactionReceipt",
+        "eth_getLogs",
+        "kisi_prepareTransaction",
+        "kisi_sendTransaction",
+    ];
+    let local = format!("{}/rpc", node.url);
+    for method in methods {
+        for value in &values {
+            for params in [
+                value.clone(),
+                json!([value]),
+                json!([value, value]),
+                json!([alice, value]),
+                json!([value, value, value]),
+            ] {
+                let reply = ask(&local, method, params.clone());
+                let code = &reply["error"]["code"];
+                assert_ne!(code, -32_603, "{method} {params}: {reply}");
+            }
+        }
+    }
+    for body in [&b""[..], b"{", b"[]", b"5", b"[1, 2]", b"\xff"] {
+        let (_, reply) = post(url, body);
+        assert!(reply.get("error").or(reply[0].get("error")).is_some());
+    }
+    let batch = vec![json!({"method": "eth_chainId"}); 101];
+    let (_, reply) = post(url, json!(batch).to_string().as_bytes());
+    assert_eq!(reply["error"]["code"], -32_600);
+    let garbage: [u8; 400] = random();
+    post(url, &garbage);
+    assert_eq!(node.status().height, 0);
+
+    // Somebody who asks without a pause has to wait, but the node itself does not
+    let endless = json!({
+        "method": "eth_call",
+        "params": [{"input": "0x5b600056"}],
+    });
+    let batch = json!(vec![endless; 100]).to_string();
+    let mut limited = false;
+    for _ in 0..200 {
+        let (status, reply) = post(url, batch.as_bytes());
+        let last = reply.as_array().and_then(|replies| replies.last());
+        let last = last.unwrap_or(&reply);
+        limited = status == 429 || last["error"]["code"] == -32_005;
+        if limited {
+            break;
+        }
+    }
+    assert!(limited, "the limit never applied");
+    assert_eq!(ask(&local, "eth_chainId", json!([]))["result"], "0x1562");
+}

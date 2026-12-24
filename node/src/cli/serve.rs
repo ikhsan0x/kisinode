@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use kisi_chain::genesis_file;
 use kisi_core::{Address, ChainSpec, Genesis, Rules, crypto::tagged_hash};
-use kisinode::{Explain, Node, SharedNode, Store, api, network, random, unix_time};
+use kisinode::{Explain, Node, SharedNode, Store, api, network, random, rpc, unix_time};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -119,6 +119,7 @@ pub fn join(
     dir: &Path,
     wallet: Option<&Path>,
     listen: SocketAddr,
+    rpc: Option<SocketAddr>,
     mut network: network::Config,
 ) -> Result<()> {
     let public = public_network()?;
@@ -141,7 +142,7 @@ pub fn join(
     if network.peers.is_empty() {
         network.peers = public.nodes;
     }
-    run(dir, wallet, listen, network)
+    run(dir, wallet, listen, rpc, network)
 }
 
 fn read_genesis(path: &Path) -> Result<Genesis> {
@@ -177,6 +178,7 @@ pub fn run(
     dir: &Path,
     wallet: Option<&Path>,
     listen: SocketAddr,
+    rpc: Option<SocketAddr>,
     network: network::Config,
 ) -> Result<()> {
     let key = wallet.map(wallet::open).transpose()?.map(|a| a.into_key());
@@ -193,19 +195,43 @@ pub fn run(
     } else {
         println!("Tanpa wallet validator, node ini hanya mengikuti {total} validator.");
     }
-    tokio::runtime::Runtime::new()?.block_on(serve(node, listen, network))
+    tokio::runtime::Runtime::new()?.block_on(serve(node, listen, rpc, network))
 }
 
-async fn serve(node: Node, listen: SocketAddr, network: network::Config) -> Result<()> {
+async fn serve(
+    node: Node,
+    listen: SocketAddr,
+    public: Option<SocketAddr>,
+    network: network::Config,
+) -> Result<()> {
     let node = SharedNode::new(node);
-    let listener = tokio::net::TcpListener::bind(listen)
-        .await
-        .with_context(|| format!("tidak bisa memakai alamat {listen}"))?;
+    let bind = async |address: SocketAddr| {
+        let listener = tokio::net::TcpListener::bind(address).await;
+        listener.with_context(|| format!("tidak bisa memakai alamat {address}"))
+    };
+    let listener = bind(listen).await?;
     println!("API: http://{}", listener.local_addr()?);
+    let local = api::router(node.clone()).merge(rpc::local_router(node.clone()));
+    let server = axum::serve(listener, local);
 
-    let server = axum::serve(listener, api::router(node.clone()));
+    let public = match public {
+        Some(address) => {
+            let listener = bind(address).await?;
+            println!("RPC: http://{}", listener.local_addr()?);
+            Some(listener)
+        }
+        None => None,
+    };
+    let (shared, proxy_header) = (node.clone(), network.proxy_header.clone());
+    let public = async {
+        match public {
+            Some(listener) => rpc::serve_public(shared, listener, proxy_header).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         result = server => result?,
+        result = public => result?,
         result = network::run(node, network) => result?,
         () = asked_to_stop() => println!("Berhenti."),
     }

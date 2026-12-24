@@ -1,0 +1,187 @@
+//! Blocks, transactions and logs in the format of Ethereum.
+
+use kisi_chain::{explorer::gas_price, hex};
+use kisi_core::{
+    Action, Address, Amount, TransactionBody,
+    block::{BLOCK_OVERHEAD, Block, Header},
+    crypto::Hash,
+    evm::{Log, Outcome, keccak},
+};
+use serde_json::{Value, json};
+
+/// Hash of an empty list of uncles, which some tools insist on.
+const NO_UNCLES: &str = "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347";
+
+pub fn quantity(number: impl Into<u128>) -> Value {
+    format!("{:#x}", number.into()).into()
+}
+
+pub fn bytes(bytes: &[u8]) -> Value {
+    format!("0x{}", hex(bytes)).into()
+}
+
+pub fn address(address: Address) -> Value {
+    bytes(address.as_bytes())
+}
+
+fn units(amount: Amount) -> Value {
+    quantity(amount.units())
+}
+
+/// `block` is missing for block 0. With `full`, transactions are more than their
+/// ids.
+pub fn block(
+    header: &Header,
+    block: Option<&Block>,
+    outcomes: &[Outcome],
+    times: impl Fn(u64) -> u64,
+    gas_limit: u64,
+    full: bool,
+) -> Value {
+    let transactions = block.map_or(&[][..], |block| &block.transactions);
+    let sizes = transactions.iter().map(|tx| tx.encode().len());
+    let size = BLOCK_OVERHEAD + sizes.sum::<usize>();
+    let list = transactions.iter().enumerate().map(|(position, tx)| {
+        if full {
+            transaction(&tx.body, Some((header, position)))
+        } else {
+            bytes(&tx.body.id())
+        }
+    });
+    let list: Vec<Value> = list.collect();
+    json!({
+        "number": quantity(header.height),
+        "hash": bytes(&header.id()),
+        "parentHash": bytes(&header.parent),
+        "timestamp": quantity(times(header.slot)),
+        "miner": address(header.proposer),
+        "stateRoot": bytes(&header.state_root),
+        "transactionsRoot": bytes(&header.transactions_root),
+        "receiptsRoot": bytes(&header.results_root),
+        "gasLimit": quantity(gas_limit),
+        "gasUsed": quantity(header.gas_used),
+        "baseFeePerGas": units(header.base_fee),
+        "size": quantity(size as u64),
+        "logsBloom": bloom(outcomes.iter().flat_map(|outcome| &outcome.receipt.logs)),
+        "transactions": list,
+        "mixHash": bytes(&header.parent),
+        // These mean nothing here, but tools expect them
+        "difficulty": "0x0",
+        "totalDifficulty": "0x0",
+        "extraData": "0x",
+        "nonce": "0x0000000000000000",
+        "sha3Uncles": NO_UNCLES,
+        "uncles": [],
+    })
+}
+
+/// `place` is missing while the transaction waits.
+pub fn transaction(body: &TransactionBody, place: Option<(&Header, usize)>) -> Value {
+    let input: &[u8] = match &body.action {
+        Action::Call { input, .. } => input,
+        Action::Create { init_code, .. } => init_code,
+        Action::RotateKey { .. } => &[],
+    };
+    let price = place.and_then(|(header, _)| gas_price(body, header.base_fee));
+    json!({
+        "hash": bytes(&body.id()),
+        "blockHash": place.map(|(header, _)| bytes(&header.id())),
+        "blockNumber": place.map(|(header, _)| quantity(header.height)),
+        "transactionIndex": place.map(|(_, position)| quantity(position as u64)),
+        "from": address(body.sender),
+        "to": recipient(body),
+        "value": units(body.action.value()),
+        "input": bytes(input),
+        "nonce": quantity(body.nonce),
+        "chainId": quantity(body.chain_id),
+        "gas": quantity(body.gas_limit),
+        "gasPrice": units(price.unwrap_or(body.max_fee_per_gas)),
+        "maxFeePerGas": units(body.max_fee_per_gas),
+        "maxPriorityFeePerGas": units(body.max_tip_per_gas),
+        // The closest kind of Ethereum. The real signature does not fit in here
+        "type": "0x2",
+        "accessList": [],
+        "v": "0x0",
+        "yParity": "0x0",
+        "r": "0x0",
+        "s": "0x0",
+    })
+}
+
+/// Tools take a transaction without one for a new contract. Changing a key only
+/// concerns the sender.
+fn recipient(body: &TransactionBody) -> Option<Value> {
+    match &body.action {
+        Action::Call { to, .. } => Some(address(*to)),
+        Action::Create { .. } => None,
+        Action::RotateKey { .. } => Some(address(body.sender)),
+    }
+}
+
+/// Receipts of all transactions in a block. Some of their numbers depend on the
+/// ones before.
+pub fn receipts(block: &Block, outcomes: &[Outcome]) -> Vec<Value> {
+    let header = &block.header;
+    let (mut gas, mut logs_before) = (0, 0);
+    let all = block.transactions.iter().zip(outcomes).enumerate();
+    all.map(|(position, (tx, outcome))| {
+        let receipt = &outcome.receipt;
+        let id = tx.body.id();
+        let logs = receipt.logs.iter().zip(logs_before..);
+        let logs = logs.map(|(entry, index)| log(entry, header, &id, position, index));
+        let logs: Vec<Value> = logs.collect();
+        logs_before += receipt.logs.len();
+        gas += receipt.gas_used;
+        json!({
+            "transactionHash": bytes(&id),
+            "transactionIndex": quantity(position as u64),
+            "blockHash": bytes(&header.id()),
+            "blockNumber": quantity(header.height),
+            "from": address(tx.body.sender),
+            "to": recipient(&tx.body),
+            "contractAddress": outcome.created.map(address),
+            "status": quantity(u8::from(receipt.success)),
+            "gasUsed": quantity(receipt.gas_used),
+            "cumulativeGasUsed": quantity(gas),
+            "effectiveGasPrice": gas_price(&tx.body, header.base_fee).map(units),
+            "logs": logs,
+            "logsBloom": bloom(&receipt.logs),
+            "type": "0x2",
+        })
+    })
+    .collect()
+}
+
+/// `index` counts the logs of the whole block.
+pub fn log(log: &Log, header: &Header, id: &Hash, position: usize, index: usize) -> Value {
+    let topics: Vec<Value> = log.topics.iter().map(|topic| bytes(topic)).collect();
+    json!({
+        "address": address(log.address),
+        "topics": topics,
+        "data": bytes(&log.data),
+        "blockNumber": quantity(header.height),
+        "blockHash": bytes(&header.id()),
+        "transactionHash": bytes(id),
+        "transactionIndex": quantity(position as u64),
+        "logIndex": quantity(index as u64),
+        "removed": false,
+    })
+}
+
+/// Lets tools skip blocks and receipts that cannot have a certain log. Every value
+/// sets three of 2,048 bits.
+fn bloom<'a>(logs: impl IntoIterator<Item = &'a Log>) -> Value {
+    let mut bits = [0u8; 256];
+    let mut add = |value: &[u8]| {
+        let hash = keccak(value);
+        for pair in hash[..6].chunks(2) {
+            let bit = usize::from(u16::from_be_bytes([pair[0], pair[1]]) % 2_048);
+            bits[255 - bit / 8] |= 1 << (bit % 8);
+        }
+    };
+    for log in logs {
+        add(log.address.as_bytes());
+        log.topics.iter().for_each(|topic| add(topic));
+    }
+    bytes(&bits)
+}

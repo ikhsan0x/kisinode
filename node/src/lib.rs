@@ -7,6 +7,7 @@
 pub mod api;
 mod messages;
 pub mod network;
+pub mod rpc;
 mod shared;
 mod store;
 
