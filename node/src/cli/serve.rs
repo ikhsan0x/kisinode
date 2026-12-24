@@ -1,9 +1,9 @@
 use std::{net::SocketAddr, path::Path, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use kisi_chain::{genesis_file, hex};
 use kisi_core::{Address, Amount, Genesis, Rules, crypto::SecretKey, crypto::tagged_hash};
-use kisinode::{Node, SharedNode, Store, api, network, random, unix_time};
+use kisinode::{Explain, Node, SharedNode, Store, api, network, random, unix_time};
 
 use super::wallet;
 
@@ -13,10 +13,21 @@ const DATABASE_FILE: &str = "chain.sqlite";
 /// Starting balance of the only account in a new test network.
 const INITIAL_BALANCE: &str = "1000000";
 
-pub fn init(dir: &Path, wallet: &Path, chain_id: u64, slot_seconds: u64) -> Result<()> {
+pub fn init(
+    dir: &Path,
+    wallet: &Path,
+    owner: Option<&str>,
+    chain_id: u64,
+    slot_seconds: u64,
+) -> Result<()> {
     let path = dir.join(GENESIS_FILE);
     ensure!(!path.exists(), "{} sudah ada", path.display());
+    let owner = owner
+        .map(|text| text.parse::<Address>())
+        .transpose()
+        .map_err(|error| anyhow!(error.explain()))?;
     let account = wallet::open(wallet)?;
+    let owner = owner.unwrap_or_else(|| account.address());
     let balance: Amount = INITIAL_BALANCE.parse()?;
     let genesis = Genesis {
         chain_id,
@@ -27,14 +38,14 @@ pub fn init(dir: &Path, wallet: &Path, chain_id: u64, slot_seconds: u64) -> Resu
         },
         community_pool: community_pool(),
         validators: vec![account.public_key()],
-        balances: vec![(account.address(), balance)],
+        balances: vec![(owner, balance)],
     };
     genesis.check()?;
     std::fs::create_dir_all(dir)?;
     std::fs::write(&path, genesis_file::to_json(&genesis)?)
         .with_context(|| format!("tidak bisa menulis {}", path.display()))?;
     println!("Jaringan uji dibuat di {}", dir.display());
-    println!("Saldo awal {balance} KISI untuk {}", account.address());
+    println!("Saldo awal {balance} KISI untuk {owner}");
     Ok(())
 }
 

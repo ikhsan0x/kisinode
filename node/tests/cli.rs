@@ -306,3 +306,20 @@ fn a_banned_visitor_does_not_lock_out_others_behind_the_same_proxy() {
         assert!(connect_async(node.p2p.as_str()).await.is_err());
     });
 }
+
+#[test]
+fn someone_else_can_hold_the_initial_balance() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    let owner = succeed(dir, &["wallet", "create", "b.kisi"]);
+    let owner = after(&owner, "Alamat:").to_owned();
+    let init = |owner| ["init", "net", "--wallet", "a.kisi", "--owner", owner];
+    assert!(fail(dir, &init("kisi1salah")).contains("salah ketik"));
+    succeed(dir, &init(&owner));
+
+    let node = Running::start(dir);
+    let show = |wallet| succeed(dir, &["wallet", "show", wallet, "--node", &node.url]);
+    assert_eq!(after(&show("a.kisi"), "Saldo:"), "0 KISI");
+    assert_eq!(after(&show("b.kisi"), "Saldo:"), "1000000 KISI");
+}

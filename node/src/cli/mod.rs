@@ -23,9 +23,12 @@ enum Command {
     Init {
         /// Folder data node.
         dir: PathBuf,
-        /// Wallet yang menjadi validator dan memegang saldo awal.
+        /// Wallet yang menjadi validator.
         #[arg(long)]
         wallet: PathBuf,
+        /// Alamat yang memegang saldo awal. Bawaannya wallet validator.
+        #[arg(long)]
+        owner: Option<String>,
         /// Nomor jaringan.
         #[arg(long, default_value_t = 5474)]
         chain_id: u64,
@@ -64,9 +67,10 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Init {
             dir,
             wallet,
+            owner,
             chain_id,
             slot_seconds,
-        } => serve::init(&dir, &wallet, chain_id, slot_seconds),
+        } => serve::init(&dir, &wallet, owner.as_deref(), chain_id, slot_seconds),
         Command::Run {
             dir,
             wallet,
