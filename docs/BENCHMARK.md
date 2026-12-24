@@ -116,6 +116,7 @@ Jaringan lokal, slot 2 detik, 24 Desember 2026. 120 alamat, sekali bolak-balik, 
 - Blok baru sampai di keempat validator dalam selisih paling lama 0,5 detik.
 - Northflank kembali 13 detik setelah dinyalakan, lalu langsung mengambil 5 blok yang terlewat dan ikut memberi suara. 0,1 vCPU cukup untuk blok kecil. Blok penuh belum diukur di sana.
 - Memori tiap validator ±3 MB saat sepi.
+- **Pembaruan bergilir.** Keempat validator diganti ke versi baru satu per satu, sambil 89 kiriman dikirim berurutan. Semuanya final: median 0,7 detik, paling lama 6,7 detik setelah dikirim. Setiap validator mati 3-6 detik di Railway dan 24 detik di Northflank, lalu melanjutkan dari bloknya yang terakhir.
 
 ## Kesimpulan sementara
 
