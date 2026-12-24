@@ -1,5 +1,5 @@
 // Regenerates Probe.hex. The compiler is not a project dependency, so run:
-//   npm install --no-save solc@0.9.0 && node build.cjs
+//   bun install --no-save solc@0.9.0 && bun run build.cjs
 const { readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const solc = require('solc');

@@ -16,6 +16,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - `core/` never writes to storage. It returns a `StateUpdate`, which must be stored in the same database transaction as its block.
 - `net/` and `chain/` open no sockets and read no clock or random numbers. Test protocol changes with the simulations in `chain/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
 - The browser node writes each step to IndexedDB in one transaction and stops writing after the first failure. Never let it skip changes.
+- Use Bun for everything in `web/`, never Node.js or npm. `wrangler dev` does not work in Bun, so `web/scripts/serve.ts` starts Cloudflare's runtime directly.
+- The browser worker reports to the page only from its timer. Reporting for every message made catching up three times slower.
 - Texts of the web app live in `web/src/lib/i18n/`, in Indonesian and English. Change both.
 - `web/static/network.json` stays without a genesis until the public test network exists.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.
@@ -29,10 +31,11 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown   # needs wasm-bindgen-cli 0.2.130
+# Needs wasm-bindgen-cli 0.2.130, and CHROMEDRIVER with the path of the native program
+WASM_BINDGEN_USE_BROWSER=1 cargo test -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
 cargo audit
-cd web && npm run wasm && npm run check && npm run build
-node web/tests/browsers.cjs target/release/kisinode   # needs the web build, a release build of the node, and playwright
+cd web && bun install && bun run wasm && bun run check && bun run build
+bun web/tests/browsers.js target/release/kisinode   # needs the web build, a release build of the node, and playwright
 ```
 
 ## Finding code

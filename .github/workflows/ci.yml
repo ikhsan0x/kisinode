@@ -45,20 +45,22 @@ jobs:
         with:
           # Must match the version pinned in Cargo.toml
           tool: wasm-bindgen@0.2.130
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Test on wasm32
-        run: cargo test --locked -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
-      - run: npm ci
+          bun-version-file: web/package.json
+      - name: Test on wasm32, in Chrome
+        run: |
+          export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
+          cargo test --locked -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
+        env:
+          WASM_BINDGEN_USE_BROWSER: 1
+      - run: bun install --frozen-lockfile
         working-directory: web
-      - run: npm run wasm
+      - run: bun run wasm
         working-directory: web
-      - run: npm run check
+      - run: bun run check
         working-directory: web
-      - run: npm run build
+      - run: bun run build
         working-directory: web
 
   browser-check:
@@ -70,19 +72,19 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: wasm-bindgen@0.2.130
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version: 24
+          bun-version-file: web/package.json
       - run: cargo build --locked --release -p kisi-spike-webrtc
       - run: cargo build --locked --release -p kisi-spike-state-evm --lib --target wasm32-unknown-unknown
       - run: |
           wasm-bindgen target/wasm32-unknown-unknown/release/kisi_spike_state_evm.wasm \
             --target web --out-dir target/state --out-name state
-      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - run: bun install --no-save playwright@1.63.0 && bun --bun x playwright install --with-deps chromium
         working-directory: spikes
-      - run: node spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
+      - run: bun spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
       - name: Repeat over a network with 2% loss and 100 ms round trips
-        run: node spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
+        run: bun spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
         env:
           LOSS: 0.02
           DELAY_MS: 50
@@ -96,18 +98,16 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: wasm-bindgen@0.2.130
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          bun-version-file: web/package.json
       - run: cargo build --locked --release -p kisinode
-      - run: npm ci && npm run wasm && npm run build
+      - run: bun install --frozen-lockfile && bun run wasm && bun run build
         working-directory: web
-      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - run: bun install --no-save playwright@1.63.0 && bun --bun x playwright install --with-deps chromium
         working-directory: web
       - name: Two browsers, a validator and the signaling room
-        run: node web/tests/browsers.cjs target/release/kisinode
+        run: bun web/tests/browsers.js target/release/kisinode
 
   android-bench:
     runs-on: ubuntu-latest

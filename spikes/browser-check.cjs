@@ -1,5 +1,5 @@
 // Runs both phase 0b checks in a real Chromium. Needs `playwright`.
-// Usage: node spikes/browser-check.cjs <kisi-spike-webrtc binary> <dir with state.js>
+// Usage: bun spikes/browser-check.cjs <kisi-spike-webrtc binary> <dir with state.js>
 // Set LOSS (0-1) and DELAY_MS (one way) to put a bad network between the peers.
 const { spawn } = require('node:child_process');
 const { createSocket } = require('node:dgram');

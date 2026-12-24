@@ -1,21 +1,23 @@
 // Runs a whole network on this computer: a validator, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: node tests/browsers.cjs <kisinode binary> [directory for screenshots]
-const assert = require('node:assert/strict');
-const { execFileSync, spawn, spawnSync } = require('node:child_process');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
-const { createServer } = require('node:net');
-const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { chromium } = require('playwright');
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots]
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { serve } from '../scripts/serve.ts';
 
 const kisinode = resolve(process.argv[2]);
 const screenshots = process.argv[3];
 const PASSWORD = 'rahasia sekali';
-const env = { ...process.env, KISINODE_PASSWORD: PASSWORD, CLOUDFLARE_CF_FETCH_ENABLED: 'false', WRANGLER_SEND_METRICS: 'false' };
+const env = { ...process.env, KISINODE_PASSWORD: PASSWORD };
 
 const dir = mkdtempSync(join(tmpdir(), 'kisinode-'));
 const processes = [];
+let stopSite = () => {};
 const started = Date.now();
 const log = (text) => console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(5)} s  ${text}`);
 
@@ -297,7 +299,7 @@ async function main() {
 	const run = ['run', 'net', '--wallet', 'validator.kisi', '--listen', `127.0.0.1:${api}`, '--p2p', `127.0.0.1:${p2p}`];
 	const [server] = await Promise.all([
 		start(kisinode, run, /P2P: /, { cwd: dir }),
-		start('npx', ['wrangler', 'dev', '--port', String(web), '--persist-to', join(dir, 'wrangler')], /Ready on/, { cwd: join(__dirname, '..') })
+		serve(web).then((stop) => (stopSite = stop))
 	]);
 	log('server and signaling are running');
 
@@ -364,7 +366,7 @@ async function main() {
 		await phone.button('Tampilkan node saya').click();
 		await page.getByText('Node Anda ikut tampil.').waitFor();
 		await page.getByText('1 node di peta').waitFor();
-		await page.getByRole('button', { name: /, 1 node$/ }).waitFor();
+		await page.getByRole('button', { name: 'Bandung, 1 node' }).waitFor();
 		await phone.picture('peta');
 		log('the map shows one node after its owner agreed');
 
@@ -404,6 +406,7 @@ function stop(code) {
 			// Already gone
 		}
 	}
+	stopSite();
 	rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 	process.exit(code);
 }

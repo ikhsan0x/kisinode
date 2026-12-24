@@ -16,7 +16,7 @@ Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang b
 
 ## Menjalankan
 
-Butuh [rustup](https://rustup.rs) (versi Rust terpasang otomatis dari `rust-toolchain.toml`), Node.js 22.17 ke atas, dan `wasm-bindgen`:
+Butuh [rustup](https://rustup.rs) (versi Rust terpasang otomatis dari `rust-toolchain.toml`), [Bun](https://bun.sh) 1.5 ke atas, dan `wasm-bindgen`. Node.js tidak dibutuhkan.
 
 ```bash
 cargo install --locked wasm-bindgen-cli@0.2.130
@@ -51,9 +51,9 @@ kisinode run jaringan-uji --wallet saya.kisi --p2p 127.0.0.1:5475
 
 ```bash
 cd web
-npm ci
-npm run wasm && npm run build
-npm run local -- ../jaringan-uji/genesis.json
+bun install
+bun run wasm && bun run build
+bun run local ../jaringan-uji/genesis.json
 ```
 
 Buka `http://localhost:8787/app`. Browser kedua (atau jendela penyamaran) akan terhubung langsung ke browser pertama lewat WebRTC. Kirim koin pertamanya dengan `kisinode wallet send`.
@@ -88,9 +88,9 @@ Di browser:
 
 ```bash
 cd web
-npm ci
-npm run wasm
-npm run dev -- --host
+bun install
+bun run wasm
+bun run dev --host
 ```
 
 Buka alamat yang tampil, lalu masuk ke `/bench`. Dengan `--host`, HP di Wi-Fi yang sama bisa membukanya.

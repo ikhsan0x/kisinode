@@ -80,10 +80,10 @@ cargo build --release -p kisi-spike-webrtc
 cargo build --release -p kisi-spike-state-evm --lib --target wasm32-unknown-unknown
 wasm-bindgen target/wasm32-unknown-unknown/release/kisi_spike_state_evm.wasm \
   --target web --out-dir target/state --out-name state
-node spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
+bun spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
 
 # The same over a bad network: 2% loss and 100 ms round trips
-LOSS=0.02 DELAY_MS=50 node spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
+LOSS=0.02 DELAY_MS=50 bun spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
 ```
 
 Skrip browser membutuhkan paket npm `playwright`.

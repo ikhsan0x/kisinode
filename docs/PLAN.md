@@ -47,6 +47,7 @@ Yang post-quantum adalah tanda tangan transaksi, blok, dan suara. Yang belum ten
 | State tree | `jmt` (Jellyfish Merkle Tree) dengan hasher SHA3-256 |
 | Smart contract | `revm` + precompile verifikasi ML-DSA |
 | Web | SvelteKit 3 (`adapter-static`) |
+| Alat web | Bun untuk memasang paket, build, pengujian, dan deploy. Tanpa Node.js |
 | APK | Kotlin, Jetpack Compose, UniFFI, foreground service `specialUse` |
 | P2P | WebRTC DataChannel; WSS untuk node server |
 | Hosting web dan signaling | Cloudflare Workers + Durable Objects |

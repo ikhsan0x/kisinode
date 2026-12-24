@@ -1,0 +1,3 @@
+# Tools whose first line asks for Node.js run in Bun as well
+[run]
+bun = true
