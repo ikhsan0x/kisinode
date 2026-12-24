@@ -24,6 +24,9 @@ export interface Status {
 	syncing: boolean;
 	/** The network follows rules that this version of the site does not know. */
 	outdated: boolean;
+	/** Whether contracts can be used, or the Unix time from which they can. */
+	contracts: boolean;
+	contractsFrom: number | null;
 	waiting: number;
 	/** Changes whenever the history does. */
 	historyVersion: number;
@@ -56,16 +59,63 @@ export interface BlockView {
 	fees: string;
 }
 
+export interface TokenView {
+	address: string;
+	name: string;
+	symbol: string;
+	/** One token has 10 to the power of this many units. */
+	decimals: number;
+}
+
+export interface TokenBalance extends TokenView {
+	/** In hexadecimal, like in every other view. */
+	units: string;
+}
+
+export interface TokenPayment extends TokenBalance {
+	from: string;
+	to: string;
+}
+
+/** What a contract says to a call that is only tried out. Hexadecimal texts have
+ * no `0x` in front. */
+export interface Answer {
+	success: boolean;
+	/** The error, if it is one. */
+	output: string;
+	/** The error as text, if the contract wrote one. */
+	reason: string | null;
+}
+
+/** What a transaction would cost. */
+export interface Quote {
+	/** Missing if the contract refuses, as told in `answer`. */
+	gasLimit: number | null;
+	fee: string;
+	answer: Answer;
+}
+
+export interface LogView {
+	address: string;
+	topics: string[];
+	data: string;
+}
+
 export interface TransactionView {
 	id: string;
 	/** Missing while the transaction waits for a block. */
 	height: number | null;
 	time: number | null;
-	kind: 'transfer' | 'create' | 'rotate_key';
+	kind: 'transfer' | 'call' | 'create' | 'rotate_key';
 	from: string;
+	/** The new contract, if this created one. */
 	to: string | null;
 	value: string;
 	nonce: number;
+	/** Whether a contract has refused the transaction. */
+	failed: boolean;
+	/** Payments of tokens. Only those of the user, if the block is gone. */
+	tokens: TokenPayment[];
 	/** Both are only known once the transaction is in a block. */
 	fee: string | null;
 	gasPrice: string | null;
@@ -107,8 +157,15 @@ export interface BlockDetails {
 export interface TransactionDetails extends TransactionView {
 	chainId: number;
 	bytes: number;
+	/** Before it is in a block, only what is needed at least. */
 	gasUsed: number;
 	gasLimit: number;
+	/** Input of the contract, or its code. */
+	input: string;
+	logs: LogView[];
+	/** Why a contract has refused it, as in `Answer`. */
+	reason: string | null;
+	output: string;
 	maxFee: string;
 	maxTip: string;
 	/** Missing while the transaction waits, like the next two. */
@@ -124,6 +181,11 @@ export interface TransactionDetails extends TransactionView {
 
 export interface AccountView {
 	address: string;
+	/** The address as contracts and Ethereum tools write it. */
+	hex: string;
+	/** Length of its code, if it is a contract. */
+	codeBytes: number | null;
+	token: TokenView | null;
 	balance: string;
 	nonce: number;
 	/** `community` is the pool that gets a share of all fees. */
@@ -181,8 +243,15 @@ export interface NodeApi {
 	/** Deletes the wallet and the chain from this browser. */
 	deleteWallet(): void;
 
-	checkAddress(address: string): void;
-	send(key: Key, to: string, amount: string): string;
+	/** Reads an address in either format. */
+	readAddress(text: string): { address: string; hex: string };
+	/** Without a recipient, the input is the code of a new contract. */
+	send(key: Key, to: string | undefined, amount: string, input: string): string;
+	quote(to: string | undefined, amount: string, input: string): Quote;
+	/** Asks a contract something, for free. */
+	read(to: string, input: string): Answer;
+	/** Tokens of the user, the newest first. */
+	tokens(): TokenBalance[];
 	blocks(before: number, limit: number): BlockView[];
 	block(height: number): BlockDetails | null;
 	transaction(id: string): TransactionDetails | null;

@@ -1,6 +1,7 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts]
+// The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,8 @@ import { serve } from '../scripts/serve.ts';
 
 const kisinode = resolve(process.argv[2]);
 const screenshots = process.argv[3];
+/** A compiled contract, like somebody would bring along. */
+const PROBE = resolve(import.meta.dirname, '../../contracts/build/Probe.json');
 const PASSWORD = 'rahasia sekali';
 const env = { ...process.env, KISINODE_PASSWORD: PASSWORD };
 
@@ -237,6 +240,12 @@ class Person {
 		const { page } = this;
 		await this.open('riwayat');
 		const id = /id=(\w+)/.exec(await page.locator('a[href*="transaksi?id="]').first().getAttribute('href'))[1];
+		const pages = PAGES.map((path) => path.replace('ID', id).replace('ADDRESS', this.address));
+		await this.checkLayout(pages);
+	}
+
+	async checkLayout(pages, prefix = '') {
+		const { page } = this;
 		for (const [name, change] of [
 			['gelap', {}],
 			['terang', { theme: 'light', language: 'en', decimal: '.' }]
@@ -245,8 +254,8 @@ class Person {
 				const stored = JSON.parse(localStorage.getItem('kisinode-settings') ?? '{}');
 				localStorage.setItem('kisinode-settings', JSON.stringify({ ...stored, ...change }));
 			}, change);
-			for (const path of PAGES) {
-				await this.open(path.replace('ID', id).replace('ADDRESS', this.address));
+			for (const path of pages) {
+				await this.open(path);
 				await page.locator('main').waitFor();
 				await page.waitForTimeout(150);
 				const wide = await page.evaluate(() =>
@@ -257,7 +266,8 @@ class Person {
 				assert.deepEqual(wide, [], path);
 				const tabs = await page.locator('nav[aria-label=Kisinode]').boundingBox();
 				assert.equal(Math.round(tabs.y + tabs.height), page.viewportSize().height, path);
-				await this.picture(`${name}-${path.replace(/\W.*?(\w*)$/, '-$1') || 'beranda'}`);
+				const file = path.replace(/\?.*/, '').replaceAll('/', '-') || 'beranda';
+				await this.picture([prefix, name, file].filter(Boolean).join('-'));
 			}
 		}
 		await page.evaluate(() => localStorage.removeItem('kisinode-settings'));
@@ -369,6 +379,126 @@ async function checkUpgrade(browser, site, { rules }) {
 	await eko.page.getByText('Jaringan sudah memakai versi baru').waitFor();
 	await eko.picture('versi-lama');
 	await eko.page.context().close();
+}
+
+/** Creates a token and sends some of it, then uses a contract from a file. */
+async function checkContracts(browser, site) {
+	cli('init', 'evm', '--wallet', 'v0.kisi', '--slot-seconds', '2');
+	const upgrades = [{ slot: 1, contracts: true }];
+	writeFileSync(join(dir, 'evm/upgrades.json'), JSON.stringify(upgrades));
+	writeFileSync(join(dir, 'evm.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const { api, url } = await startNode('evm', []);
+	const genesis = JSON.parse(readFileSync(join(dir, 'evm/genesis.json'), 'utf8'));
+	const network = { genesis, upgrades, nodes: [url], iceServers: [] };
+	const [fani, gita] = await Promise.all(
+		['Fani', 'Gita'].map((name) => Person.open(browser, site, name, network))
+	);
+	// Not at the same time, because they share a clipboard
+	await fani.createWallet();
+	await gita.createWallet();
+	cli('wallet', 'send', 'v0.kisi', fani.address, '10', '--node', api);
+	await fani.balance('10');
+	const { page } = fani;
+	const dialog = page.getByRole('dialog');
+	const main = page.locator('main');
+	const confirm = async (text) => {
+		await dialog.getByLabel('Password').fill(PASSWORD);
+		await fani.picture('kontrak-tinjau');
+		await dialog.getByRole('button', { name: text }).click();
+		await page.locator('[data-included=true]').waitFor();
+	};
+
+	await page.getByRole('link', { name: 'Kontrak' }).click();
+	await fani.picture('kontrak');
+	await page.getByRole('link', { name: 'Buat token' }).click();
+	await page.getByLabel('Nama token').fill('Kopi Susu');
+	await page.getByLabel('Simbol').fill('KOPI');
+	await page.getByLabel('Jumlah').fill('1.000');
+	await fani.picture('kontrak-token');
+	await fani.button('Tinjau').click();
+	await confirm('Pasang sekarang');
+	await page.getByText('1.000 KOPI').waitFor();
+	await fani.picture('kontrak-transaksi');
+	await page.getByRole('link', { name: 'Pakai kontrak ini' }).click();
+	await page.getByRole('heading', { name: 'Kopi Susu' }).waitFor();
+	await main.getByText(`1${'0'.repeat(21)}`, { exact: true }).waitFor();
+	await page.getByText('balanceOf', { exact: true }).click();
+	await page.getByLabel(/^account/).fill(fani.address);
+	await main.locator('details[open]').getByRole('button', { name: 'Baca' }).click();
+	assert.equal(await main.locator('details[open] [role=status]').innerText(), `1${'0'.repeat(21)}`);
+	await fani.picture('kontrak-pakai');
+
+	// A payment in the new token, with the address of Gita in the other format
+	await fani.home();
+	const tokens = 'main a[href*="/app/token?a="]';
+	assert.match(await page.locator(tokens).innerText(), /Kopi Susu\s+1\.000 KOPI/);
+	await page.locator(tokens).click();
+	await gita.page.getByRole('link', { name: 'Terima' }).click();
+	await gita.page.getByRole('button', { name: /^Salin: 0x/ }).click();
+	const hex = await gita.page.evaluate(() => navigator.clipboard.readText());
+	assert.match(hex, /^0x[0-9a-fA-F]{40}$/);
+	await page.getByLabel('Ke', { exact: true }).fill(hex);
+	await page.getByLabel('Jumlah (KOPI)').fill('5000');
+	await fani.button('Tinjau').click();
+	await page.getByText('Saldo KOPI tidak cukup.').waitFor();
+	await page.getByLabel('Jumlah (KOPI)').fill('250,5');
+	await fani.button('Tinjau').click();
+	await dialog.locator(`[data-address=${gita.address}]`).waitFor();
+	await confirm('Kirim sekarang');
+	await fani.picture('kontrak-kirim-token');
+	await gita.home();
+	await gita.page.locator(tokens).waitFor();
+	assert.match(await gita.page.locator('main').innerText(), /Token Anda[^]*250,5 KOPI[^]*\+250,5 KOPI/);
+	await gita.picture('kontrak-beranda');
+
+	await fani.open('kontrak/pasang');
+	await page.getByLabel('Berkas kontrak').setInputFiles(PROBE);
+	await fani.picture('kontrak-pasang');
+	await fani.button('Tinjau').click();
+	await confirm('Pasang sekarang');
+	await page.getByRole('link', { name: 'Pakai kontrak ini' }).click();
+	await page.getByRole('heading', { name: 'Probe' }).waitFor();
+	const use = async (name, ...values) => {
+		const item = main.locator('details').filter({ has: page.getByText(name, { exact: true }) });
+		await item.locator('summary').click();
+		const fields = item.locator('input');
+		for (const [i, value] of values.entries()) await fields.nth(i).fill(value);
+		await item.getByRole('button').click();
+		return item;
+	};
+	const deposit = await use('deposit', '0,5');
+	await dialog.getByText('Kontrak menolak: send exactly 1 KISI').waitFor();
+	await fani.picture('kontrak-menolak');
+	await page.keyboard.press('Escape');
+	await deposit.locator('input').fill('1');
+	await deposit.getByRole('button').click();
+	await confirm('Jalankan');
+	await page.goBack();
+	// 0.001 for each of five transactions at most
+	const read = await use('deposits', fani.address);
+	await read.getByText(`1${'0'.repeat(18)}`).waitFor();
+	await use('fail', '3');
+	await dialog.getByText('Kontrak menolak: TooLow(wanted: 5, given: 3)').waitFor();
+	await page.keyboard.press('Escape');
+	// Has no values to fill in, so the answer is already there
+	await main.getByText(/chain: 5474/).waitFor();
+	const store = await use('store', '7', 'x');
+	await store.getByText('Ada isian yang tidak cocok').waitFor();
+	await store.locator('input').nth(1).fill('42');
+	await store.getByRole('button').click();
+	await confirm('Jalankan');
+	await main.getByText('Stored', { exact: true }).waitFor();
+	assert.match(await main.innerText(), /store[^]*Event[^]*key 7[^]*value 42/);
+	await fani.picture('kontrak-event');
+	const id = new URL(page.url()).searchParams.get('id');
+	await fani.open('kontrak');
+	const link = page.getByRole('link', { name: /^Probe/ });
+	const probe = new URL(await link.getAttribute('href'), page.url()).searchParams.get('a');
+	const token = page.getByRole('link', { name: /^Kopi Susu/ });
+	const kopi = new URL(await token.getAttribute('href'), page.url()).searchParams.get('a');
+	const pages = ['kontrak/token', 'kontrak/pasang', '', 'riwayat', 'jelajah', 'jelajah/transaksi', `transaksi?id=${id}`, `alamat?a=${kopi}`];
+	await fani.checkLayout([...pages, `kontrak/pakai?a=${probe}`, `token?a=${kopi}`, 'kontrak'], 'kontrak');
+	await Promise.all([fani, gita].map((person) => person.page.context().close()));
 }
 
 /** A wallet that lives in a passkey, and one that is only locked with it. */
@@ -549,6 +679,7 @@ async function main() {
 	// Browsers hide local addresses behind names that need multicast to resolve
 	const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 	try {
+		if (process.argv[4] === 'contracts') return await checkContracts(browser, site);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
 		await ani.button('Buat dengan 24 kata').waitFor();
 		await ani.picture('mulai');
@@ -626,6 +757,9 @@ async function main() {
 		await second.getByTestId('balance').getByText('74,9987').waitFor();
 		await page.getByText('Kisinode terbuka di tab lain').waitFor();
 		log('a second tab takes over properly');
+
+		await checkContracts(browser, site);
+		log('people create tokens and use contracts');
 
 		await checkUpgrade(browser, site, genesis);
 		log('a page that missed an upgrade asks to be loaded again');

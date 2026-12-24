@@ -1,19 +1,37 @@
 /** Turns values into text and back. Amounts never become JavaScript numbers. */
 import { t } from './i18n/index.svelte';
+import type { TokenBalance, TransactionView } from './node/types';
 import { settings } from './settings.svelte';
 
 const DECIMALS = 18;
 
-/** Amount such as `1.5` in the smallest unit. */
-export function toUnits(amount: string): bigint {
+/** Amount such as `1.5` in the smallest unit. It must not have more decimals. */
+export function toUnits(amount: string, decimals = DECIMALS): bigint {
 	const [whole, fraction = ''] = amount.split('.');
-	return BigInt(whole + fraction.padEnd(DECIMALS, '0'));
+	return BigInt(whole + fraction.padEnd(decimals, '0'));
 }
 
-export function fromUnits(units: bigint): string {
-	const digits = units.toString().padStart(DECIMALS + 1, '0');
-	const fraction = digits.slice(-DECIMALS).replace(/0+$/, '');
-	return digits.slice(0, -DECIMALS) + (fraction && `.${fraction}`);
+export function fromUnits(units: bigint, decimals = DECIMALS): string {
+	const digits = units.toString().padStart(decimals + 1, '0');
+	const split = digits.length - decimals;
+	const fraction = digits.slice(split).replace(/0+$/, '');
+	return digits.slice(0, split) + (fraction && `.${fraction}`);
+}
+
+/** Such as `25 KOPI`. */
+export function formatToken({ units, decimals, symbol }: TokenBalance, shown = 4): string {
+	return `${formatAmount(fromUnits(BigInt(units), decimals), shown)} ${symbol}`;
+}
+
+/** What a transaction has moved: tokens, or else KISI. Nothing if it only did
+ * something in a contract. */
+export function movedBy(tx: TransactionView, address: string): { text: string; incoming: boolean } {
+	const token = tx.tokens.find(({ from, to }) => from === address || to === address);
+	if (token && tx.value === '0') {
+		return { text: formatToken(token), incoming: token.from !== address };
+	}
+	const text = tx.kind !== 'transfer' && tx.value === '0' ? '' : `${formatAmount(tx.value)} KISI`;
+	return { text, incoming: tx.from !== address };
 }
 
 /** Groups thousands, and cuts off decimals that nobody reads. Never rounds up. */

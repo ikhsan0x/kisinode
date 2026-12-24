@@ -1,0 +1,247 @@
+/** Translates between what people type and what contracts understand. */
+import {
+	decodeErrorResult,
+	decodeEventLog,
+	decodeFunctionData,
+	decodeFunctionResult,
+	encodeDeployData,
+	encodeFunctionData,
+	parseAbi,
+	type Abi,
+	type AbiFunction,
+	type AbiParameter,
+	type Hex
+} from 'viem';
+import { formatAbiParams } from 'viem/utils';
+import token from '../../../contracts/build/Token.json';
+import { app } from './app.svelte';
+import { t } from './i18n/index.svelte';
+import type { Answer, LogView } from './node/types';
+import { settings } from './settings.svelte';
+
+export type { Abi, AbiFunction, AbiParameter, Hex };
+
+/** The token that this site can create, made from `contracts/src/Token.sol`. */
+export const TOKEN = { abi: token.abi as Abi, bytecode: token.bytecode as Hex };
+
+export interface Compiled {
+	/** Missing if the user only has the code. */
+	abi?: Abi;
+	bytecode: Hex;
+}
+
+const isHex = (text: string) => /^(0x)?([0-9a-f]{2})+$/i.test(text);
+const withPrefix = (text: string) => (text.startsWith('0x') ? text : `0x${text}`) as Hex;
+
+function parseJson(text: string): any {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+}
+
+/** Reads the files of Foundry, Hardhat and solc, or plain bytecode. */
+export function readCompiled(text: string): Compiled | null {
+	const plain = text.trim();
+	if (isHex(plain)) return { bytecode: withPrefix(plain) };
+	const json = parseJson(plain);
+	const code = [json?.bytecode, json?.bytecode?.object, json?.evm?.bytecode?.object].find(
+		(code) => typeof code === 'string'
+	);
+	if (!code || !isHex(code)) return null;
+	const abi = Array.isArray(json.abi) ? (json.abi as Abi) : undefined;
+	return { abi, bytecode: withPrefix(code) };
+}
+
+/** Reads a list in JSON, a file of a compiler, or lines such as
+ * `function name() view returns (string)`. */
+export function readAbi(text: string): Abi | null {
+	const json = parseJson(text);
+	const list = Array.isArray(json) ? json : json?.abi;
+	if (Array.isArray(list)) return list as Abi;
+	const lines = text.split(/[\n;]/).map((line) => line.trim());
+	try {
+		const abi = parseAbi(lines.filter(Boolean)) as Abi;
+		return abi.length > 0 ? abi : null;
+	} catch {
+		return null;
+	}
+}
+
+export function functionsOf(abi: Abi): AbiFunction[] {
+	return abi.filter((item): item is AbiFunction => item.type === 'function');
+}
+
+export const isRead = ({ stateMutability }: AbiFunction) =>
+	stateMutability === 'view' || stateMutability === 'pure';
+
+export function constructorOf(abi: Abi | undefined) {
+	return abi?.find((item) => item.type === 'constructor');
+}
+
+/** Such as `transfer(address to, uint256 amount)`. */
+export const signatureOf = ({ name, inputs }: AbiFunction) =>
+	`${name}(${formatAbiParams(inputs, { includeName: true })})`;
+
+/** A value that does not fit to the type of its parameter. */
+export class BadValue extends Error {
+	constructor(readonly param: AbiParameter) {
+		super('bad_value');
+	}
+}
+
+async function parseOne(param: AbiParameter, value: unknown): Promise<unknown> {
+	const list = /^(.*)\[(\d*)\]$/.exec(param.type);
+	if (list) {
+		if (!Array.isArray(value) || (list[2] && value.length !== Number(list[2]))) {
+			throw new BadValue(param);
+		}
+		const inner = { ...param, type: list[1] } as AbiParameter;
+		return Promise.all(value.map((item) => parseOne(inner, item)));
+	}
+	if (param.type === 'tuple' && 'components' in param) {
+		if (typeof value !== 'object' || value === null) throw new BadValue(param);
+		const parts = param.components.map((part, i) => {
+			const found = Array.isArray(value) ? value[i] : (value as Record<string, unknown>)[part.name!];
+			return parseOne(part, found);
+		});
+		const parsed = await Promise.all(parts);
+		// viem wants names where there are any
+		return param.components.every(({ name }) => name)
+			? Object.fromEntries(param.components.map(({ name }, i) => [name, parsed[i]]))
+			: parsed;
+	}
+	if (param.type === 'string') return String(value);
+	if (param.type === 'bool') {
+		if (value === true || value === 'true') return true;
+		if (value === false || value === 'false') return false;
+		throw new BadValue(param);
+	}
+	// JavaScript rounds large numbers that are not in quotes
+	if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new BadValue(param);
+	const text = String(value ?? '').trim();
+	if (param.type === 'address') {
+		return (await app.call('readAddress', text)).hex;
+	}
+	if (/^u?int/.test(param.type)) {
+		if (!/^-?\d+$/.test(text)) throw new BadValue(param);
+		return BigInt(text);
+	}
+	if (!/^0x([0-9a-f]{2})*$/i.test(text)) throw new BadValue(param);
+	return text;
+}
+
+/** Turns the text of each field into a value. Fails with `BadValue`, or with the
+ * code of an address. */
+export function parseValues(params: readonly AbiParameter[], texts: string[]): Promise<unknown[]> {
+	const values = params.map((param, i) => {
+		const nested = param.type.endsWith(']') || param.type === 'tuple';
+		const value = nested ? parseJson(texts[i] ?? '') : (texts[i] ?? '');
+		return parseOne(param, value);
+	});
+	return Promise.all(values);
+}
+
+/** Text for people. Addresses appear like everywhere else on this site. */
+async function show(param: AbiParameter, value: unknown): Promise<string> {
+	const list = /^(.*)\[\d*\]$/.exec(param.type);
+	if (list) {
+		const inner = { ...param, type: list[1] } as AbiParameter;
+		const items = await Promise.all((value as unknown[]).map((item) => show(inner, item)));
+		return `[${items.join(', ')}]`;
+	}
+	if (param.type === 'tuple' && 'components' in param) {
+		const parts = param.components.map(async (part, i) => {
+			const found = Array.isArray(value) ? value[i] : (value as Record<string, unknown>)[part.name!];
+			const text = await show(part, found);
+			return part.name ? `${part.name}: ${text}` : text;
+		});
+		return `(${(await Promise.all(parts)).join(', ')})`;
+	}
+	if (param.type === 'address') return (await app.call('readAddress', String(value))).address;
+	return String(value);
+}
+
+async function showAll(params: readonly AbiParameter[], values: readonly unknown[]) {
+	const shown = params.map(async (param, i) => ({
+		name: param.name || param.type,
+		text: await show(param, values[i])
+	}));
+	return Promise.all(shown);
+}
+
+export type Shown = Awaited<ReturnType<typeof showAll>>;
+
+export const encodeCall = (item: AbiFunction, args: unknown[]) =>
+	encodeFunctionData({ abi: [item], functionName: item.name, args });
+
+/** Code of a new contract, followed by the arguments of its constructor. */
+export const encodeCreate = ({ abi, bytecode }: Compiled, args: unknown[]) =>
+	args.length > 0 && abi ? encodeDeployData({ abi, bytecode, args }) : bytecode;
+
+export async function readOutput(item: AbiFunction, output: string): Promise<Shown> {
+	const data = withPrefix(output);
+	const decoded = decodeFunctionResult({ abi: [item], functionName: item.name, data });
+	const values = item.outputs.length === 1 ? [decoded] : ((decoded ?? []) as unknown[]);
+	return showAll(item.outputs, values);
+}
+
+/** Why a contract has refused something, as well as anybody can tell. */
+export async function explainRefusal(
+	{ reason, output }: Pick<Answer, 'reason' | 'output'>,
+	abi: Abi = TOKEN.abi
+): Promise<string> {
+	if (reason) return t().contracts.refused(reason);
+	if (output) {
+		try {
+			const { abiItem, args } = decodeErrorResult({ abi, data: withPrefix(output) });
+			if (abiItem.type !== 'error') return t().contracts.refusedSilently;
+			const shown = await showAll(abiItem.inputs, (args ?? []) as readonly unknown[]);
+			const values = shown.map(({ name, text }) => `${name}: ${text}`);
+			return t().contracts.refused(`${abiItem.name}(${values.join(', ')})`);
+		} catch {
+			// An error of another contract
+		}
+	}
+	return t().contracts.refusedSilently;
+}
+
+/** What the user has told this site about a contract, or what it can guess. */
+export function abiFor(address: string | null | undefined): Abi | undefined {
+	return settings.stored.contracts.find((contract) => contract.address === address)?.abi;
+}
+
+/** Name and arguments of an event. `null` if the interface does not tell. */
+export async function explainLog(log: LogView): Promise<{ name: string; args: Shown } | null> {
+	for (const abi of [abiFor(log.address), TOKEN.abi]) {
+		if (!abi) continue;
+		try {
+			const topics = log.topics.map(withPrefix) as [Hex, ...Hex[]];
+			const data = withPrefix(log.data);
+			const { eventName, args } = decodeEventLog({ abi, topics, data });
+			const event = abi.find((item) => item.type === 'event' && item.name === eventName);
+			if (event?.type !== 'event') continue;
+			const values = event.inputs.map(({ name }, i) =>
+				Array.isArray(args) ? args[i] : (args as unknown as Record<string, unknown>)[name!]
+			);
+			return { name: event.name, args: await showAll(event.inputs, values) };
+		} catch {
+			// Another event
+		}
+	}
+	return null;
+}
+
+/** Name of the function that a transaction has called, if anybody knows it. */
+export function explainInput(to: string | null, input: string): string | null {
+	for (const abi of [abiFor(to), TOKEN.abi]) {
+		if (!abi) continue;
+		try {
+			return decodeFunctionData({ abi, data: withPrefix(input) }).functionName;
+		} catch {
+			// Another function
+		}
+	}
+	return null;
+}

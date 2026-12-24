@@ -14,13 +14,15 @@
 	import TransferRow from '#lib/ui/TransferRow.svelte';
 
 	const PAGE = 25;
-	const address = $derived(page.url.searchParams.get('a') ?? '');
+	const asked = $derived(page.url.searchParams.get('a') ?? '');
 	let limit = $state(PAGE);
 
 	// A typo in the address is no reason to give up, so it counts as an answer
-	const account = latest(() => app.call('account', address).catch(() => null));
-	const transactions = latest(() => app.call('transactions', address, limit).catch(() => []));
-	const contact = $derived(settings.nameOf(address));
+	const account = latest(() => app.call('account', asked).catch(() => null));
+	/** In the format of this site, although links may use the other one. */
+	const address = $derived(account.value?.address ?? asked);
+	const transactions = latest(() => app.call('transactions', asked, limit).catch(() => []));
+	const contact = $derived(settings.stored.contacts.find((known) => known.address === address));
 </script>
 
 <Page title={t().address.title} back={resolve('/app/jelajah')} tab="explore">
@@ -30,9 +32,24 @@
 			<CopyButton text={address} label={shortAddress(address)} bare />
 		</section>
 		<Group>
+			<Fact label={t().address.hex}>
+				<CopyButton text={account.value.hex} label={shortAddress(account.value.hex)} />
+			</Fact>
+			{#if account.value.codeBytes !== null}
+				<Fact label={t().contracts.contract}>
+					<a href="{resolve('/app/kontrak/pakai')}?a={address}">
+						{account.value.token
+							? `${account.value.token.name} (${account.value.token.symbol})`
+							: t().contracts.use}
+					</a>
+				</Fact>
+			{/if}
 			<Fact label={t().home.balance}>{formatAmount(account.value.balance)} KISI</Fact>
-			<Fact label={t().explore.sent}>{formatInteger(account.value.nonce)}</Fact>
-			{#if contact}<Fact label={t().address.contact}>{contact}</Fact>{/if}
+			<!-- For a contract, the number counts something else -->
+			{#if account.value.codeBytes === null}
+				<Fact label={t().explore.sent}>{formatInteger(account.value.nonce)}</Fact>
+			{/if}
+			{#if contact}<Fact label={t().address.contact}>{contact.name}</Fact>{/if}
 			{#if address === app.address}
 				<Fact label={t().address.owner}><a href={resolve('/app')}>{t().address.you}</a></Fact>
 			{/if}

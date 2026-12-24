@@ -11,7 +11,7 @@ use kisi_core::{
     ledger::split_fees,
 };
 
-use crate::{Node, Storage};
+use crate::{Node, Storage, TokenTransfer};
 
 /// The median gas price covers about this many of the newest transactions.
 const PRICED: usize = 100;
@@ -49,6 +49,8 @@ pub struct TransactionSummary {
     /// Who got the value, or the new contract.
     pub receiver: Option<Address>,
     pub success: bool,
+    /// Who else got or paid a token.
+    pub token_users: Vec<Address>,
     /// Paid per gas, tip included.
     pub gas_price: Amount,
 }
@@ -206,6 +208,10 @@ impl BlockSummary {
                     sender: tx.body.sender,
                     receiver: receiver(&tx.body).or(outcome.created),
                     success: outcome.receipt.success,
+                    token_users: (outcome.receipt.logs.iter())
+                        .filter_map(TokenTransfer::read)
+                        .flat_map(|transfer| [transfer.from, transfer.to])
+                        .collect(),
                     gas_price: gas_price(&tx.body, header.base_fee).unwrap_or(header.base_fee),
                 }
             });
@@ -227,7 +233,11 @@ impl BlockSummary {
     /// Whether this account sent or received anything in the block.
     pub fn involves(&self, address: Address) -> bool {
         let mut transactions = self.transactions.iter();
-        transactions.any(|tx| tx.sender == address || tx.receiver == Some(address))
+        transactions.any(|tx| {
+            tx.sender == address
+                || tx.receiver == Some(address)
+                || tx.token_users.contains(&address)
+        })
     }
 }
 

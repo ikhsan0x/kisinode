@@ -201,6 +201,12 @@ impl ChainSpec {
         changed.unwrap_or(&self.genesis.rules)
     }
 
+    /// The first slot with contracts, if one is planned.
+    pub fn contracts_from(&self) -> Option<u64> {
+        let first = self.upgrades.iter().find(|upgrade| upgrade.contracts);
+        first.map(|upgrade| upgrade.slot)
+    }
+
     /// Whether transactions in `slot` can create and call contracts.
     pub fn contracts_at(&self, slot: u64) -> bool {
         self.active(slot).any(|upgrade| upgrade.contracts)

@@ -33,6 +33,8 @@ export const ICONS = {
 	bug: 'M8 9a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM4 7l4 3M20 7l-4 3M3 13h5M16 13h5M4 20l4-4M20 20l-4-4',
 	file: 'M6 3h8l4 4v14H6zM14 3v4h4',
 	plus: 'M12 5v14M5 12h14',
+	code: 'M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14',
+	coin: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM10 8v8M14.5 8 10 12l4.5 4',
 	swap: 'M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4'
 } as const;
 

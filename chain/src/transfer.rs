@@ -155,23 +155,27 @@ pub fn sign(
 /// built into Solidity: `Error(string)` and `Panic(uint256)`.
 pub fn revert_reason(output: &[u8]) -> Option<String> {
     let (selector, data) = output.split_first_chunk::<4>()?;
-    let number = |at: usize| {
-        let word = data.get(at..at.checked_add(32)?)?;
-        let (zeros, number) = word.split_last_chunk::<8>()?;
-        let number = u64::from_be_bytes(*number);
-        zeros.iter().all(|byte| *byte == 0).then_some(number)
-    };
     match selector {
-        [0x08, 0xc3, 0x79, 0xa0] => {
-            let start = usize::try_from(number(0)?).ok()?;
-            let len = usize::try_from(number(start)?).ok()?;
-            let text = data.get(start.checked_add(32)?..)?;
-            // Long ones were cut off
-            Some(String::from_utf8_lossy(&text[..len.min(text.len())]).into_owned())
-        }
-        [0x4e, 0x48, 0x7b, 0x71] => Some(format!("Panic(0x{:02x})", number(0)?)),
+        [0x08, 0xc3, 0x79, 0xa0] => read_text(data),
+        [0x4e, 0x48, 0x7b, 0x71] => Some(format!("Panic(0x{:02x})", read_number(data, 0)?)),
         _ => None,
     }
+}
+
+/// A single text, as Solidity encodes it. The end may be missing.
+pub(crate) fn read_text(data: &[u8]) -> Option<String> {
+    let start = usize::try_from(read_number(data, 0)?).ok()?;
+    let len = usize::try_from(read_number(data, start)?).ok()?;
+    let text = data.get(start.checked_add(32)?..)?;
+    Some(String::from_utf8_lossy(&text[..len.min(text.len())]).into_owned())
+}
+
+/// A word of 32 bytes, if it is a number of normal size.
+fn read_number(data: &[u8], at: usize) -> Option<u64> {
+    let word = data.get(at..at.checked_add(32)?)?;
+    let (zeros, number) = word.split_last_chunk::<8>()?;
+    let is_small = zeros.iter().all(|byte| *byte == 0);
+    is_small.then(|| u64::from_be_bytes(*number))
 }
 
 #[cfg(test)]

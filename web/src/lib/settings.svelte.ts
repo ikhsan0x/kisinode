@@ -1,8 +1,17 @@
 /** Preferences of the user. They stay in this browser. */
+import type { Abi } from 'viem';
 
 export interface Contact {
 	name: string;
 	address: string;
+}
+
+/** A contract that the user knows more about than the network does. */
+export interface SavedContract {
+	address: string;
+	name: string;
+	/** What it can do. */
+	abi: Abi;
 }
 
 interface Stored {
@@ -18,6 +27,7 @@ interface Stored {
 	/** Whether the words of this wallet were shown at least once. */
 	wordsSeen: boolean;
 	contacts: Contact[];
+	contracts: SavedContract[];
 }
 
 const KEY = 'kisinode-settings';
@@ -32,7 +42,8 @@ const DEFAULTS: Stored = {
 	notifyReceived: false,
 	notifyIncluded: false,
 	wordsSeen: false,
-	contacts: []
+	contacts: [],
+	contracts: []
 };
 
 function load(): Stored {
@@ -73,7 +84,14 @@ class Settings {
 	}
 
 	nameOf(address: string): string | undefined {
-		return this.stored.contacts.find((contact) => contact.address === address)?.name;
+		const { contacts, contracts } = this.stored;
+		return [...contacts, ...contracts].find((known) => known.address === address)?.name;
+	}
+
+	/** Adds a contract, or replaces what is known about it. */
+	saveContract(contract: SavedContract): void {
+		const others = this.stored.contracts.filter(({ address }) => address !== contract.address);
+		this.set({ contracts: [contract, ...others] });
 	}
 }
 

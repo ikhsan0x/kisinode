@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { formatAmount, shortId } from '#lib/format.ts';
+	import { formatAmount, formatToken, shortId } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { TransactionView } from '#lib/node/types.ts';
 	import AddressLink from './AddressLink.svelte';
@@ -8,13 +8,21 @@
 
 	/** A transaction of anybody. `TransactionRow` is for those of the user. */
 	let { tx }: { tx: TransactionView } = $props();
+
+	const amount = $derived.by(() => {
+		if (tx.failed) return t().transaction.failed;
+		if (tx.kind === 'transfer' || tx.value !== '0') return `${formatAmount(tx.value)} KISI`;
+		// A new token belongs to its creator, which is not a payment
+		if (tx.kind === 'call' && tx.tokens.length > 0) return formatToken(tx.tokens[0]);
+		return t().transaction.kinds[tx.kind];
+	});
 </script>
 
 <ExplorerRow
 	title={shortId(tx.id, 4)}
 	href="{resolve('/app/transaksi')}?id={tx.id}"
 	time={tx.time}
-	amount="{formatAmount(tx.value)} KISI"
+	{amount}
 >
 	{#snippet first()}
 		<span class="muted">{t().transaction.from}</span> <AddressLink address={tx.from} />

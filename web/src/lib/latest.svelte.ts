@@ -4,12 +4,16 @@ import { app } from './app.svelte';
  * transactions per second fall over time. */
 const BEAT_SECONDS = 5;
 
-/** The answer to a question about the chain. Asks again with every new block. */
-export function latest<T>(ask: () => Promise<T>): { readonly value: T | undefined } {
+/** The answer to a question about the chain. Asks again with every new block, and
+ * in between only if the answer depends on the time. */
+export function latest<T>(
+	ask: () => Promise<T>,
+	{ timed = true } = {}
+): { readonly value: T | undefined } {
 	let value = $state.raw<T>();
 	// Both change rarely, while `app.status` itself changes several times per second
 	const height = $derived(app.status?.height);
-	const beat = $derived(Math.floor(app.now / BEAT_SECONDS));
+	const beat = $derived(timed ? Math.floor(app.now / BEAT_SECONDS) : 0);
 	$effect(() => {
 		void beat;
 		if (height === undefined) return;

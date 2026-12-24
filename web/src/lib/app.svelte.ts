@@ -1,6 +1,6 @@
 /** The state of the app: one node, one wallet, and what the pages show of them. */
 import { loadConfig, type NetworkConfig } from './config';
-import { formatAmount, nameOf } from './format';
+import { movedBy, nameOf } from './format';
 import { t } from './i18n/index.svelte';
 import { Links, type LinkInfo } from './net/links';
 import type { WalletPasskey } from './node/storage';
@@ -254,18 +254,18 @@ class App {
 
 function announce(tx: TransactionView): void {
 	const { stored } = settings;
-	const received = tx.from !== app.address;
+	if (tx.failed) return;
+	const { text, incoming: received } = movedBy(tx, app.address);
 	const wanted = received ? stored.notifyReceived : stored.notifyIncluded;
 	if (!wanted || !document.hidden || Notification.permission !== 'granted') return;
 	const { notifications } = t();
-	const amount = formatAmount(tx.value);
 	try {
 		new Notification(
-			received ? notifications.receivedTitle(amount) : notifications.includedTitle,
+			received ? notifications.receivedTitle(text) : notifications.includedTitle,
 			{
 				body: received
 					? notifications.receivedBody(nameOf(tx.from))
-					: notifications.includedBody(amount, nameOf(tx.to ?? tx.from)),
+					: notifications.includedBody(text, nameOf(tx.to ?? tx.from)),
 				icon: '/icons/icon-192.png',
 				tag: tx.id
 			}

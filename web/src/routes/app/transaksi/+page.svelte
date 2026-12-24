@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { abiFor, explainInput, explainLog, explainRefusal } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import {
 		formatAgo,
@@ -10,6 +11,7 @@
 		formatDay,
 		formatGwei,
 		formatInteger,
+		formatToken,
 		fromUnits,
 		nameOf,
 		shortId,
@@ -27,6 +29,9 @@
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 
+	/** New tokens come from address 0, which nobody owns. */
+	const isNobody = (address: string) => /^kisi1q{32}/.test(address);
+
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let found = $state.raw<TransactionDetails | null>();
 	const height = $derived(app.status?.height);
@@ -43,10 +48,15 @@
 	const tx = $derived(details ?? app.history.find((tx) => tx.id === id) ?? found);
 	const sent = $derived(tx?.from === app.address);
 	const received = $derived(tx?.to === app.address);
+	const functionName = $derived(
+		details && tx?.kind === 'call' ? explainInput(tx.to, details.input) : null
+	);
 	const heading = $derived.by(() => {
 		if (!tx) return '';
 		const { transaction } = t();
-		if (tx.kind !== 'transfer' || !tx.to) return transaction.rotated;
+		if (tx.kind === 'create') return transaction.kinds.create;
+		if (tx.kind === 'rotate_key' || !tx.to) return transaction.rotated;
+		if (tx.kind === 'call') return transaction.called(nameOf(tx.to));
 		if (sent && received) return transaction.self;
 		if (sent) return transaction.sent(nameOf(tx.to));
 		if (received) return transaction.received(nameOf(tx.from));
@@ -58,10 +68,26 @@
 	{#if tx}
 		<section>
 			<p class="muted">{heading}</p>
-			<p class="amount numeric">
-				{sent && !received ? '−' : received && !sent ? '+' : ''}{formatAmount(tx.value, 18)} KISI
-			</p>
+			{#if tx.kind === 'transfer' || tx.value !== '0'}
+				<p class="amount numeric">
+					{sent && !received ? '−' : received && !sent ? '+' : ''}{formatAmount(tx.value, 18)} KISI
+				</p>
+			{:else}
+				<p class="amount">
+					{functionName ??
+						(tx.kind === 'create' && tx.to ? nameOf(tx.to) : t().transaction.kinds[tx.kind])}
+				</p>
+			{/if}
 		</section>
+		{#if tx.failed}
+			<section class="card" role="status">
+				<p class="error"><b>{t().transaction.failedTitle}</b></p>
+				{#if details}
+					{#await explainRefusal(details, abiFor(tx.to)) then reason}<p>{reason}</p>{/await}
+				{/if}
+				<p class="muted">{t().transaction.failedText}</p>
+			</section>
+		{/if}
 		<section class="card stack">
 			<ol data-testid="progress" data-included={tx.height !== null}>
 				<li class="done">
@@ -83,9 +109,30 @@
 			{#if tx.height === null}<Countdown />{/if}
 			<Lattice slots={app.slots} rows={2} />
 		</section>
+		{#if tx.kind === 'create' && tx.to && !tx.failed}
+			<a class="button" href="{resolve('/app/kontrak/pakai')}?a={tx.to}">{t().contracts.use}</a>
+		{/if}
+		{#if tx.tokens.length > 0}
+			<Group title={t().transaction.tokens}>
+				{#each tx.tokens as payment, i (i)}
+					<div class="payment numeric">
+						<b>{formatToken(payment, 8)}</b>
+						<span class="muted">
+							{#if isNobody(payment.from)}
+								{t().transaction.minted} <AddressLink address={payment.to} />
+							{:else}
+								<AddressLink address={payment.from} /> → <AddressLink address={payment.to} />
+							{/if}
+						</span>
+					</div>
+				{/each}
+			</Group>
+		{/if}
 		<Group title={t().transaction.details}>
 			<Fact label={t().transaction.status}>
-				{#if tx.height === null}
+				{#if tx.failed}
+					<span class="error">{t().transaction.failed}</span>
+				{:else if tx.height === null}
 					{t().transaction.pending}
 				{:else}
 					{t().block.after(formatInteger((status?.height ?? tx.height) - tx.height))}
@@ -108,7 +155,7 @@
 			<Fact label={t().transaction.kind}>{t().transaction.kinds[tx.kind]}</Fact>
 			<Fact label={t().transaction.from}><AddressLink address={tx.from} copy /></Fact>
 			{#if tx.to}
-				<Fact label={t().transaction.to}><AddressLink address={tx.to} copy /></Fact>
+				<Fact label={tx.kind === 'transfer' ? t().transaction.to : t().contracts.contract}><AddressLink address={tx.to} copy /></Fact>
 			{/if}
 			<Fact label={t().transaction.id}><CopyButton text={tx.id} label={shortId(tx.id)} /></Fact>
 		</Group>
@@ -132,8 +179,40 @@
 				<Fact label={t().transaction.maxFee}>{formatGwei(details.maxFee)}</Fact>
 			{/if}
 		</Group>
+		{#if details?.logs.length}
+			<Group title={t().transaction.events}>
+				{#each details.logs as log, i (i)}
+					{#await explainLog(log) then event}
+						<div class="event">
+							<p>
+								<b>{event?.name ?? t().transaction.unknownEvent}</b>
+								<span class="muted"><AddressLink address={log.address} /></span>
+							</p>
+							{#if event}
+								{#each event.args as { name, text } (name)}
+									<p class="small"><span class="muted">{name}</span> {text}</p>
+								{/each}
+							{:else}
+								<CopyButton
+									text={[...log.topics, log.data].join('\n')}
+									label={shortId(log.topics[0] ?? log.data)}
+								/>
+							{/if}
+						</div>
+					{/await}
+				{/each}
+			</Group>
+		{/if}
 		{#if details}
 			<Group title={t().about.technical}>
+				{#if details.input}
+					<Fact label={t().transaction.input}>
+						<CopyButton
+							text="0x{details.input}"
+							label={t().transaction.bytes(formatInteger(details.input.length / 2))}
+						/>
+					</Fact>
+				{/if}
 				<Fact label={t().transaction.nonce}>{formatInteger(tx.nonce)}</Fact>
 				<Fact label={t().block.size}>{t().transaction.bytes(formatInteger(details.bytes))}</Fact>
 				{#if details.slot !== null}
@@ -168,6 +247,26 @@
 		font-size: 32px;
 		font-weight: 700;
 		line-height: 1.2;
+	}
+
+	.payment,
+	.event {
+		padding: 9px 0;
+	}
+
+	.payment {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 0 12px;
+	}
+
+	b {
+		font-weight: 600;
+	}
+
+	.event p {
+		overflow-wrap: anywhere;
 	}
 
 	li {

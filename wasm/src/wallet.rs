@@ -66,14 +66,16 @@ pub fn open_phrase(vault: &[u8], password: String) -> Result<String, JsError> {
     Ok(join(&open(vault, password)?))
 }
 
+/// Reads an address in either format, and returns it in both: `kisi1…` and `0x…`.
 /// Fails with a code if this is not an address.
-#[wasm_bindgen(js_name = checkAddress)]
-pub fn check_address(text: &str) -> Result<(), JsError> {
-    parse_address(text).map(|_| ())
+#[wasm_bindgen(js_name = readAddress)]
+pub fn read_address(text: &str) -> Result<Vec<String>, JsError> {
+    let address = parse_address(text)?;
+    Ok(vec![address.to_string(), kisi_chain::hex_address(address)])
 }
 
 pub(crate) fn parse_address(text: &str) -> Result<Address, JsError> {
-    text.trim().parse().map_err(|error| {
+    kisi_chain::parse_address(text.trim()).map_err(|error| {
         fail(match error {
             AddressError::Invalid => "address_invalid",
             AddressError::WrongPrefix => "address_of_other_chain",

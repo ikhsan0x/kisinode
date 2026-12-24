@@ -4,6 +4,7 @@
 	import logo from '#lib/assets/logo.svg';
 	import { formatAmount, fromUnits, shortAddress, toUnits } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { latest } from '#lib/latest.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
 	import Group from '#lib/ui/Group.svelte';
@@ -12,6 +13,7 @@
 	import Lattice from '#lib/ui/Lattice.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
+	import TokenRow from '#lib/ui/TokenRow.svelte';
 	import TransactionRow from '#lib/ui/TransactionRow.svelte';
 
 	const status = $derived(app.status);
@@ -23,6 +25,7 @@
 		status ? Math.floor((status.height / Math.max(1, status.bestHeight)) * 100) : 0
 	);
 	const canScan = 'BarcodeDetector' in window;
+	const tokens = latest(() => app.call('tokens'), { timed: false });
 </script>
 
 {#snippet header()}
@@ -80,6 +83,9 @@
 				<Icon name="scan" size={22} />{t().home.scan}
 			</a>
 		{/if}
+		<a class="action" href={resolve('/app/kontrak')}>
+			<Icon name="code" size={22} />{t().contracts.contract}
+		</a>
 	</nav>
 
 	<section class="card stack">
@@ -109,6 +115,12 @@
 			</p>
 		{/if}
 	</section>
+
+	{#if tokens.value?.length}
+		<Group title={t().token.mine}>
+			{#each tokens.value as token (token.address)}<TokenRow {token} {hidden} />{/each}
+		</Group>
+	{/if}
 
 	{#if app.storageFailed}<Note>{t().home.storageFailed}</Note>{/if}
 	{#if app.passkey?.holdsWallet && !settings.stored.wordsSeen}
@@ -238,7 +250,8 @@
 	}
 
 	.action {
-		flex: 1;
+		flex: 1 1 0;
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		align-items: center;

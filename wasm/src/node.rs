@@ -1,15 +1,20 @@
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
+
 use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
     ChainView, Fee, Node, OwnTransaction, PoolError, Position, RecentStore, Storage, SubmitError,
+    Token, TokenTransfer,
     explorer::{BlockSummary, Explorer, gas_price, paid_fee, receiver, signers},
-    genesis_file, hex, suggested_fee, transfer, transfer_gas, unhex,
+    genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas, unhex,
+    unhex_vec,
 };
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionBody,
     block::Block,
     crypto::{Hash, PublicKey, Signature},
-    ledger::{InvalidTransaction, intrinsic_gas, split_fees},
+    evm::{CallError, Log, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
+    ledger::{InvalidTransaction, Simulation, intrinsic_gas, split_fees},
     wallet::{Account, SeedPhrase},
 };
 use kisi_net::{BATCH, DisconnectReason, Engine, Output, PeerId};
@@ -22,6 +27,9 @@ use crate::{exactly, fail, wallet};
 /// offline. One of four that works misses them all in one of 300 cases, even if
 /// its signatures always come too late.
 const MISSING_AFTER: u64 = 20;
+
+/// Tokens to show at most, since anybody can send some to anybody.
+const MAX_TOKENS: usize = 30;
 
 /// How many key changes to try when looking for the current key of an account.
 const MAX_ROTATIONS: u32 = 32;
@@ -40,6 +48,8 @@ pub struct WebNode {
     address: Address,
     /// Result of the last call of `slots` and what it was made from.
     slots: Option<(SlotsInput, String)>,
+    /// Descriptions of tokens, which never change. `None` if it is not a token.
+    tokens: RefCell<BTreeMap<Address, Option<Token>>>,
 }
 
 /// Everything that `slots` depends on.
@@ -69,6 +79,9 @@ struct Status {
     /// Whether the network follows rules that this version of the site does not
     /// know. It has to be loaded again then.
     outdated: bool,
+    /// Whether contracts can be used, or the Unix time from which they can.
+    contracts: bool,
+    contracts_from: Option<u64>,
     waiting: usize,
     /// Changes whenever `history` does.
     history_version: u64,
@@ -146,15 +159,73 @@ struct TransactionView {
     /// Missing while the transaction waits for a block.
     height: Option<u64>,
     time: Option<u64>,
-    /// `transfer`, `create` or `rotate_key`.
+    /// `transfer`, `call`, `create` or `rotate_key`.
     kind: &'static str,
     from: String,
+    /// The new contract, if this created one.
     to: Option<String>,
     value: String,
     nonce: u64,
+    /// Whether a contract has refused the transaction.
+    failed: bool,
+    /// Payments of tokens. Only those of the user, if the block is gone.
+    tokens: Vec<TokenPayment>,
     /// Both are only known once the transaction is in a block.
     fee: Option<String>,
     gas_price: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TokenPayment {
+    #[serde(flatten)]
+    token: TokenView,
+    from: String,
+    to: String,
+    units: String,
+}
+
+#[derive(Serialize)]
+struct TokenView {
+    address: String,
+    name: String,
+    symbol: String,
+    decimals: u8,
+}
+
+#[derive(Serialize)]
+struct TokenBalance {
+    #[serde(flatten)]
+    token: TokenView,
+    /// Hexadecimal, because it can be larger than any amount of KISI.
+    units: String,
+}
+
+#[derive(Serialize)]
+struct LogView {
+    address: String,
+    topics: Vec<String>,
+    data: String,
+}
+
+/// What a contract says to a call that is only tried out.
+#[derive(Serialize)]
+struct Answer {
+    success: bool,
+    /// Hexadecimal. The error, if it is one.
+    output: String,
+    /// The error as text, if the contract wrote one.
+    reason: Option<String>,
+}
+
+/// What a transaction would cost.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Quote {
+    /// Missing if the contract refuses, as told in `answer`.
+    gas_limit: Option<u64>,
+    /// Expected fee.
+    fee: String,
+    answer: Answer,
 }
 
 /// Everything that is known about one transaction.
@@ -166,8 +237,15 @@ struct TransactionDetails {
     chain_id: u64,
     /// Encoded size.
     bytes: usize,
+    /// Before it is in a block, only what is needed at least.
     gas_used: u64,
     gas_limit: u64,
+    /// Input of the contract, or its code.
+    input: String,
+    logs: Vec<LogView>,
+    /// Why a contract has refused it, if it said so.
+    reason: Option<String>,
+    output: String,
     max_fee: String,
     max_tip: String,
     /// Of the block, like the next two.
@@ -182,8 +260,14 @@ struct TransactionDetails {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AccountView {
     address: String,
+    /// The address as contracts and Ethereum tools write it.
+    hex: String,
+    /// Length of its code, if it is a contract.
+    code_bytes: Option<usize>,
+    token: Option<TokenView>,
     balance: String,
     nonce: u64,
     /// `validator`, `community` for the pool that gets a share of all fees, or
@@ -220,14 +304,12 @@ struct ValidatorView {
     turn: bool,
 }
 
-/// Where a transaction was included.
-#[derive(Clone, Copy)]
-struct Place {
+/// Where a transaction was included, and what it did there.
+struct Place<'a> {
     height: u64,
     slot: u64,
     base_fee: Amount,
-    /// Encoded size of the transaction.
-    len: usize,
+    outcome: Cow<'a, Outcome>,
 }
 
 #[wasm_bindgen]
@@ -275,6 +357,7 @@ impl WebNode {
             explorer: Explorer::default(),
             address,
             slots: None,
+            tokens: RefCell::default(),
         })
     }
 
@@ -326,33 +409,117 @@ impl WebNode {
         self.step(unix, |engine, chain| engine.tick(chain, now as u64))
     }
 
-    /// Signs and queues a transfer, and returns its id. The next step spreads it.
-    /// Opening the vault takes about a second. Needs 32 random bytes.
+    /// Signs and queues a transaction, and returns its id. The next step spreads it.
+    /// Without a recipient, `input` is the code of a new contract. Opening the vault
+    /// takes about a second. Needs 32 random bytes.
     pub fn send(
         &mut self,
         vault: &[u8],
         password: String,
-        to: &str,
+        to: Option<String>,
         amount: &str,
+        input: &str,
         random: &[u8],
     ) -> Result<String, JsError> {
-        let to = wallet::parse_address(to)?;
-        let value: Amount = amount.parse().map_err(|_| fail("bad_amount"))?;
+        let action = read_action(to, amount, input)?;
         let random = exactly(random)?;
         // Before the slow part, so that a hopeless attempt fails at once
         let pending = self.pending()?;
+        let first = pending.key.is_none();
+        let gas = self.node.gas_limit_for(self.address, &action, first);
+        let gas_limit = gas.map_err(call_error)?.map_err(|_| fail("refused"))?;
         let phrase = wallet::open(vault, password)?;
         let account = self.account_with(&phrase, pending.key.as_ref())?;
         let position = Position {
             chain_id: self.node.genesis().chain_id,
             nonce: pending.next_nonce,
-            first: pending.key.is_none(),
+            first,
         };
-        let rules = self.next_rules();
-        let tx = transfer(&account, position, rules, (to, value), self.fee()?, &random);
+        let tx = sign(&account, position, action, gas_limit, self.fee()?, &random);
         let id = self.node.submit(tx.clone()).map_err(submit_error)?;
         self.node.store_mut().keep_waiting(&tx);
         Ok(hex(&id))
+    }
+
+    /// What `send` would cost with the same parameters, or why a contract would
+    /// refuse it.
+    pub fn quote(&self, to: Option<String>, amount: &str, input: &str) -> Result<String, JsError> {
+        let action = read_action(to, amount, input)?;
+        if action.needs_contracts() && !self.node.has_contracts() {
+            return Err(fail("no_contracts"));
+        }
+        if matches!(&action, Action::Create { init_code, .. } if init_code.len() > MAX_INIT_CODE_LEN)
+        {
+            return Err(fail("code_too_large"));
+        }
+        let pending = self.pending()?;
+        let balance = self.node.account(self.address).map_err(storage_error)?;
+        let available = balance.balance.checked_sub(pending.reserved);
+        if available.unwrap_or_default() < action.value() {
+            return Err(fail("insufficient_balance"));
+        }
+        let first = pending.key.is_none();
+        let Fee { max, tip } = self.fee()?;
+        let price = self.node.base_fee().checked_add(tip).unwrap_or(max);
+        let gas = self.node.gas_for(self.address, &action, first);
+        json(&match gas.map_err(call_error)? {
+            Ok(gas) => {
+                let limit = self.node.gas_limit_for(self.address, &action, first);
+                Quote {
+                    gas_limit: limit.map_err(call_error)?.ok(),
+                    fee: price.checked_mul(gas).unwrap_or_default().to_string(),
+                    answer: Answer::of(&Outcome::plain(gas)),
+                }
+            }
+            Err(outcome) => Quote {
+                gas_limit: None,
+                fee: Amount::ZERO.to_string(),
+                answer: Answer::of(&outcome),
+            },
+        })
+    }
+
+    /// Asks a contract something. Costs nothing, and nobody else notices.
+    pub fn read(&self, to: &str, input: &str) -> Result<String, JsError> {
+        let call = Simulation {
+            sender: self.address,
+            to: Some(wallet::parse_address(to)?),
+            value: Amount::ZERO,
+            input: unhex_vec(input).ok_or_else(|| fail("bad_input"))?,
+            gas_limit: MAX_CALL_GAS,
+            encoded_len: 0,
+        };
+        json(&Answer::of(&self.node.simulate(&call).map_err(call_error)?))
+    }
+
+    /// Balances of the user in all tokens that have ever paid to or from them, the
+    /// newest first.
+    pub fn tokens(&self) -> Result<String, JsError> {
+        let own = self
+            .node
+            .store()
+            .own_transactions()
+            .map_err(storage_error)?;
+        let logs = own.iter().filter_map(|own| own.outcome.as_ref());
+        let logs = logs.flat_map(|outcome| &outcome.receipt.logs);
+        let mut seen = Vec::new();
+        for transfer in logs.filter_map(TokenTransfer::read) {
+            if !seen.contains(&transfer.token) {
+                seen.push(transfer.token);
+            }
+        }
+        let mut balances = Vec::new();
+        for address in seen.into_iter().take(MAX_TOKENS) {
+            let units = self.node.token_balance(address, self.address);
+            let units = units
+                .map_err(storage_error)?
+                .filter(|units| *units != [0; 32]);
+            if let (Some(token), Some(units)) = (self.token(address)?, units) {
+                let units = units_text(&units);
+                balances.push(TokenBalance { token, units });
+            }
+        }
+        json(&balances)
     }
 
     pub fn status(&self) -> Result<String, JsError> {
@@ -378,6 +545,8 @@ impl WebNode {
             latencies: self.engine.latencies().collect(),
             syncing: self.is_syncing(),
             outdated: node.is_outdated(),
+            contracts: node.has_contracts(),
+            contracts_from: node.spec().contracts_from().map(|s| genesis.slot_time(s)),
             waiting: node.waiting(),
             history_version: node.store().own_version(),
             start_time: genesis.start_time,
@@ -454,11 +623,16 @@ impl WebNode {
                 break;
             }
             let block = self.node.store().block(*height).map_err(storage_error)?;
-            let transactions = block.map(|block| self.transactions_of(&block));
+            let transactions = block
+                .map(|block| self.transactions_of(&block))
+                .transpose()?;
             let transactions = transactions.into_iter().flatten().rev();
             let mentions = |view: &TransactionView, address: Address| {
                 let address = address.to_string();
-                view.from == address || view.to.as_ref() == Some(&address)
+                let mut payments = view.tokens.iter();
+                view.from == address
+                    || view.to.as_ref() == Some(&address)
+                    || payments.any(|token| token.from == address || token.to == address)
             };
             found.extend(transactions.filter(|view| address.is_none_or(|a| mentions(view, a))));
         }
@@ -560,7 +734,7 @@ impl WebNode {
             proposer_fees: proposer.to_string(),
             community_fees: community.to_string(),
             value: value.to_string(),
-            transactions: self.transactions_of(&block),
+            transactions: self.transactions_of(&block)?,
         })
     }
 
@@ -573,9 +747,9 @@ impl WebNode {
         let own = node.store().own_transactions().map_err(storage_error)?;
         let included = own
             .iter()
-            .map(|own| self.describe(&own.body, Some(place_of(own))));
+            .map(|own| self.describe(&own.body, Some(&self.place_of(own))));
         let waiting = waiting.map(|body| self.describe(body, None));
-        json(&waiting.chain(included).collect::<Vec<_>>())
+        json(&waiting.chain(included).collect::<Result<Vec<_>, _>>()?)
     }
 
     /// A transaction in a block that is still on this device, or one of the
@@ -584,7 +758,7 @@ impl WebNode {
         let Some(id) = unhex::<32>(id) else {
             return json(&None::<TransactionDetails>);
         };
-        json(&self.find_transaction(&id).map_err(storage_error)?)
+        json(&self.find_transaction(&id)?)
     }
 
     pub fn account(&self, address: &str) -> Result<String, JsError> {
@@ -592,8 +766,15 @@ impl WebNode {
         let account = self.node.account(address).map_err(storage_error)?;
         let genesis = self.node.genesis();
         let mut validators = self.node.validators().addresses();
+        let code = self.node.ledger().code(address).map_err(storage_error)?;
         json(&AccountView {
             address: address.to_string(),
+            hex: hex_address(address),
+            token: match code {
+                Some(_) => self.token(address)?,
+                None => None,
+            },
+            code_bytes: code.map(|code| code.len()),
             balance: account.balance.to_string(),
             nonce: account.nonce,
             role: if validators.any(|validator| validator == address) {
@@ -640,7 +821,7 @@ impl WebNode {
 
     /// Rules for a transaction that is sent now.
     fn next_rules(&self) -> &Rules {
-        self.node.spec().rules_at(self.node.tip().slot + 1)
+        self.node.spec().rules_at(self.node.next_slot())
     }
 
     fn is_syncing(&self) -> bool {
@@ -668,89 +849,151 @@ impl WebNode {
             .ok_or_else(|| fail("other_wallet"))
     }
 
-    fn transactions_of(&self, block: &Block) -> Vec<TransactionView> {
-        let transactions = block
-            .transactions
-            .iter()
-            .map(|tx| self.describe(&tx.body, Some(place_in(block, tx))));
-        transactions.collect()
+    fn transactions_of(&self, block: &Block) -> Result<Vec<TransactionView>, JsError> {
+        let outcomes = self.node.outcomes(block).map_err(storage_error)?;
+        let transactions = block.transactions.iter().zip(&outcomes);
+        transactions
+            .map(|(tx, outcome)| self.describe(&tx.body, Some(&place_in(block, outcome))))
+            .collect()
     }
 
-    fn describe(&self, body: &TransactionBody, place: Option<Place>) -> TransactionView {
+    /// The description of a token, which takes a while to read.
+    fn token(&self, address: Address) -> Result<Option<TokenView>, JsError> {
+        let mut tokens = self.tokens.borrow_mut();
+        let token = match tokens.get(&address) {
+            Some(token) => token,
+            None => {
+                let token = self.node.token(address).map_err(storage_error)?;
+                tokens.entry(address).or_insert(token)
+            }
+        };
+        Ok(token.as_ref().map(|token| TokenView {
+            address: address.to_string(),
+            name: token.name.clone(),
+            symbol: token.symbol.clone(),
+            decimals: token.decimals,
+        }))
+    }
+
+    fn payments_in(&self, logs: &[Log]) -> Result<Vec<TokenPayment>, JsError> {
+        let mut payments = Vec::new();
+        for transfer in logs.iter().filter_map(TokenTransfer::read).take(MAX_TOKENS) {
+            if let Some(token) = self.token(transfer.token)? {
+                payments.push(TokenPayment {
+                    token,
+                    from: transfer.from.to_string(),
+                    to: transfer.to.to_string(),
+                    units: units_text(&transfer.units),
+                });
+            }
+        }
+        Ok(payments)
+    }
+
+    fn describe(
+        &self,
+        body: &TransactionBody,
+        place: Option<&Place<'_>>,
+    ) -> Result<TransactionView, JsError> {
         let genesis = self.node.genesis();
-        let fee = place.and_then(|at| {
-            let rules = self.node.spec().rules_at(at.slot);
-            paid_fee(body, at.base_fee, intrinsic_gas(rules, at.len))
-        });
+        let receipt = place.map(|at| &at.outcome.receipt);
+        let fee = place.and_then(|at| paid_fee(body, at.base_fee, at.outcome.receipt.gas_used));
         let price = place.and_then(|at| gas_price(body, at.base_fee));
-        TransactionView {
+        let to = receiver(body).or(place.and_then(|at| at.outcome.created));
+        Ok(TransactionView {
             id: hex(&body.id()),
             height: place.map(|at| at.height),
             time: place.map(|at| genesis.slot_time(at.slot)),
             kind: match &body.action {
-                Action::Call { .. } => "transfer",
+                Action::Call { input, .. } if input.is_empty() => "transfer",
+                Action::Call { .. } => "call",
                 Action::Create { .. } => "create",
                 Action::RotateKey { .. } => "rotate_key",
             },
             from: body.sender.to_string(),
-            to: receiver(body).map(|to| to.to_string()),
+            to: to.map(|to| to.to_string()),
             value: body.action.value().to_string(),
             nonce: body.nonce,
+            failed: receipt.is_some_and(|receipt| !receipt.success),
+            tokens: receipt.map_or(Ok(Vec::new()), |receipt| self.payments_in(&receipt.logs))?,
             fee: fee.map(|fee| fee.to_string()),
             gas_price: price.map(|price| price.to_string()),
-        }
+        })
     }
 
-    fn find_transaction(&self, id: &Hash) -> anyhow::Result<Option<TransactionDetails>> {
+    fn find_transaction(&self, id: &Hash) -> Result<Option<TransactionDetails>, JsError> {
         if let Some(tx) = self.node.waiting_transaction(id) {
-            return Ok(Some(self.details(tx, None)));
+            return Ok(Some(self.details(tx, None)?));
         }
-        let own = self.node.store().own_transactions()?;
+        let store = self.node.store();
+        let own = store.own_transactions().map_err(storage_error)?;
         let own = own.iter().find(|own| own.body.id() == *id);
         // Blocks on this device tell more than the notes about own transactions
         let heights = match own {
             Some(own) => own.height..=own.height,
-            None => self.node.store().first_block()?..=self.node.tip().height,
+            None => store.first_block().map_err(storage_error)?..=self.node.tip().height,
         };
         for height in heights.rev() {
-            let Some(block) = self.node.store().block(height)? else {
+            let Some(block) = store.block(height).map_err(storage_error)? else {
                 break;
             };
             let position = block.transactions.iter().position(|tx| tx.body.id() == *id);
             if let Some(position) = position {
-                let tx = &block.transactions[position];
-                let mut details = self.details(tx, Some(place_in(&block, tx)));
+                let outcomes = self.node.outcomes(&block).map_err(storage_error)?;
+                let place = place_in(&block, &outcomes[position]);
+                let mut details = self.details(&block.transactions[position], Some(&place))?;
                 details.position = Some((position + 1, block.transactions.len()));
                 return Ok(Some(details));
             }
         }
-        Ok(own.map(|own| self.body_details(&own.body, own.len as usize, Some(place_of(own)))))
+        own.map(|own| self.body_details(&own.body, own.len as usize, Some(&self.place_of(own))))
+            .transpose()
     }
 
-    fn details(&self, tx: &Transaction, place: Option<Place>) -> TransactionDetails {
-        TransactionDetails {
+    fn details(
+        &self,
+        tx: &Transaction,
+        place: Option<&Place<'_>>,
+    ) -> Result<TransactionDetails, JsError> {
+        Ok(TransactionDetails {
             signature: Some(signature_hex(&tx.signature)),
             public_key: tx.public_key.as_ref().map(key_hex),
-            ..self.body_details(&tx.body, tx.encode().len(), place)
-        }
+            ..self.body_details(&tx.body, tx.encode().len(), place)?
+        })
     }
 
     fn body_details(
         &self,
         body: &TransactionBody,
         len: usize,
-        place: Option<Place>,
-    ) -> TransactionDetails {
-        let spec = self.node.spec();
-        TransactionDetails {
-            view: self.describe(body, place),
+        place: Option<&Place<'_>>,
+    ) -> Result<TransactionDetails, JsError> {
+        let input: &[u8] = match &body.action {
+            Action::Call { input, .. } => input,
+            Action::Create { init_code, .. } => init_code,
+            Action::RotateKey { .. } => &[],
+        };
+        let outcome = place.map(|at| &at.outcome);
+        let failed = outcome.filter(|outcome| !outcome.receipt.success);
+        let logs = outcome.map_or(&[][..], |outcome| &outcome.receipt.logs);
+        let logs = logs.iter().map(|log| LogView {
+            address: log.address.to_string(),
+            topics: log.topics.iter().map(|topic| hex(topic)).collect(),
+            data: hex(&log.data),
+        });
+        Ok(TransactionDetails {
+            view: self.describe(body, place)?,
             chain_id: body.chain_id,
             bytes: len,
-            gas_used: intrinsic_gas(
-                place.map_or(self.next_rules(), |at| spec.rules_at(at.slot)),
-                len,
+            gas_used: outcome.map_or_else(
+                || intrinsic_gas(self.next_rules(), len),
+                |outcome| outcome.receipt.gas_used,
             ),
             gas_limit: body.gas_limit,
+            input: hex(input),
+            logs: logs.collect(),
+            reason: failed.and_then(|outcome| revert_reason(&outcome.output)),
+            output: failed.map_or_else(String::new, |outcome| hex(&outcome.output)),
             max_fee: body.max_fee_per_gas.to_string(),
             max_tip: body.max_tip_per_gas.to_string(),
             base_fee: place.map(|at| at.base_fee.to_string()),
@@ -758,25 +1001,73 @@ impl WebNode {
             position: None,
             signature: None,
             public_key: None,
+        })
+    }
+
+    fn place_of<'a>(&self, own: &'a OwnTransaction) -> Place<'a> {
+        let rules = self.node.spec().rules_at(own.slot);
+        let plain = || Outcome::plain(intrinsic_gas(rules, own.len as usize));
+        Place {
+            height: own.height,
+            slot: own.slot,
+            base_fee: own.base_fee,
+            outcome: match &own.outcome {
+                Some(outcome) => Cow::Borrowed(outcome),
+                None => Cow::Owned(plain()),
+            },
         }
     }
 }
 
-fn place_in(block: &Block, tx: &Transaction) -> Place {
+impl Answer {
+    fn of(outcome: &Outcome) -> Self {
+        let success = outcome.receipt.success;
+        Self {
+            success,
+            output: hex(&outcome.output),
+            reason: if success {
+                None
+            } else {
+                revert_reason(&outcome.output)
+            },
+        }
+    }
+}
+
+fn place_in<'a>(block: &Block, outcome: &'a Outcome) -> Place<'a> {
     Place {
         height: block.header.height,
         slot: block.header.slot,
         base_fee: block.header.base_fee,
-        len: tx.encode().len(),
+        outcome: Cow::Borrowed(outcome),
     }
 }
 
-fn place_of(own: &OwnTransaction) -> Place {
-    Place {
-        height: own.height,
-        slot: own.slot,
-        base_fee: own.base_fee,
-        len: own.len as usize,
+fn read_action(to: Option<String>, amount: &str, input: &str) -> Result<Action, JsError> {
+    let value: Amount = amount.parse().map_err(|_| fail("bad_amount"))?;
+    let input = unhex_vec(input).ok_or_else(|| fail("bad_input"))?;
+    Ok(match to {
+        Some(to) => Action::Call {
+            to: wallet::parse_address(&to)?,
+            value,
+            input,
+        },
+        None => Action::Create {
+            value,
+            init_code: input,
+        },
+    })
+}
+
+fn units_text(units: &Hash) -> String {
+    format!("0x{}", hex(units))
+}
+
+/// The EVM does not even try such a call.
+fn call_error(error: CallError) -> JsError {
+    match error {
+        CallError::Rejected(_) => fail("rejected"),
+        CallError::Storage(error) => storage_error(error),
     }
 }
 

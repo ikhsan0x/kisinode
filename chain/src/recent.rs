@@ -12,7 +12,7 @@ use kisi_core::{
     state::{StateStore, StateUpdate},
 };
 
-use crate::{Storage, keeps_certificate};
+use crate::{Storage, keeps_certificate, token::address_in};
 
 /// Entries to write, or to delete where the value is `None`.
 pub type Changes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
@@ -111,8 +111,8 @@ impl OwnTransaction {
 
 /// Whether a log names an address in one of its topics, like a payment of a token.
 pub fn mentions(log: &Log, address: Address) -> bool {
-    let is_address = |topic: &Hash| topic[..12] == [0; 12] && topic[12..] == address.as_bytes()[..];
-    log.topics.iter().any(is_address)
+    let mut addresses = log.topics.iter().filter_map(address_in);
+    addresses.any(|found| found == address)
 }
 
 impl RecentStore {

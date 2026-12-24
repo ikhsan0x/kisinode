@@ -44,11 +44,14 @@
 	async function search(event: SubmitEvent) {
 		event.preventDefault();
 		missing = false;
-		const text = query.trim().toLowerCase();
+		let text = query.trim();
+		// Capital letters protect an address against typing errors
+		if (!/^0x[0-9a-f]{40}$/i.test(text)) text = text.toLowerCase();
+		if (text.length === 66) text = text.replace(/^0x/, '');
 		if (/^[\d.,]+$/.test(text)) {
 			const height = Number(text.replace(/[.,]/g, ''));
 			if (await app.call('block', height)) return goto(`${resolve('/app/blok')}?n=${height}`);
-		} else if (/^[0-9a-f]{64}$/.test(text)) {
+		} else if (/^(0x)?[0-9a-f]{64}$/.test(text)) {
 			if (await app.call('transaction', text)) return goto(`${resolve('/app/transaksi')}?id=${text}`);
 			const all = await app.call('blocks', Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
 			const block = all.find(({ id }) => id === text);

@@ -25,9 +25,9 @@
 
 	async function add(event: SubmitEvent) {
 		event.preventDefault();
-		const contact = { name: name.trim(), address: address.trim().toLowerCase() };
+		const contact = { name: name.trim(), address: '' };
 		try {
-			await app.call('checkAddress', contact.address);
+			({ address: contact.address } = await app.call('readAddress', address));
 		} catch (error) {
 			failure = explain((error as Error).message);
 			return;

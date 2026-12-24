@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { abiFor, explainRefusal } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import {
 		formatAmount,
@@ -34,6 +35,8 @@
 	let addressError = $state('');
 	let scanning = $state(canScan && params.has('scan'));
 	let reviewing = $state(false);
+	/** A contract that receives KISI may need more gas than anybody else. */
+	let fee = $state('0');
 
 	const status = $derived(app.status);
 	const decimal = $derived(settings.stored.decimal);
@@ -41,7 +44,7 @@
 	const amount = $derived(parseAmount(typed));
 	const units = $derived(amount === null ? 0n : toUnits(amount));
 	const missing = $derived(status ? units - toUnits(status.maxTransfer) : 0n);
-	const total = $derived(status ? units + toUnits(status.transferFee) : 0n);
+	const total = $derived(units + toUnits(fee));
 	const ready = $derived(
 		to !== '' && !addressError && units > 0n && missing <= 0n && !!status && !status.syncing
 	);
@@ -82,8 +85,7 @@
 		to = parsePaymentLink(to).address;
 		if (!to) return;
 		try {
-			await app.call('checkAddress', to);
-			to = to.toLowerCase();
+			({ address: to } = await app.call('readAddress', to));
 		} catch (error) {
 			addressError = explain((error as Error).message);
 		}
@@ -91,12 +93,23 @@
 
 	async function review() {
 		await check();
-		if (ready) reviewing = true;
+		if (!ready || amount === null) return;
+		try {
+			const quote = await app.call('quote', to, amount, '');
+			if (quote.answer.success) {
+				fee = quote.fee;
+				reviewing = true;
+			} else {
+				addressError = await explainRefusal(quote.answer, abiFor(to));
+			}
+		} catch (error) {
+			addressError = explain((error as Error).message);
+		}
 	}
 
 	async function send(key: Key) {
 		if (amount === null) return;
-		const id = await app.call('send', key, to, amount);
+		const id = await app.call('send', key, to, amount, '');
 		await goto(`${resolve('/app/transaksi')}?id=${id}`, { replaceState: true });
 	}
 </script>
@@ -214,7 +227,7 @@
 			<p class="small muted">{t().send.compare}</p>
 		</div>
 		<Group>
-			<Fact label={t().send.fee}>{t().send.about(formatCost(status.transferFee))}</Fact>
+			<Fact label={t().send.fee}>{t().send.about(formatCost(fee))}</Fact>
 			<Fact label={t().send.total}>{formatCost(fromUnits(total))} KISI</Fact>
 			<Fact label={t().send.remaining}>
 				{formatAmount(fromUnits(toUnits(status.available) - total))} KISI

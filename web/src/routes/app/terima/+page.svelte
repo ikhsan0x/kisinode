@@ -3,9 +3,10 @@
 	import { encode } from 'uqr';
 	import { app } from '#lib/app.svelte.ts';
 	import logo from '#lib/assets/logo.svg';
-	import { formatAmount, parseAmount, paymentLink } from '#lib/format.ts';
+	import { formatAmount, parseAmount, paymentLink, shortAddress } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import AddressText from '#lib/ui/AddressText.svelte';
+	import CopyButton from '#lib/ui/CopyButton.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
@@ -48,6 +49,12 @@
 	<section class="card">
 		<h2 class="label">{t().receive.address}</h2>
 		<AddressText address={app.address} />
+		{#await app.call('readAddress', app.address) then { hex }}
+			<p class="hex small muted">
+				{t().address.hex}
+				<CopyButton text={hex} label={shortAddress(hex)} />
+			</p>
+		{/await}
 	</section>
 	<div class="buttons">
 		<button class="button" type="button" onclick={copy}>
@@ -69,6 +76,13 @@
 </Page>
 
 <style>
+	.hex {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin: 8px 0 -10px;
+	}
+
 	/* Always dark on light, because many cameras cannot read the opposite */
 	.code {
 		display: flex;

@@ -4,13 +4,13 @@
  */
 import init, {
 	WebNode,
-	checkAddress,
 	checkPhrase,
 	newPhrase,
 	openPhrase,
 	passkeyPassword,
 	passkeyPhrase,
 	phraseAddress,
+	readAddress,
 	sealForPasskey,
 	sealPhrase,
 	suggestWords
@@ -196,6 +196,8 @@ async function create(...args: Parameters<typeof store>): Promise<WalletInfo> {
 	return info;
 }
 
+const plain = (hex: string) => hex.replace(/^0x/, '');
+
 type Handlers = {
 	[M in NodeMethod]: (
 		...args: Parameters<NodeApi[M]>
@@ -237,10 +239,16 @@ const handlers: Handlers = {
 		wallet = undefined;
 	},
 
-	checkAddress: (address) => checkAddress(address),
+	readAddress(text) {
+		const [address, hex] = readAddress(text);
+		return { address, hex };
+	},
+	quote: (to, amount, input) => JSON.parse(running().quote(to, amount, plain(input))),
+	read: (to, input) => JSON.parse(running().read(to, plain(input))),
+	tokens: () => JSON.parse(running().tokens()),
 
-	async send(key, to, amount) {
-		const id = running().send(vault(), passwordOf(key), to, amount, random(32));
+	async send(key, to, amount, input) {
+		const id = running().send(vault(), passwordOf(key), to, amount, plain(input), random(32));
 		// On the disk before the user is told, or closing the tab would lose it
 		tick();
 		await writing;
