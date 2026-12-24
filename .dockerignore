@@ -2,4 +2,5 @@
 /.code-review-graph
 /target
 /web
+!/web/static/network.json
 /docs

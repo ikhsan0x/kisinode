@@ -1,7 +1,8 @@
 //! Runs the real program, the way a user does.
 
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
+    net::TcpListener,
     path::Path,
     process::{Child, Command, Output, Stdio},
     time::Duration,
@@ -261,11 +262,9 @@ fn wallets_are_protected() {
 
 /// Connects as a proxy would for a visitor with this address, says something, and
 /// returns whether the node still talks to that visitor afterwards.
-async fn visit(url: &str, ip: &str, message: &'static [u8]) -> bool {
+async fn visit(url: &str, (header, ip): (&'static str, &str), message: &'static [u8]) -> bool {
     let mut request = url.into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert("X-Real-IP", ip.parse().unwrap());
+    request.headers_mut().insert(header, ip.parse().unwrap());
     let Ok((mut socket, _)) = connect_async(request).await else {
         return false;
     };
@@ -289,20 +288,26 @@ fn a_banned_visitor_does_not_lock_out_others_behind_the_same_proxy() {
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
 
-    let node = run(&["--behind-proxy"]);
-    runtime.block_on(async {
-        assert!(!visit(&node.p2p, "203.0.113.7", b"garbage").await);
-        assert!(!visit(&node.p2p, "203.0.113.7", b"").await, "banned");
-        let polite = connect_async(node.p2p.as_str()).await;
-        assert!(polite.is_ok(), "others are still welcome");
-        assert!(!visit(&node.p2p, "203.0.113.8", b"garbage").await);
-    });
-    drop(node);
+    for (option, header) in [
+        ("--behind-proxy", "X-Real-IP"),
+        ("--behind-proxy=X-Client", "X-Client"),
+    ] {
+        let node = run(&[option]);
+        runtime.block_on(async {
+            let bad = (header, "203.0.113.7");
+            assert!(!visit(&node.p2p, bad, b"garbage").await);
+            assert!(!visit(&node.p2p, bad, b"").await, "banned");
+            let polite = connect_async(node.p2p.as_str()).await;
+            assert!(polite.is_ok(), "others are still welcome");
+            assert!(!visit(&node.p2p, (header, "203.0.113.8"), b"garbage").await);
+        });
+    }
 
     // Without a proxy, visitors cannot hide behind a header
     let node = run(&[]);
     runtime.block_on(async {
-        assert!(!visit(&node.p2p, "203.0.113.7", b"garbage").await);
+        let bad = ("X-Real-IP", "203.0.113.7");
+        assert!(!visit(&node.p2p, bad, b"garbage").await);
         assert!(connect_async(node.p2p.as_str()).await.is_err());
     });
 }
@@ -322,4 +327,21 @@ fn someone_else_can_hold_the_initial_balance() {
     let show = |wallet| succeed(dir, &["wallet", "show", wallet, "--node", &node.url]);
     assert_eq!(after(&show("a.kisi"), "Saldo:"), "0 KISI");
     assert_eq!(after(&show("b.kisi"), "Saldo:"), "1000000 KISI");
+}
+
+#[test]
+fn encrypts_connections_to_wss_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    succeed(dir, &["init", "net", "--wallet", "a.kisi"]);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let _node = Running::start_with(dir, &["net", "--peer", &format!("wss://localhost:{port}")]);
+
+    let (mut socket, _) = server.accept().unwrap();
+    let mut start = [0; 6];
+    socket.read_exact(&mut start).unwrap();
+    // A TLS handshake record that starts with a ClientHello
+    assert_eq!((start[0], start[1], start[5]), (22, 3, 1));
 }

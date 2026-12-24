@@ -6,6 +6,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use kisinode::network;
+use tokio_tungstenite::tungstenite::http::HeaderName;
 
 /// Node dan wallet Kisinode, blockchain post-quantum untuk edukasi.
 ///
@@ -49,13 +50,21 @@ enum Command {
         /// Terima koneksi dari node lain di alamat ini, misalnya 0.0.0.0:5475.
         #[arg(long)]
         p2p: Option<SocketAddr>,
-        /// Node lain yang dihubungi, misalnya ws://192.168.1.5:5475. Boleh diulang.
+        /// Node lain yang dihubungi, misalnya ws://192.168.1.5:5475 atau
+        /// wss://node.kevincode.space. Boleh diulang.
         #[arg(long = "peer")]
         peers: Vec<String>,
-        /// Baca alamat pengunjung dari header X-Real-IP. Hanya aman jika semua
-        /// koneksi datang lewat proxy yang menulis header itu sendiri.
-        #[arg(long, requires = "p2p")]
-        behind_proxy: bool,
+        /// Baca alamat pengunjung dari header ini, bawaannya X-Real-IP. Hanya aman
+        /// jika semua koneksi datang lewat proxy yang menulis header itu sendiri.
+        #[arg(
+            long,
+            requires = "p2p",
+            value_name = "HEADER",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "X-Real-IP"
+        )]
+        behind_proxy: Option<HeaderName>,
     },
     /// Mengelola wallet.
     #[command(subcommand)]
@@ -82,7 +91,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let network = network::Config {
                 listen: p2p,
                 peers,
-                behind_proxy,
+                proxy_header: behind_proxy,
             };
             serve::run(&dir, wallet.as_deref(), listen, network)
         }

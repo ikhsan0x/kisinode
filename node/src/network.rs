@@ -28,7 +28,7 @@ use tokio_tungstenite::{
     tungstenite::{
         Message as Frame,
         handshake::server::{ErrorResponse, Request, Response},
-        http::StatusCode,
+        http::{HeaderName, StatusCode},
         protocol::WebSocketConfig,
     },
 };
@@ -53,11 +53,12 @@ const STARTUP_GRACE: Duration = Duration::from_secs(5);
 pub struct Config {
     /// Where to accept connections, if at all.
     pub listen: Option<SocketAddr>,
-    /// Nodes to stay connected to, such as `ws://example.com:5475`.
+    /// Nodes to stay connected to, such as `ws://192.168.1.5:5475` or
+    /// `wss://example.com`.
     pub peers: Vec<String>,
-    /// All connections come from a reverse proxy, which names the real address in
-    /// the header `X-Real-IP`. Without one, anybody could claim any address.
-    pub behind_proxy: bool,
+    /// Set if all connections come from a reverse proxy, which names the real
+    /// address in this header. Without one, anybody could claim any address.
+    pub proxy_header: Option<HeaderName>,
 }
 
 enum Event {
@@ -100,7 +101,7 @@ pub async fn run(node: SharedNode, config: Config) -> Result<()> {
             .await
             .with_context(|| format!("tidak bisa memakai alamat {address}"))?;
         println!("P2P: ws://{}", listener.local_addr()?);
-        tokio::spawn(accept(listener, config.behind_proxy, hub.clone()));
+        tokio::spawn(accept(listener, config.proxy_header, hub.clone()));
     }
     for peer in config.peers {
         tokio::spawn(stay_connected(peer, hub.clone()));
@@ -209,7 +210,7 @@ fn websocket_config() -> WebSocketConfig {
         .max_frame_size(Some(MAX_MESSAGE_LEN))
 }
 
-async fn accept(listener: TcpListener, behind_proxy: bool, hub: Hub) {
+async fn accept(listener: TcpListener, proxy_header: Option<HeaderName>, hub: Hub) {
     let slots = Arc::new(Semaphore::new(MAX_INCOMING));
     loop {
         let Ok((socket, address)) = listener.accept().await else {
@@ -222,13 +223,14 @@ async fn accept(listener: TcpListener, behind_proxy: bool, hub: Hub) {
             continue;
         };
         let hub = hub.clone();
+        let proxy_header = proxy_header.clone();
         tokio::spawn(async move {
             let _slot = slot;
             let _ = socket.set_nodelay(true);
             let mut ip = Some(address.ip());
             let check = |request: &Request, response: Response| {
-                if behind_proxy {
-                    ip = real_ip(request);
+                if let Some(header) = &proxy_header {
+                    ip = real_ip(request, header);
                 }
                 if ip.is_some_and(|ip| hub.is_banned(ip)) {
                     return Err(forbidden());
@@ -244,9 +246,9 @@ async fn accept(listener: TcpListener, behind_proxy: bool, hub: Hub) {
     }
 }
 
-fn real_ip(request: &Request) -> Option<IpAddr> {
-    let header = request.headers().get("X-Real-IP")?;
-    header.to_str().ok()?.trim().parse().ok()
+fn real_ip(request: &Request, header: &HeaderName) -> Option<IpAddr> {
+    let value = request.headers().get(header)?;
+    value.to_str().ok()?.trim().parse().ok()
 }
 
 fn forbidden() -> ErrorResponse {

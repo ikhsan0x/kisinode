@@ -20,10 +20,12 @@ kisi-core.workspace = true
 kisi-net.workspace = true
 rpassword = "7.5"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
+# Not used directly. Picks the cryptography behind `wss://`
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-tungstenite = "0.30"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 # Only talks to a node over plain HTTP on the same machine, so no TLS
 ureq = { version = "3.6", default-features = false, features = ["json"] }
 zeroize.workspace = true
