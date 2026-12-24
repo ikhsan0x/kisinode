@@ -28,6 +28,10 @@ pub struct Status {
     /// Lowest base fee the next block can have, in KISI per gas.
     pub base_fee: String,
     pub gas_per_byte: u64,
+    pub gas_limit: u64,
+    /// Largest encoded block.
+    pub max_block_len: u32,
+    pub slot_seconds: u64,
     pub waiting_transactions: usize,
     /// Connected nodes.
     pub peers: usize,
@@ -162,6 +166,7 @@ async fn status(State(node): State<SharedNode>) -> Reply<Status> {
     let (peers, syncing) = (node.peers(), node.is_syncing());
     run(node, move |node| {
         let tip = node.tip();
+        let rules = &node.genesis().rules;
         Ok(Status {
             chain_id: node.genesis().chain_id,
             genesis: hex(&node.genesis().hash()),
@@ -170,7 +175,10 @@ async fn status(State(node): State<SharedNode>) -> Reply<Status> {
             block: hex(&tip.id()),
             state_root: hex(&tip.state_root),
             base_fee: node.base_fee().to_string(),
-            gas_per_byte: node.genesis().rules.gas_per_byte,
+            gas_per_byte: rules.gas_per_byte,
+            gas_limit: rules.gas_limit,
+            max_block_len: rules.max_block_len,
+            slot_seconds: rules.slot_seconds,
             waiting_transactions: node.waiting(),
             peers,
             syncing,

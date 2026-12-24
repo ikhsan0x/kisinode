@@ -19,7 +19,7 @@ use crate::{
 use execution::Execution;
 
 pub use execution::{ApplyError, InvalidTransaction, Ledger};
-pub use fees::{intrinsic_gas, next_base_fee};
+pub use fees::{intrinsic_gas, next_base_fee, split_fees};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BlockError {

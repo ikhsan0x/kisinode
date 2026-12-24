@@ -16,6 +16,13 @@ pub fn intrinsic_gas(rules: &Rules, encoded_len: usize) -> u64 {
     BASE_GAS.saturating_add(rules.gas_per_byte.saturating_mul(encoded_len as u64))
 }
 
+/// Shares of the community pool and the proposer in the fees of one block.
+pub fn split_fees(rules: &Rules, fees: Amount) -> Option<(Amount, Amount)> {
+    let percent = u64::from(rules.community_percent);
+    let community = Amount::from_units(fees.checked_mul(percent)?.units() / 100);
+    Some((community, fees.checked_sub(community)?))
+}
+
 /// Base fee of a block in `slot` on top of `parent`.
 pub fn next_base_fee(genesis: &Genesis, parent: &Header, slot: u64) -> Amount {
     let rules = &genesis.rules;

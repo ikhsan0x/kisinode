@@ -7,13 +7,14 @@
 		formatClock,
 		formatCost,
 		formatDay,
+		formatGwei,
 		formatInteger,
 		nameOf,
-		shortAddress,
 		shortId
 	} from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { TransactionView } from '#lib/node/types.ts';
+	import AddressLink from '#lib/ui/AddressLink.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
@@ -75,15 +76,14 @@
 			<Lattice slots={app.slots} rows={2} />
 		</section>
 		<Group title={t().transaction.details}>
-			<Fact label={t().transaction.from}>
-				<CopyButton text={tx.from} label={shortAddress(tx.from)} />
-			</Fact>
+			<Fact label={t().transaction.from}><AddressLink address={tx.from} copy /></Fact>
 			{#if tx.to}
-				<Fact label={t().transaction.to}>
-					<CopyButton text={tx.to} label={shortAddress(tx.to)} />
-				</Fact>
+				<Fact label={t().transaction.to}><AddressLink address={tx.to} copy /></Fact>
 			{/if}
 			{#if tx.fee}<Fact label={t().send.fee}>{formatCost(tx.fee)} KISI</Fact>{/if}
+			{#if tx.gasPrice}
+				<Fact label={t().transaction.gasPrice}>{formatGwei(tx.gasPrice)}</Fact>
+			{/if}
 			{#if tx.time !== null}
 				<Fact label={t().transaction.time}>
 					{formatDay(tx.time, app.now)}, {formatClock(tx.time, true)}
@@ -94,6 +94,7 @@
 					<a class="block" href="{resolve('/app/blok')}?n={tx.height}">{formatInteger(tx.height)}</a>
 				</Fact>
 			{/if}
+			<Fact label={t().transaction.nonce}>{formatInteger(tx.nonce)}</Fact>
 			<Fact label={t().transaction.id}><CopyButton text={tx.id} label={shortId(tx.id)} /></Fact>
 		</Group>
 		<Note>{t().transaction.finality}</Note>

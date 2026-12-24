@@ -1,3 +1,4 @@
+mod bench;
 mod serve;
 mod wallet;
 
@@ -44,31 +45,57 @@ enum Command {
         /// Wallet validator. Tanpa ini, node tidak memproduksi blok.
         #[arg(long)]
         wallet: Option<PathBuf>,
-        /// Alamat API lokal.
-        #[arg(long, default_value = "127.0.0.1:5474")]
-        listen: SocketAddr,
-        /// Terima koneksi dari node lain di alamat ini, misalnya 0.0.0.0:5475.
-        #[arg(long)]
-        p2p: Option<SocketAddr>,
-        /// Node lain yang dihubungi, misalnya ws://192.168.1.5:5475 atau
-        /// wss://node.kevincode.space. Boleh diulang.
-        #[arg(long = "peer")]
-        peers: Vec<String>,
-        /// Baca alamat pengunjung dari header ini, bawaannya X-Real-IP. Hanya aman
-        /// jika semua koneksi datang lewat proxy yang menulis header itu sendiri.
-        #[arg(
-            long,
-            requires = "p2p",
-            value_name = "HEADER",
-            num_args = 0..=1,
-            require_equals = true,
-            default_missing_value = "X-Real-IP"
-        )]
-        behind_proxy: Option<HeaderName>,
+        #[command(flatten)]
+        network: NetworkOptions,
     },
+    /// Ikut jaringan uji publik. Tidak perlu menyiapkan apa pun.
+    Join {
+        /// Folder data node. Dibuat jika belum ada.
+        #[arg(default_value = "kisinode-data")]
+        dir: PathBuf,
+        #[command(flatten)]
+        network: NetworkOptions,
+    },
+    /// Mengukur jaringan: mengirim ke banyak alamat baru, lalu balik lagi.
+    Bench(bench::Options),
     /// Mengelola wallet.
     #[command(subcommand)]
     Wallet(wallet::Command),
+}
+
+#[derive(clap::Args)]
+struct NetworkOptions {
+    /// Alamat API lokal.
+    #[arg(long, default_value = "127.0.0.1:5474")]
+    listen: SocketAddr,
+    /// Terima koneksi dari node lain di alamat ini, misalnya 0.0.0.0:5475.
+    #[arg(long)]
+    p2p: Option<SocketAddr>,
+    /// Node lain yang dihubungi, misalnya ws://192.168.1.5:5475 atau
+    /// wss://node.kevincode.space. Boleh diulang.
+    #[arg(long = "peer")]
+    peers: Vec<String>,
+    /// Baca alamat pengunjung dari header ini, bawaannya X-Real-IP. Hanya aman
+    /// jika semua koneksi datang lewat proxy yang menulis header itu sendiri.
+    #[arg(
+        long,
+        requires = "p2p",
+        value_name = "HEADER",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "X-Real-IP"
+    )]
+    behind_proxy: Option<HeaderName>,
+}
+
+impl NetworkOptions {
+    fn config(self) -> network::Config {
+        network::Config {
+            listen: self.p2p,
+            peers: self.peers,
+            proxy_header: self.behind_proxy,
+        }
+    }
 }
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -83,18 +110,10 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Run {
             dir,
             wallet,
-            listen,
-            p2p,
-            peers,
-            behind_proxy,
-        } => {
-            let network = network::Config {
-                listen: p2p,
-                peers,
-                proxy_header: behind_proxy,
-            };
-            serve::run(&dir, wallet.as_deref(), listen, network)
-        }
+            network,
+        } => serve::run(&dir, wallet.as_deref(), network.listen, network.config()),
+        Command::Join { dir, network } => serve::join(&dir, network.listen, network.config()),
+        Command::Bench(options) => bench::run(&options),
         Command::Wallet(command) => wallet::run(command),
     }
 }

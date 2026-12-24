@@ -2,54 +2,72 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
-	import { formatAgo, formatAmount, formatCost, formatInteger } from '#lib/format.ts';
+	import {
+		formatAgo,
+		formatClock,
+		formatCost,
+		formatDecimal,
+		formatGwei,
+		formatInteger,
+		formatPercent
+	} from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
-	import type { AccountView, BlockView } from '#lib/node/types.ts';
-	import AddressText from '#lib/ui/AddressText.svelte';
-	import Fact from '#lib/ui/Fact.svelte';
+	import { latest } from '#lib/latest.svelte.ts';
+	import Bars from '#lib/ui/Bars.svelte';
+	import BlockRow from '#lib/ui/BlockRow.svelte';
 	import Group from '#lib/ui/Group.svelte';
-	import Hexagon from '#lib/ui/Hexagon.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import Tiles from '#lib/ui/Tiles.svelte';
+	import TransferRow from '#lib/ui/TransferRow.svelte';
 
-	const PAGE = 20;
+	const ROWS = 6;
+	const MINUTES = 30;
+	/** Blocks for the average size. */
+	const MEASURED = 10;
 
 	let query = $state('');
 	let missing = $state(false);
-	let account = $state.raw<AccountView>();
-	let blocks = $state.raw<BlockView[]>([]);
-	let limit = $state(PAGE);
 
 	const status = $derived(app.status);
+	const activity = latest(() => app.call('activity', MINUTES));
+	const blocks = latest(() => app.call('blocks', Number.MAX_SAFE_INTEGER, MEASURED));
+	const transactions = latest(() => app.call('transactions', undefined, ROWS));
 
-	$effect(() => {
-		const height = app.status?.height;
-		if (height === undefined) return;
-		app.call('blocks', height + 1, limit).then((found) => (blocks = found), () => {});
+	const tps = $derived(activity.value ? activity.value.transactions / activity.value.window : 0);
+	const fullness = $derived.by(() => {
+		const sizes = (blocks.value ?? []).map(({ bytes }) => bytes);
+		const total = sizes.reduce((sum, size) => sum + size, 0);
+		return sizes.length && status ? total / sizes.length / status.maxBlockLen : 0;
 	});
 
 	async function search(event: SubmitEvent) {
 		event.preventDefault();
 		missing = false;
-		account = undefined;
 		const text = query.trim().toLowerCase();
 		if (/^[\d.,]+$/.test(text)) {
 			const height = Number(text.replace(/[.,]/g, ''));
 			if (await app.call('block', height)) return goto(`${resolve('/app/blok')}?n=${height}`);
 		} else if (/^[0-9a-f]{64}$/.test(text)) {
 			if (await app.call('transaction', text)) return goto(`${resolve('/app/transaksi')}?id=${text}`);
-			const block = blocks.find(({ id }) => id === text);
+			const all = await app.call('blocks', Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+			const block = all.find(({ id }) => id === text);
 			if (block) return goto(`${resolve('/app/blok')}?n=${block.height}`);
 		} else {
-			account = await app.call('account', text).catch(() => undefined);
-			if (account) return;
+			const account = await app.call('account', text).catch(() => undefined);
+			if (account) return goto(`${resolve('/app/alamat')}?a=${account.address}`);
 		}
 		missing = true;
 	}
+
+	/** Start of the minute with this index in the chart. */
+	const minute = (index: number) =>
+		formatClock((Math.floor(app.now / 60) - (MINUTES - 1 - index)) * 60);
 </script>
 
-<Page title={t().explore.title} tab="explore">
+{#snippet all(href: string)}<a class="all" {href}>{t().common.all}</a>{/snippet}
+
+<Page title={t().explore.title} tab="explore" wide>
 	<form role="search" onsubmit={search}>
 		<Icon name="search" />
 		<input
@@ -64,40 +82,71 @@
 		/>
 	</form>
 	<p class="error" role="status">{missing ? t().explore.notFound : ''}</p>
-	{#if account}
-		<Group title={t().explore.account}>
-			<div class="address"><AddressText address={account.address} /></div>
-			<Fact label={t().home.balance}>{formatAmount(account.balance)} KISI</Fact>
-			<Fact label={t().explore.sent}>{formatInteger(account.nonce)}</Fact>
-		</Group>
-	{/if}
-	{#if status}
+	{#if status && activity.value}
 		<Tiles
-			columns={3}
+			columns={2}
 			tiles={[
-				[formatInteger(status.height), t().explore.block],
-				[formatInteger(status.waiting), t().explore.waiting],
-				[formatCost(status.transferFee), t().explore.fee]
+				{
+					label: 'TPS',
+					value: formatDecimal(tps, 2),
+					note: t().explore.peak(formatDecimal(activity.value.peak / status.slotSeconds, 2))
+				},
+				{
+					label: t().explore.gasPrice,
+					value: formatGwei(activity.value.medianGasPrice),
+					note: t().explore.transferFee(formatCost(status.transferFee))
+				},
+				{
+					label: t().explore.latestBlock,
+					value: formatInteger(status.height),
+					note: status.height > 0 ? formatAgo(status.time, app.now) : undefined,
+					href: resolve('/app/jelajah/blok')
+				},
+				{
+					label: t().explore.waiting,
+					value: formatInteger(status.waiting),
+					note: t().explore.waitingNote
+				},
+				{
+					label: t().explore.fullness,
+					value: formatPercent(fullness),
+					note: t().explore.average(MEASURED)
+				},
+				{
+					label: t().validator.title,
+					value: formatInteger(activity.value.validators),
+					note: t().explore.seeValidators,
+					href: resolve('/app/validator')
+				}
 			]}
 		/>
+		<Bars
+			title={t().explore.perMinute}
+			values={activity.value.minutes}
+			name={minute}
+			describe={t().explore.transactions}
+			summary={t().explore.inMinutes(
+				formatInteger(activity.value.minutes.reduce((sum, count) => sum + count, 0)),
+				MINUTES
+			)}
+		/>
 	{/if}
-	{#if blocks.length > 0}
-		<Group title={t().explore.latest}>
-			{#each blocks as block (block.height)}
-				<a class="block numeric" href="{resolve('/app/blok')}?n={block.height}">
-					<Hexagon kind={block.mine ? 'm' : 'b'} size={15} />
-					<b>{formatInteger(block.height)}</b>
-					<span class="muted">{t().explore.transactions(block.transactions)}</span>
-					<span class="small muted ago">{formatAgo(block.time, app.now)}</span>
-				</a>
-			{/each}
-		</Group>
-		{#if blocks.length === limit}
-			<button class="button quiet" type="button" onclick={() => (limit += PAGE)}>
-				{t().explore.more}
-			</button>
-		{/if}
-	{:else}
+	{#if blocks.value?.length}
+		<div class="columns">
+			<Group title={t().explore.latestBlocks}>
+				{#snippet aside()}{@render all(resolve('/app/jelajah/blok'))}{/snippet}
+				{#each blocks.value.slice(0, ROWS) as block (block.height)}
+					<BlockRow {block} />
+				{/each}
+			</Group>
+			<Group title={t().explore.latestTransactions}>
+				{#snippet aside()}{@render all(resolve('/app/jelajah/transaksi'))}{/snippet}
+				{#each transactions.value ?? [] as tx (tx.id)}
+					<TransferRow {tx} />
+				{/each}
+			</Group>
+		</div>
+	{:else if blocks.value}
 		<p class="muted">{t().explore.empty}</p>
 	{/if}
 </Page>
@@ -122,25 +171,19 @@
 		display: none;
 	}
 
-	.address {
-		padding: 12px 0;
-	}
-
-	.block {
+	.columns {
 		display: grid;
-		grid-template-columns: 20px 1fr 1.2fr 1fr;
-		align-items: center;
-		gap: 8px;
-		min-height: 45px;
-		color: var(--text);
-		text-decoration: none;
+		gap: 14px 24px;
 	}
 
-	.block b {
-		font-weight: 600;
+	/* Without it, long rows would make a column wider than its share */
+	.columns > :global(*) {
+		min-width: 0;
 	}
 
-	.ago {
-		text-align: right;
+	@media (min-width: 860px) {
+		.columns {
+			grid-template-columns: 1fr 1fr;
+		}
 	}
 </style>

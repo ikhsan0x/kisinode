@@ -345,3 +345,64 @@ fn encrypts_connections_to_wss_addresses() {
     // A TLS handshake record that starts with a ClientHello
     assert_eq!((start[0], start[1], start[5]), (22, 3, 1));
 }
+
+#[test]
+fn the_benchmark_returns_the_coins_even_after_an_interruption() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    let source = succeed(dir, &["wallet", "create", "b.kisi"]);
+    let source = after(&source, "Alamat:").to_owned();
+    let init = ["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"];
+    succeed(dir, &[&init[..], &["--owner", &source]].concat());
+    std::fs::create_dir(dir.join("pc")).unwrap();
+    std::fs::copy(dir.join("net/genesis.json"), dir.join("pc/genesis.json")).unwrap();
+    let validator = ["net", "--wallet", "a.kisi", "--p2p", "127.0.0.1:0"];
+    let validator = Running::start_with(dir, &validator);
+    // As on the computer of a user: it relays, but produces no blocks
+    let node = Running::start_with(dir, &["pc", "--peer", &validator.p2p]);
+    wait_until("connected", || node.status().peers == 1);
+
+    let bench = ["bench", "--wallet", "b.kisi", "--node", &node.url];
+    let run = |extra: &[&str]| succeed(dir, &[&bench[..], extra].concat());
+    let balance = || {
+        let shown = succeed(dir, &["wallet", "show", "b.kisi", "--node", &node.url]);
+        let shown = after(&shown, "Saldo:").trim_end_matches(" KISI").to_owned();
+        shown.parse::<f64>().unwrap()
+    };
+    let output = run(&["--accounts", "45", "--rounds", "2"]);
+    assert!(output.contains("180 transaksi"), "{output}");
+    assert!(balance() > 999_998.0, "{output}");
+
+    // Stops while the new addresses hold the coins
+    let interrupted = [&bench[..], &["--accounts", "10", "--amount", "100"]].concat();
+    let mut interrupted = kisinode(dir, &interrupted)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("coins are out", || balance() < 999_100.0);
+    interrupted.kill().unwrap();
+    interrupted.wait().unwrap();
+    run(&["--collect"]);
+    assert!(balance() > 999_990.0);
+    let refused = fail(dir, &[&bench[..], &["--amount", "50000"]].concat());
+    assert!(refused.contains("saldo tidak cukup"), "{refused}");
+}
+
+#[test]
+fn joins_the_public_network_without_preparation() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    // Fails before it connects to anybody, because the API address is taken
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let join = ["join", "data", "--listen", &address];
+    assert!(fail(dir, &join).contains("tidak bisa memakai alamat"));
+    let genesis = std::fs::read_to_string(dir.join("data/genesis.json")).unwrap();
+    assert!(genesis.contains("\"chain_id\": 5474"));
+
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    succeed(dir, &["init", "other", "--wallet", "a.kisi"]);
+    let other = fail(dir, &["join", "other", "--listen", &address]);
+    assert!(other.contains("jaringan lain"), "{other}");
+}

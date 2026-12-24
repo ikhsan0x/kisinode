@@ -4,11 +4,22 @@ use anyhow::{Context, Result, anyhow, ensure};
 use kisi_chain::{genesis_file, hex};
 use kisi_core::{Address, Amount, Genesis, Rules, crypto::SecretKey, crypto::tagged_hash};
 use kisinode::{Explain, Node, SharedNode, Store, api, network, random, unix_time};
+use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use super::wallet;
 
 const GENESIS_FILE: &str = "genesis.json";
 const DATABASE_FILE: &str = "chain.sqlite";
+
+/// The public test network, exactly as the website uses it.
+const PUBLIC_NETWORK: &str = include_str!("../../../web/static/network.json");
+
+#[derive(Deserialize)]
+struct PublicNetwork {
+    genesis: Box<RawValue>,
+    nodes: Vec<String>,
+}
 
 /// Starting balance of the only account in a new test network.
 const INITIAL_BALANCE: &str = "1000000";
@@ -55,17 +66,43 @@ fn community_pool() -> Address {
     Address::from_bytes(*hash.first_chunk().expect("a hash has 32 bytes"))
 }
 
+/// Runs a node of the public test network, which needs no preparation.
+pub fn join(dir: &Path, listen: SocketAddr, mut network: network::Config) -> Result<()> {
+    let public: PublicNetwork = serde_json::from_str(PUBLIC_NETWORK)?;
+    let genesis = genesis_file::parse(public.genesis.get())?;
+    let path = dir.join(GENESIS_FILE);
+    if path.exists() {
+        ensure!(
+            read_genesis(&path)?.hash() == genesis.hash(),
+            "{} berisi jaringan lain. Pakai folder lain",
+            dir.display()
+        );
+    } else {
+        std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&path, public.genesis.get()))
+            .with_context(|| format!("tidak bisa menulis {}", path.display()))?;
+    }
+    for node in public.nodes {
+        if !network.peers.contains(&node) {
+            network.peers.push(node);
+        }
+    }
+    run(dir, None, listen, network)
+}
+
+fn read_genesis(path: &Path) -> Result<Genesis> {
+    let json = std::fs::read_to_string(path)
+        .with_context(|| format!("tidak bisa membaca {}", path.display()))?;
+    genesis_file::parse(&json).with_context(|| format!("isi {} salah", path.display()))
+}
+
 pub fn run(
     dir: &Path,
     wallet: Option<&Path>,
     listen: SocketAddr,
     network: network::Config,
 ) -> Result<()> {
-    let path = dir.join(GENESIS_FILE);
-    let json = std::fs::read_to_string(&path)
-        .with_context(|| format!("tidak bisa membaca {}", path.display()))?;
-    let genesis =
-        genesis_file::parse(&json).with_context(|| format!("isi {} salah", path.display()))?;
+    let genesis = read_genesis(&dir.join(GENESIS_FILE))?;
     let key = wallet.map(wallet::open).transpose()?.map(|a| a.into_key());
     let node = Node::with_store(genesis, Store::open(&dir.join(DATABASE_FILE))?)?;
     println!("Blok terbaru: {}", node.tip().height);

@@ -75,7 +75,20 @@ Aplikasi web utuh di Chromium 159, container yang sama, 24 Desember 2026. Node b
 - Yang diperbaiki: riwayat transaksi disusun ulang di setiap blok, tampilan diberi tahu di setiap pesan, dan state 1.000 blok ikut disimpan. Sekarang riwayat hanya disusun saat berubah, tampilan diberi tahu paling banyak 5 kali per detik, dan browser menyimpan state 100 blok.
 - Sisa waktunya terutama verifikasi tanda tangan: ±0,3 ms per transaksi.
 - Berkas WASM 1 MB, menjadi 272 KB setelah kompresi Brotli. `wasm-opt` hanya menghemat 0,1% setelah kompresi, jadi tidak dipakai.
+- Explorer dengan statistiknya tidak menambah waktu itu: menyusul rantai yang sama butuh 5,8 detik, dan halaman validator terbuka dalam 61 ms dengan 697 blok tersimpan.
 - Validator di server memakai ±8 MB memori saat diam. Puncaknya 70 MB, saat wallet dibuka.
+
+## Jaringan utuh
+
+`kisinode bench` di jaringan lokal dua node (validator dan satu node penerus), slot 1 detik, 24 Desember 2026. 300 alamat, 3 kali bolak-balik, 1.800 transaksi.
+
+| Arah | Transaksi per blok | Blok | Konfirmasi (median) |
+|---|---|---|---|
+| Ke alamat baru | 38 | 8 | 1,2-1,9 slot |
+| Balik, kiriman pertama dengan public key | 25 | 12 | 6,7 slot |
+| Balik, berikutnya | 38 | 8 | 3,9 slot |
+
+Semua blok penuh, jadi batasnya adalah ukuran blok. Dengan slot 6 detik itu berarti 6,3 TPS. Komputernya sendiri menandatangani ±2.500 dan memeriksa ±1.800 transaksi per detik.
 
 ## Kesimpulan sementara
 

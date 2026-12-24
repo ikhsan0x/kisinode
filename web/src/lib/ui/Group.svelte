@@ -36,7 +36,9 @@
 		font-weight: 600;
 	}
 
+	/* Rows show more if there is room for it */
 	.rows {
+		container-type: inline-size;
 		padding: 0 14px;
 		border-radius: 12px;
 		background: var(--panel);

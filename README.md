@@ -24,17 +24,32 @@ cargo install --locked wasm-bindgen-cli@0.2.130
 
 ### Ikut jaringan uji yang sudah berjalan
 
-Node ini menyimpan semua blok, tetapi tidak memproduksi blok. Butuh `jq`.
+Programnya bisa dipasang dengan Rust, atau diunduh dari halaman [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml): buka proses terbaru yang berhasil, lalu pilih `kisinode-Windows-X64`, `kisinode-Linux-X64`, atau `kisinode-macOS-ARM64`.
 
 ```bash
 cargo install --path node
-
-mkdir jaringan-publik
-curl -s https://kisinode.kevincode.space/network.json | jq .genesis > jaringan-publik/genesis.json
-kisinode run jaringan-publik --peer wss://node.kevincode.space --peer wss://node2.kevincode.space
+kisinode join
 ```
 
-Dengan Docker: `docker build -f deploy/Dockerfile -t kisinode .`, lalu `docker run kisinode join-network --peer wss://node.kevincode.space`.
+Node ini menyimpan semua blok di folder `kisinode-data`, tetapi tidak memproduksi blok. Dengan Docker: `docker build -f deploy/Dockerfile -t kisinode .`, lalu `docker run kisinode join-network`.
+
+### Mengukur jaringan
+
+Biarkan `kisinode join` berjalan, lalu di terminal lain:
+
+```bash
+kisinode wallet restore sumber.kisi        # ketik 24 kata wallet sumber
+kisinode bench --wallet sumber.kisi        # 50 alamat baru, 1 KISI, sekali bolak-balik
+```
+
+| Pilihan | Arti |
+|---|---|
+| `--accounts 200` | Jumlah alamat baru, paling banyak 1.000 |
+| `--rounds 5` | Berapa kali bolak-balik |
+| `--amount 2` | KISI untuk setiap alamat. Hampir semuanya kembali |
+| `--collect` | Hanya mengembalikan koin yang tertinggal |
+
+Jangan mengirim dari wallet yang sama selama pengukuran. Boleh dihentikan kapan saja dengan Ctrl+C, lalu jalankan `--collect`.
 
 ### Jaringan uji di komputer sendiri
 

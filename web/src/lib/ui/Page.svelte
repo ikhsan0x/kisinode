@@ -15,17 +15,19 @@
 		actions?: Snippet;
 		/** Stays at the bottom. */
 		footer?: Snippet;
+		/** Uses the whole width of large screens. */
+		wide?: boolean;
 		children: Snippet;
 	}
 
-	let { title, back, tab, header, actions, footer, children }: Props = $props();
+	let { title, back, tab, header, actions, footer, wide, children }: Props = $props();
 </script>
 
 <svelte:head>
 	<title>{title} · Kisinode</title>
 </svelte:head>
 
-<div class="page">
+<div class={['page', { wide }]}>
 	<header>
 		{#if back}
 			<a class="icon-button back" href={back} aria-label={t().common.back}>
@@ -47,6 +49,10 @@
 		max-width: 480px;
 		min-height: 100dvh;
 		margin: 0 auto;
+	}
+
+	.wide {
+		max-width: 1120px;
 	}
 
 	header {

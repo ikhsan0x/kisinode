@@ -1,6 +1,7 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -135,6 +136,11 @@ fn save(file: &Path, phrase: &SeedPhrase) -> Result<()> {
 
 /// Asks for the password and opens the first account of a wallet.
 pub fn open(file: &Path) -> Result<Account> {
+    Ok(Account::new(&open_phrase(file)?, 0, 0))
+}
+
+/// Asks for the password and returns the words that all accounts come from.
+pub fn open_phrase(file: &Path) -> Result<SeedPhrase> {
     let bytes =
         std::fs::read(file).with_context(|| format!("tidak bisa membaca {}", file.display()))?;
     let vault = Vault::decode(&bytes).map_err(explain_vault)?;
@@ -142,8 +148,7 @@ pub fn open(file: &Path) -> Result<Account> {
         Some(password) => password,
         None => prompt(&format!("Password {}: ", file.display()))?,
     };
-    let phrase = vault.open(&password).map_err(explain_vault)?;
-    Ok(Account::new(&phrase, 0, 0))
+    vault.open(&password).map_err(explain_vault)
 }
 
 fn password_from_environment() -> Option<Zeroizing<String>> {
@@ -214,12 +219,13 @@ fn send(file: &Path, to: &str, amount: &str, api: &Api) -> Result<()> {
 }
 
 impl Api {
-    fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        self.read(agent().get(format!("{}{path}", self.node)).call())
+    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.read(AGENT.get(format!("{}{path}", self.node)).call())
     }
 
-    fn submit(&self, tx: &Transaction) -> Result<String> {
-        let request = agent().post(format!("{}/transactions", self.node));
+    /// Returns the id of the transaction.
+    pub fn submit(&self, tx: &Transaction) -> Result<String> {
+        let request = AGENT.post(format!("{}/transactions", self.node));
         let submitted: Submitted = self.read(request.send(&tx.encode()[..]))?;
         Ok(submitted.id)
     }
@@ -239,11 +245,12 @@ impl Api {
     }
 }
 
-fn agent() -> ureq::Agent {
+/// Shared, so that many requests in a row use the same connection.
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
         // Errors carry a message in their body, so treat them as responses
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .into()
-}
+});

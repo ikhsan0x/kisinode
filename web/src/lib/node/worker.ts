@@ -219,6 +219,9 @@ const handlers: Handlers = {
 	block: (height) => JSON.parse(running().block(height)),
 	transaction: (id) => JSON.parse(running().transaction(id)),
 	account: (address) => JSON.parse(running().account(address)),
+	transactions: (address, limit) => JSON.parse(running().transactions(address, limit)),
+	activity: (minutes) => JSON.parse(running().activity(minutes, Date.now())),
+	validators: () => JSON.parse(running().validators(Date.now())),
 
 	connected: (peer, outgoing) =>
 		step((node, now, unix) => node.connected(peer, outgoing, now, unix)),

@@ -1,11 +1,12 @@
 use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
-    ChainView, Fee, Node, PoolError, Position, RecentStore, Storage, SubmitError, genesis_file,
-    hex, suggested_fee, transfer, transfer_gas, unhex,
+    ChainView, Fee, Node, OwnTransaction, PoolError, Position, RecentStore, Storage, SubmitError,
+    explorer::{BlockSummary, Explorer, gas_price, paid_fee, receiver},
+    genesis_file, hex, suggested_fee, transfer, transfer_gas, unhex,
 };
 use kisi_core::{
-    Action, Address, Amount, Transaction, TransactionBody,
+    Action, Address, Amount, TransactionBody,
     block::Block,
     crypto::Hash,
     ledger::InvalidTransaction,
@@ -30,6 +31,7 @@ const MAX_ROTATIONS: u32 = 32;
 pub struct WebNode {
     node: Node<RecentStore>,
     engine: Engine,
+    explorer: Explorer,
     address: Address,
     /// Result of the last call of `slots` and what it was made from.
     slots: Option<(SlotsInput, String)>,
@@ -63,6 +65,8 @@ struct Status {
     slot_seconds: u64,
     max_block_len: u32,
     gas_limit: u64,
+    /// Share of the fees that does not go to the proposer.
+    community_percent: u8,
     address: String,
     balance: String,
     /// Balance minus everything that waiting transactions may take.
@@ -81,6 +85,12 @@ struct BlockView {
     time: u64,
     transactions: usize,
     mine: bool,
+    proposer: String,
+    bytes: usize,
+    gas_used: u64,
+    base_fee: String,
+    /// Everything that the senders paid on top of the values.
+    fees: String,
 }
 
 #[derive(Serialize)]
@@ -95,6 +105,7 @@ struct BlockDetails {
     bytes: usize,
     gas_used: u64,
     base_fee: String,
+    fees: String,
     transactions: Vec<TransactionView>,
 }
 
@@ -110,7 +121,10 @@ struct TransactionView {
     from: String,
     to: Option<String>,
     value: String,
+    nonce: u64,
+    /// Both are only known once the transaction is in a block.
     fee: Option<String>,
+    gas_price: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -118,6 +132,44 @@ struct AccountView {
     address: String,
     balance: String,
     nonce: u64,
+    /// `validator`, `community` for the pool that gets a share of all fees, or
+    /// nothing.
+    role: Option<&'static str>,
+}
+
+/// See `kisi_chain::explorer::Activity`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivityView {
+    transactions: usize,
+    window: u64,
+    peak: usize,
+    median_gas_price: String,
+    minutes: Vec<usize>,
+    validators: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidatorView {
+    address: String,
+    blocks: usize,
+    transactions: usize,
+    earned: String,
+    /// Height and Unix time of its newest block.
+    newest: Option<(u64, u64)>,
+    /// Whether the current slot is its turn.
+    turn: bool,
+}
+
+/// Where a transaction was included.
+#[derive(Clone, Copy)]
+struct Place {
+    height: u64,
+    slot: u64,
+    base_fee: Amount,
+    /// Encoded size of the transaction.
+    len: usize,
 }
 
 #[wasm_bindgen]
@@ -153,6 +205,7 @@ impl WebNode {
         Ok(Self {
             node,
             engine,
+            explorer: Explorer::default(),
             address,
             slots: None,
         })
@@ -260,6 +313,7 @@ impl WebNode {
             slot_seconds: genesis.rules.slot_seconds,
             max_block_len: genesis.rules.max_block_len,
             gas_limit: genesis.rules.gas_limit,
+            community_percent: genesis.rules.community_percent,
             address: self.address.to_string(),
             balance: balance.to_string(),
             available: available.to_string(),
@@ -282,38 +336,101 @@ impl WebNode {
             height: self.node.tip().height,
             syncing: self.is_syncing(),
         };
-        // Reads whole blocks, while the page asks several times per second
+        // The page asks several times per second
         if let Some((_, slots)) = self.slots.as_ref().filter(|(last, _)| *last == input) {
             return Ok(slots.clone());
         }
-        let slots = self.read_slots(input)?;
+        self.explorer.update(&self.node).map_err(storage_error)?;
+        let slots = self.read_slots(input);
         self.slots = Some((input, slots.clone()));
         Ok(slots)
     }
 
     /// Blocks below `before`, newest first. Only those still on this device.
-    pub fn blocks(&self, before: f64, limit: usize) -> Result<String, JsError> {
-        let newest = self
-            .node
-            .tip()
-            .height
-            .min((before as u64).saturating_sub(1));
-        let blocks = (1..=newest).rev().take(limit);
-        let blocks = blocks.map_while(|height| self.node.store().block(height).transpose());
-        let blocks = blocks.map(|block| {
-            block.map(|block| BlockView {
-                height: block.header.height,
-                id: hex(&block.header.id()),
-                time: self.node.genesis().slot_time(block.header.slot),
-                transactions: block.transactions.len(),
-                mine: self.is_mine(&block),
-            })
+    pub fn blocks(&mut self, before: f64, limit: usize) -> Result<String, JsError> {
+        self.explorer.update(&self.node).map_err(storage_error)?;
+        let blocks = self.explorer.blocks().range(..before as u64).rev();
+        let blocks = blocks.take(limit).map(|(height, block)| BlockView {
+            height: *height,
+            id: hex(&block.id),
+            time: self.node.genesis().slot_time(block.slot),
+            transactions: block.transactions.len(),
+            mine: block.involves(self.address),
+            proposer: block.proposer.to_string(),
+            bytes: block.bytes,
+            gas_used: block.gas_used,
+            base_fee: block.base_fee.to_string(),
+            fees: block.fees.to_string(),
         });
-        json(
-            &blocks
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(storage_error)?,
-        )
+        json(&blocks.collect::<Vec<_>>())
+    }
+
+    /// The newest transactions in the blocks on this device, newest first. Only
+    /// those from or to `address`, if there is one.
+    pub fn transactions(
+        &mut self,
+        address: Option<String>,
+        limit: usize,
+    ) -> Result<String, JsError> {
+        let address = address.map(|text| wallet::parse_address(&text));
+        let address = address.transpose()?;
+        self.explorer.update(&self.node).map_err(storage_error)?;
+        let wanted = |summary: &BlockSummary| address.is_none_or(|a| summary.involves(a));
+        let blocks = self.explorer.blocks().iter().rev();
+        let mut found = Vec::new();
+        for (height, _) in blocks.filter(|(_, summary)| wanted(summary)) {
+            if found.len() >= limit {
+                break;
+            }
+            let block = self.node.store().block(*height).map_err(storage_error)?;
+            let transactions = block.map(|block| self.transactions_of(&block));
+            let transactions = transactions.into_iter().flatten().rev();
+            let mentions = |view: &TransactionView, address: Address| {
+                let address = address.to_string();
+                view.from == address || view.to.as_ref() == Some(&address)
+            };
+            found.extend(transactions.filter(|view| address.is_none_or(|a| mentions(view, a))));
+        }
+        found.truncate(limit);
+        json(&found)
+    }
+
+    /// How busy the network is. Counts the transactions of the last `minutes`.
+    pub fn activity(&mut self, minutes: usize, unix: f64) -> Result<String, JsError> {
+        self.explorer.update(&self.node).map_err(storage_error)?;
+        let genesis = self.node.genesis();
+        let now = (unix / 1_000.0) as u64;
+        let activity = self.explorer.activity(genesis, now, minutes);
+        let price = activity.median_gas_price;
+        json(&ActivityView {
+            transactions: activity.transactions,
+            window: activity.window,
+            peak: activity.peak,
+            median_gas_price: price.unwrap_or(self.node.base_fee()).to_string(),
+            minutes: activity.minutes,
+            validators: genesis.validators.len(),
+        })
+    }
+
+    /// In the order in which they take turns. Counts the blocks on this device.
+    pub fn validators(&mut self, unix: f64) -> Result<String, JsError> {
+        self.explorer.update(&self.node).map_err(storage_error)?;
+        let genesis = self.node.genesis();
+        let slot = genesis.slot_at((unix / 1_000.0) as u64).unwrap_or(0);
+        let turn = Address::from_first_key(genesis.proposer(slot));
+        let blocks = self.explorer.blocks();
+        let validators = self.explorer.validators(genesis).into_iter();
+        let validators = validators.map(|validator| ValidatorView {
+            address: validator.address.to_string(),
+            blocks: validator.blocks,
+            transactions: validator.transactions,
+            earned: validator.earned.to_string(),
+            newest: validator
+                .newest
+                .and_then(|height| Some((height, genesis.slot_time(blocks.get(&height)?.slot)))),
+            turn: validator.address == turn,
+        });
+        json(&validators.collect::<Vec<_>>())
     }
 
     /// `null` if the block is unknown or no longer on this device.
@@ -322,6 +439,7 @@ impl WebNode {
         let block = block.map_err(storage_error)?;
         json(&block.map(|block| {
             let header = &block.header;
+            let summary = BlockSummary::of(&block, &self.node.genesis().rules);
             BlockDetails {
                 height: header.height,
                 id: hex(&header.id()),
@@ -329,9 +447,10 @@ impl WebNode {
                 parent: hex(&header.parent),
                 state_root: hex(&header.state_root),
                 proposer: header.proposer.to_string(),
-                bytes: borsh_len(&block),
+                bytes: summary.bytes,
                 gas_used: header.gas_used,
                 base_fee: header.base_fee.to_string(),
+                fees: summary.fees.to_string(),
                 transactions: self.transactions_of(&block),
             }
         }))
@@ -344,12 +463,10 @@ impl WebNode {
         let waiting = kept.iter().rev().map(|tx| &tx.body);
         let waiting = waiting.filter(|body| node.waiting_transaction(&body.id()).is_some());
         let own = node.store().own_transactions().map_err(storage_error)?;
-        let included = own.iter().map(|own| {
-            let fee = own.fee(&node.genesis().rules);
-            let time = node.genesis().slot_time(own.slot);
-            describe(&own.body, Some((own.height, time)), fee)
-        });
-        let waiting = waiting.map(|body| describe(body, None, None));
+        let included = own
+            .iter()
+            .map(|own| self.describe(&own.body, Some(place_of(own))));
+        let waiting = waiting.map(|body| self.describe(body, None));
         json(&waiting.chain(included).collect::<Vec<_>>())
     }
 
@@ -365,10 +482,17 @@ impl WebNode {
     pub fn account(&self, address: &str) -> Result<String, JsError> {
         let address = wallet::parse_address(address)?;
         let account = self.node.account(address).map_err(storage_error)?;
+        let genesis = self.node.genesis();
+        let mut keys = genesis.validators.iter();
         json(&AccountView {
             address: address.to_string(),
             balance: account.balance.to_string(),
             nonce: account.nonce,
+            role: if keys.any(|key| Address::from_first_key(key) == address) {
+                Some("validator")
+            } else {
+                (address == genesis.community_pool).then_some("community")
+            },
         })
     }
 }
@@ -384,7 +508,7 @@ impl WebNode {
         Ok(output.into_iter().map(output_to_js).collect())
     }
 
-    fn read_slots(&self, input: SlotsInput) -> Result<String, JsError> {
+    fn read_slots(&self, input: SlotsInput) -> String {
         let SlotsInput { count, current, .. } = input;
         let first = (current + 1).saturating_sub(count.into());
         let unknown = if input.syncing {
@@ -392,20 +516,18 @@ impl WebNode {
         } else {
             u64::MAX
         };
-        let empty = |slot| if slot >= unknown { b'?' } else { b'-' };
-        let mut letters: Vec<u8> = (first..=current).map(empty).collect();
-        let mut height = input.height;
-        while let Some(block) = self.node.store().block(height).map_err(storage_error)? {
+        let empty = |slot| if slot >= unknown { '?' } else { '-' };
+        let mut letters: Vec<char> = (first..=current).map(empty).collect();
+        for block in self.explorer.blocks().values().rev() {
             // A block may be one slot ahead of this device's clock
-            let slot = block.header.slot.min(current);
+            let slot = block.slot.min(current);
             let Some(index) = slot.checked_sub(first) else {
                 break;
             };
-            let mine = self.is_mine(&block);
-            letters[index as usize] = if mine { b'm' } else { b'b' };
-            height -= 1;
+            let mine = block.involves(self.address);
+            letters[index as usize] = if mine { 'm' } else { 'b' };
         }
-        Ok(String::from_utf8(letters).expect("only ASCII letters"))
+        letters.into_iter().collect()
     }
 
     fn is_syncing(&self) -> bool {
@@ -433,35 +555,48 @@ impl WebNode {
             .ok_or_else(|| fail("other_wallet"))
     }
 
-    fn is_mine(&self, block: &Block) -> bool {
-        let mut bodies = block.transactions.iter().map(|tx| &tx.body);
-        bodies.any(|body| body.sender == self.address || receiver(body) == Some(self.address))
+    fn transactions_of(&self, block: &Block) -> Vec<TransactionView> {
+        let transactions = block.transactions.iter().map(|tx| {
+            let place = Place {
+                height: block.header.height,
+                slot: block.header.slot,
+                base_fee: block.header.base_fee,
+                len: tx.encode().len(),
+            };
+            self.describe(&tx.body, Some(place))
+        });
+        transactions.collect()
     }
 
-    fn transactions_of(&self, block: &Block) -> Vec<TransactionView> {
-        let place = (
-            block.header.height,
-            self.node.genesis().slot_time(block.header.slot),
-        );
-        let transactions = block.transactions.iter();
-        transactions
-            .map(|tx| describe(&tx.body, Some(place), None))
-            .collect()
+    fn describe(&self, body: &TransactionBody, place: Option<Place>) -> TransactionView {
+        let genesis = self.node.genesis();
+        let fee = place.and_then(|at| paid_fee(body, at.base_fee, at.len, &genesis.rules));
+        let price = place.and_then(|at| gas_price(body, at.base_fee));
+        TransactionView {
+            id: hex(&body.id()),
+            height: place.map(|at| at.height),
+            time: place.map(|at| genesis.slot_time(at.slot)),
+            kind: match &body.action {
+                Action::Call { .. } => "transfer",
+                Action::Create { .. } => "create",
+                Action::RotateKey { .. } => "rotate_key",
+            },
+            from: body.sender.to_string(),
+            to: receiver(body).map(|to| to.to_string()),
+            value: body.action.value().to_string(),
+            nonce: body.nonce,
+            fee: fee.map(|fee| fee.to_string()),
+            gas_price: price.map(|price| price.to_string()),
+        }
     }
 
     fn find_transaction(&self, id: &Hash) -> anyhow::Result<Option<TransactionView>> {
-        let genesis = self.node.genesis();
         let own = self.node.store().own_transactions()?;
         if let Some(own) = own.iter().find(|own| own.body.id() == *id) {
-            let place = (own.height, genesis.slot_time(own.slot));
-            return Ok(Some(describe(
-                &own.body,
-                Some(place),
-                own.fee(&genesis.rules),
-            )));
+            return Ok(Some(self.describe(&own.body, Some(place_of(own)))));
         }
         if let Some(tx) = self.node.waiting_transaction(id) {
-            return Ok(Some(describe(&tx.body, None, None)));
+            return Ok(Some(self.describe(&tx.body, None)));
         }
         for height in (1..=self.node.tip().height).rev() {
             let Some(block) = self.node.store().block(height)? else {
@@ -477,38 +612,13 @@ impl WebNode {
     }
 }
 
-fn receiver(body: &TransactionBody) -> Option<Address> {
-    match &body.action {
-        Action::Call { to, .. } => Some(*to),
-        Action::Create { .. } | Action::RotateKey { .. } => None,
+fn place_of(own: &OwnTransaction) -> Place {
+    Place {
+        height: own.height,
+        slot: own.slot,
+        base_fee: own.base_fee,
+        len: own.len as usize,
     }
-}
-
-/// `place` is the height of the block and its time.
-fn describe(
-    body: &TransactionBody,
-    place: Option<(u64, u64)>,
-    fee: Option<Amount>,
-) -> TransactionView {
-    TransactionView {
-        id: hex(&body.id()),
-        height: place.map(|(height, _)| height),
-        time: place.map(|(_, time)| time),
-        kind: match &body.action {
-            Action::Call { .. } => "transfer",
-            Action::Create { .. } => "create",
-            Action::RotateKey { .. } => "rotate_key",
-        },
-        from: body.sender.to_string(),
-        to: receiver(body).map(|to| to.to_string()),
-        value: body.action.value().to_string(),
-        fee: fee.map(|fee| fee.to_string()),
-    }
-}
-
-fn borsh_len(block: &Block) -> usize {
-    let transactions = block.transactions.iter().map(Transaction::encode);
-    kisi_core::block::BLOCK_OVERHEAD + transactions.map(|bytes| bytes.len()).sum::<usize>()
 }
 
 fn output_to_js(output: Output) -> Array {

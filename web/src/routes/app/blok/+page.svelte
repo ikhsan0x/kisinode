@@ -7,18 +7,19 @@
 		formatClock,
 		formatDay,
 		formatDecimal,
+		formatGwei,
 		formatInteger,
-		nameOf,
-		shortAddress,
 		shortId
 	} from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { BlockDetails } from '#lib/node/types.ts';
+	import AddressLink from '#lib/ui/AddressLink.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Page from '#lib/ui/Page.svelte';
+	import TransferRow from '#lib/ui/TransferRow.svelte';
 
 	const height = $derived(Number(page.url.searchParams.get('n')) || 0);
 	const newest = $derived(app.status?.height ?? 0);
@@ -44,15 +45,13 @@
 	{/if}
 {/snippet}
 
-<Page title={t().block.title(formatInteger(height))} back={resolve('/app/jelajah')} {actions}>
+<Page title={t().block.title(formatInteger(height))} back={resolve('/app/jelajah')} {actions} wide>
 	{#if block}
 		<Group title={t().block.summary}>
 			<Fact label={t().block.time}>
 				{formatDay(block.time, app.now)}, {formatClock(block.time, true)}
 			</Fact>
-			<Fact label={t().block.proposer}>
-				<CopyButton text={block.proposer} label={shortAddress(block.proposer)} />
-			</Fact>
+			<Fact label={t().block.proposer}><AddressLink address={block.proposer} copy /></Fact>
 			<Fact label={t().block.size}>
 				{t().block.sizeOf(
 					formatDecimal(block.bytes / 1000),
@@ -65,17 +64,12 @@
 					formatDecimal((app.status?.gasLimit ?? 0) / 1e6)
 				)}
 			</Fact>
-			<Fact label={t().block.baseFee}>{formatAmount(block.baseFee)} KISI</Fact>
+			<Fact label={t().block.baseFee}>{formatGwei(block.baseFee)}</Fact>
+			<Fact label={t().block.fees}>{formatAmount(block.fees)} KISI</Fact>
 		</Group>
 		<Group title={t().explore.transactions(block.transactions.length)}>
 			{#each block.transactions as tx (tx.id)}
-				<a class="transaction" href="{resolve('/app/transaksi')}?id={tx.id}">
-					<span>
-						{t().transaction.between(nameOf(tx.from), tx.to ? nameOf(tx.to) : '…')}
-						<span class="mono muted">{shortId(tx.id)}</span>
-					</span>
-					<b class="numeric">{formatAmount(tx.value)}</b>
-				</a>
+				<TransferRow {tx} />
 			{/each}
 		</Group>
 		<Group title={t().block.proof}>
@@ -91,24 +85,3 @@
 		<p class="muted">{t().block.gone}</p>
 	{/if}
 </Page>
-
-<style>
-	.transaction {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		min-height: 54px;
-		color: var(--text);
-		text-decoration: none;
-	}
-
-	.mono {
-		display: block;
-		font-size: 13px;
-	}
-
-	b {
-		font-weight: 600;
-	}
-</style>

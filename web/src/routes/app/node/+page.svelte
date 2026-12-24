@@ -41,10 +41,13 @@
 		<Tiles
 			columns={2}
 			tiles={[
-				[formatInteger(status.height), t().node.latest],
-				[formatInteger(Math.max(0, status.height - status.firstBlock + 1)), t().node.kept],
-				[formatDuration(app.now - app.startedAt), t().node.running],
-				[t().node.roleValue, t().node.role]
+				{ value: formatInteger(status.height), label: t().node.latest },
+				{
+					value: formatInteger(Math.max(0, status.height - status.firstBlock + 1)),
+					label: t().node.kept
+				},
+				{ value: formatDuration(app.now - app.startedAt), label: t().node.running },
+				{ value: t().node.roleValue, label: t().node.role, href: resolve('/app/validator') }
 			]}
 		/>
 	{/if}

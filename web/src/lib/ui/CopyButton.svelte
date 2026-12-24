@@ -2,7 +2,14 @@
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import Icon from './Icon.svelte';
 
-	let { text, label }: { text: string; label: string } = $props();
+	interface Props {
+		text: string;
+		label: string;
+		/** Shows only the icon, because the text is right next to it. */
+		bare?: boolean;
+	}
+
+	let { text, label, bare = false }: Props = $props();
 	let copied = $state(false);
 	let timer: ReturnType<typeof setTimeout>;
 
@@ -15,7 +22,7 @@
 </script>
 
 <button type="button" aria-label="{t().common.copy}: {label}" onclick={copy}>
-	<span class="mono">{label}</span>
+	{#if !bare}<span class="mono">{label}</span>{/if}
 	<Icon name={copied ? 'check' : 'copy'} size={16} />
 	<span class="status" role="status">{copied ? t().common.copied : ''}</span>
 </button>

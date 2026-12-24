@@ -3,10 +3,9 @@ use std::collections::{BTreeMap, btree_map::Range};
 use anyhow::{Context, Result};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_core::{
-    Action, Address, Amount, Rules, Transaction, TransactionBody,
+    Action, Address, Amount, Transaction, TransactionBody,
     block::{Block, Header},
     crypto::{Hash, Signature},
-    ledger::intrinsic_gas,
     state::{StateStore, StateUpdate},
 };
 
@@ -70,16 +69,6 @@ pub struct OwnTransaction {
     /// Encoded size, which decides the fee.
     pub len: u32,
     pub body: TransactionBody,
-}
-
-impl OwnTransaction {
-    /// What the sender has paid on top of the value.
-    pub fn fee(&self, rules: &Rules) -> Option<Amount> {
-        let above_base = self.body.max_fee_per_gas.checked_sub(self.base_fee)?;
-        let tip = self.body.max_tip_per_gas.min(above_base);
-        let price = self.base_fee.checked_add(tip)?;
-        price.checked_mul(intrinsic_gas(rules, self.len as usize))
-    }
 }
 
 impl RecentStore {

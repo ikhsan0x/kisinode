@@ -36,9 +36,18 @@ export function formatInteger(value: number | string): string {
 	return String(value).replace(/\B(?=(\d{3})+$)/g, separator);
 }
 
-/** With one decimal, for sizes and shares. */
-export function formatDecimal(value: number): string {
-	return value.toFixed(1).replace(/\.0$/, '').replace('.', settings.stored.decimal);
+/** For sizes and shares. Leaves out zeros at the end. */
+export function formatDecimal(value: number, digits = 1): string {
+	return String(Number(value.toFixed(digits))).replace('.', settings.stored.decimal);
+}
+
+export function formatPercent(share: number): string {
+	return `${Math.round(share * 100)}%`;
+}
+
+/** A price per gas. In KISI it would be nothing but zeros. */
+export function formatGwei(price: string): string {
+	return `${formatDecimal(Number(toUnits(price) / 10_000_000n) / 100, 2)} Gwei`;
 }
 
 /** What the user typed as a plain amount, or `null` if it is not complete. */
@@ -59,8 +68,8 @@ export function nameOf(address: string): string {
 	return settings.nameOf(address) ?? shortAddress(address);
 }
 
-export function shortId(id: string): string {
-	return `${id.slice(0, 8)}…${id.slice(-4)}`;
+export function shortId(id: string, start = 8): string {
+	return `${id.slice(0, start)}…${id.slice(-4)}`;
 }
 
 const locale = () => (settings.language === 'en' ? 'en-GB' : 'id-ID');

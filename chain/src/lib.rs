@@ -4,6 +4,7 @@
 //! they keep the data, see [`Storage`]. Like `kisi-core` and `kisi-net`, this
 //! crate reads no clock and no random numbers, and opens no files.
 
+pub mod explorer;
 pub mod genesis_file;
 mod mempool;
 mod node;

@@ -436,10 +436,22 @@ Node web harus bisa sinkron ulang jika IndexedDB terhapus. Ini kejadian biasa: S
 
 ## 17. Explorer dan full node
 
-- Explorer internal: di web (SvelteKit) dan APK, membaca data lokal
+- Explorer internal: di web (SvelteKit) dan APK, membaca data lokal. Berisi TPS, median harga gas, isi blok, transaksi per menit, blok dan transaksi terbaru, halaman alamat, dan halaman validator. Semua dihitung dari blok yang tersimpan di perangkat, jadi di browser hanya mencakup blok terbaru
+- **Arti angkanya.** TPS dihitung dari slot yang sudah selesai dalam 60 detik terakhir. Median harga gas (biaya dasar + tip) diambil dari ±100 transaksi terakhir, dan ditulis dalam Gwei: 1 Gwei = 0,000000001 KISI
+- **Halaman validator** menampilkan daftar dari genesis: blok, transaksi, dan biaya yang diterima. Blok hanya dibuat jika ada transaksi, jadi tidak ada angka "slot terlewat" sebelum Tahap 4
 - Explorer publik: `/explorer`, data dari indexer D1 atau full node
 - Full node: program Rust terpisah (`node/`, perintah `kisinode`) yang memakai `core/`. Menyimpan semua blok, dan state 1.000 blok terakhir
 - API lokal: HTTP + JSON di `127.0.0.1:5474`. Nominal selalu string
+- `kisinode join` ikut jaringan uji publik tanpa persiapan, karena genesis dan alamat node sudah ada di dalam program (dari `web/static/network.json`)
+
+### Benchmark jaringan
+
+`kisinode bench` mengukur jaringan yang sedang berjalan: dari satu alamat sumber ke banyak alamat baru, lalu balik lagi.
+
+- Alamat barunya diturunkan dari 24 kata wallet sumber, mulai nomor akun 1.000.000. Karena itu koin tidak bisa hilang: `--collect` menemukan dan mengembalikan sisa dari pengujian yang terputus.
+- Batasnya sudah pasti dari aturan jaringan: 38 transfer per blok, atau 6,3 TPS. Kiriman pertama tiap alamat baru membawa public key, jadi hanya 25 per blok. Benchmark memastikan jaringan benar-benar mencapainya.
+- Blok penuh menaikkan biaya dasar sampai 1/8 per blok. Di uji lokal, 52 blok penuh berturut-turut menaikkannya dari 1 ke 358 Gwei. Ini perilaku yang benar, dan turun lagi setelah sepi.
+- Setiap alamat baru menambah ±1,4 KB state di semua node untuk selamanya. Untuk pengukuran lama, naikkan `--rounds`, bukan `--accounts`.
 - VPS tidak wajib di awal: pengembangan dengan 2 browser + 1 HP, testnet kecil dengan PC, testnet publik dengan VPS
 
 ## 18. Struktur repo

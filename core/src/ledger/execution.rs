@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{BlockError, encode_account, fees::intrinsic_gas, next_base_fee, overflow};
+use super::{BlockError, encode_account, intrinsic_gas, next_base_fee, overflow, split_fees};
 use crate::{
     Action, Address, Amount, Genesis, Transaction, TransactionError,
     block::{BLOCK_OVERHEAD, Header, transactions_root, witness_root},
@@ -205,10 +205,8 @@ impl<'a, S: StateStore> Execution<'a, S> {
         mut self,
         transactions: &[Transaction],
     ) -> Result<(Header, StateUpdate), BlockError> {
-        let percent = u64::from(self.genesis.rules.community_percent);
-        let community =
-            Amount::from_units(self.fees.checked_mul(percent).ok_or_else(overflow)?.units() / 100);
-        let proposer_share = self.fees.checked_sub(community).ok_or_else(overflow)?;
+        let (community, proposer_share) =
+            split_fees(&self.genesis.rules, self.fees).ok_or_else(overflow)?;
         // One after the other, in case both are the same account
         self.credit(self.genesis.community_pool, community)?;
         self.credit(self.proposer, proposer_share)?;

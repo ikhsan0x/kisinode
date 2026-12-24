@@ -201,7 +201,7 @@ class Person {
 				localStorage.setItem('kisinode-settings', JSON.stringify({ ...stored, ...change }));
 			}, change);
 			for (const path of PAGES) {
-				await this.open(path.replace('ID', id));
+				await this.open(path.replace('ID', id).replace('ADDRESS', this.address));
 				await page.locator('main').waitFor();
 				await page.waitForTimeout(150);
 				const wide = await page.evaluate(() =>
@@ -214,6 +214,34 @@ class Person {
 			}
 		}
 		await page.evaluate(() => localStorage.removeItem('kisinode-settings'));
+		await this.home();
+	}
+
+	/** Follows the links from the explorer. `validator` made all the blocks. */
+	async checkExplorer(validator) {
+		const { page } = this;
+		const tile = (label) => page.locator('main a, main li').filter({ hasText: label }).first();
+		// 100 from the validator, 25.5 to Budi and 0.5 back
+		await page.getByText('3 dalam 30 menit').waitFor();
+		assert.match(await tile('Median harga gas').innerText(), /1,1 Gwei/);
+		await tile('Validator').click();
+		await page.getByText('Gilirannya sekarang').waitFor();
+		assert.match(await page.locator('main').innerText(), /Blok dibuat\s*3 \(100%\)/);
+		await page.locator(`a[href$='${validator}']`).click();
+		await page.locator(`[data-address=${validator}]`).waitFor();
+		// Sent 100 and earned most of the fees
+		await page.getByText('100 KISI').waitFor();
+		await page.getByRole('link', { name: 'Validator' }).waitFor();
+		await this.open('jelajah');
+		const search = page.getByRole('searchbox');
+		await search.fill(this.address);
+		await search.press('Enter');
+		await page.locator(`[data-address=${this.address}]`).waitFor();
+		assert.equal(await page.locator('.row .main').count(), 3);
+		await this.open('jelajah');
+		await search.fill('kisi1salah');
+		await search.press('Enter');
+		await page.getByText('Tidak ditemukan').waitFor();
 		await this.home();
 	}
 
@@ -236,9 +264,10 @@ class Person {
 	}
 }
 
-/** Every page of the app, with a block and a transaction that exist. */
+/** Every page of the app, with things that exist. */
 const PAGES = [
 	'', 'kirim', 'terima', 'riwayat', 'transaksi?id=ID', 'peta', 'node', 'jelajah', 'blok?n=2',
+	'jelajah/blok', 'jelajah/transaksi', 'alamat?a=ADDRESS', 'validator',
 	'setelan', 'setelan/kata', 'setelan/keamanan', 'setelan/kontak', 'setelan/bahasa',
 	'setelan/notifikasi', 'setelan/bantuan', 'setelan/tentang'
 ];
@@ -348,8 +377,9 @@ async function main() {
 		await ani.home();
 		await ani.balance('74,9987');
 		await ani.page.getByRole('link', { name: 'Jelajah' }).click();
-		await ani.page.getByRole('link', { name: /^3 / }).waitFor();
+		await ani.page.getByRole('link', { name: '3', exact: true }).waitFor();
 		await ani.picture('jelajah');
+		await ani.checkExplorer(rich);
 		log('Ani still has everything after reloading without a server');
 
 		// A new device with the same words, and Ani as the only source

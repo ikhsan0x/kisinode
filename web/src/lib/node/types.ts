@@ -16,6 +16,8 @@ export interface Status {
 	slotSeconds: number;
 	maxBlockLen: number;
 	gasLimit: number;
+	/** Share of the fees that does not go to the proposer. */
+	communityPercent: number;
 	address: string;
 	balance: string;
 	available: string;
@@ -29,6 +31,13 @@ export interface BlockView {
 	time: number;
 	transactions: number;
 	mine: boolean;
+	proposer: string;
+	bytes: number;
+	gasUsed: number;
+	/** Per gas. */
+	baseFee: string;
+	/** Everything that the senders paid on top of the values. */
+	fees: string;
 }
 
 export interface TransactionView {
@@ -40,7 +49,10 @@ export interface TransactionView {
 	from: string;
 	to: string | null;
 	value: string;
+	nonce: number;
+	/** Both are only known once the transaction is in a block. */
 	fee: string | null;
+	gasPrice: string | null;
 }
 
 export interface BlockDetails {
@@ -53,6 +65,7 @@ export interface BlockDetails {
 	bytes: number;
 	gasUsed: number;
 	baseFee: string;
+	fees: string;
 	transactions: TransactionView[];
 }
 
@@ -60,6 +73,34 @@ export interface AccountView {
 	address: string;
 	balance: string;
 	nonce: number;
+	/** `community` is the pool that gets a share of all fees. */
+	role: 'validator' | 'community' | null;
+}
+
+/** How busy the network is. */
+export interface ActivityView {
+	/** Transactions in the last `window` seconds. */
+	transactions: number;
+	window: number;
+	/** Most transactions in one block. */
+	peak: number;
+	/** Per gas. */
+	medianGasPrice: string;
+	/** Transactions per minute of the clock. The last one is not over yet. */
+	minutes: number[];
+	validators: number;
+}
+
+/** Counts only the blocks on this device. */
+export interface ValidatorView {
+	address: string;
+	blocks: number;
+	transactions: number;
+	earned: string;
+	/** Height and Unix time of its newest block. */
+	newest: [height: number, time: number] | null;
+	/** Whether the current slot is its turn. */
+	turn: boolean;
 }
 
 /** What the page can ask the worker to do. Every call may fail with a code. */
@@ -84,6 +125,10 @@ export interface NodeApi {
 	block(height: number): BlockDetails | null;
 	transaction(id: string): TransactionView | null;
 	account(address: string): AccountView;
+	/** The newest ones, or the newest from or to an address. */
+	transactions(address: string | undefined, limit: number): TransactionView[];
+	activity(minutes: number): ActivityView;
+	validators(): ValidatorView[];
 
 	connected(peer: number, outgoing: boolean): void;
 	received(peer: number, message: Uint8Array): void;
