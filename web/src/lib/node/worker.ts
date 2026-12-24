@@ -1,0 +1,225 @@
+/**
+ * Runs the node. Checking signatures and opening the wallet block the thread for
+ * a while, so none of it may happen where the page is drawn.
+ */
+import init, {
+	WebNode,
+	checkAddress,
+	checkPhrase,
+	newPhrase,
+	openPhrase,
+	phraseAddress,
+	sealPhrase,
+	suggestWords
+} from '../wasm/kisi';
+import { Storage, type Entry, type StoredWallet } from './storage';
+import type { NodeApi, NodeMethod, Request, Status, TransactionView, WorkerEvent } from './types';
+
+const TICK_MS = 200;
+/** Slots that the page may show. */
+const SLOTS = 78;
+
+type Output = [peer: number, action: Uint8Array<ArrayBuffer> | string][];
+
+let genesis = '';
+let storage: Storage;
+let wallet: StoredWallet | undefined;
+let node: WebNode | undefined;
+let ticker: ReturnType<typeof setInterval> | undefined;
+
+const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+
+function post(event: WorkerEvent, transfer: Transferable[] = []): void {
+	postMessage(event, { transfer });
+}
+
+/** Errors from Rust carry a code. Anything else is a bug or a full disk. */
+function codeOf(error: unknown): string {
+	const message = error instanceof Error ? error.message : '';
+	return /^[a-z_]+(:\d+)?$/.test(message) ? message : 'unexpected';
+}
+
+// --- Storage ----------------------------------------------------------------
+
+let writing: Promise<void> | undefined;
+let writable = true;
+
+/** Writes until nothing is left. Changes that pile up meanwhile go together. */
+function save(): Promise<void> {
+	// `finally` runs later even if there is nothing to write. Clearing the variable
+	// inside `write` could happen before it is set, and nothing would be saved again
+	writing ??= write().finally(() => (writing = undefined));
+	return writing;
+}
+
+async function write(): Promise<void> {
+	try {
+		while (node && writable) {
+			const changes = node.takeChanges() as Entry[];
+			if (changes.length === 0) return;
+			await storage.writeChain(changes);
+		}
+	} catch (error) {
+		// Later changes would not fit to what is on the disk, so stop for good.
+		// What it holds is older, but complete
+		console.error(error);
+		writable = false;
+		post({ type: 'storage-failed' });
+	}
+}
+
+// --- Node -------------------------------------------------------------------
+
+async function start(address: string): Promise<void> {
+	const create = async () => new WebNode(genesis, address, await storage.chain(), random(16));
+	try {
+		node = await create();
+	} catch (error) {
+		if (codeOf(error) !== 'damaged') throw error;
+		// Unusable, or from an earlier network. Others still have the chain
+		console.error('Starting over, because the stored chain is unusable');
+		await storage.clearChain();
+		node = await create();
+	}
+	step((node, now, unix) => node.tick(now, unix));
+	ticker = setInterval(() => step((node, now, unix) => node.tick(now, unix)), TICK_MS);
+}
+
+function stop(): void {
+	clearInterval(ticker);
+	node?.free();
+	node = undefined;
+	lastState = lastHistory = '';
+}
+
+function step(action: (node: WebNode, now: number, unix: number) => unknown[]): void {
+	if (!node) return;
+	try {
+		for (const [peer, what] of action(node, performance.now(), Date.now()) as Output) {
+			if (typeof what === 'string') post({ type: 'drop', peer, reason: what });
+			else post({ type: 'send', peer, message: what }, [what.buffer]);
+		}
+		report();
+	} catch (error) {
+		console.error(error);
+		stop();
+		post({ type: 'crashed', code: codeOf(error) });
+		return;
+	}
+	void save();
+}
+
+let lastState = '';
+let lastHistory = '';
+
+/** Tells the page what has changed, if anything. */
+function report(): void {
+	if (!node) return;
+	const status = node.status();
+	const slots = node.slots(SLOTS, Date.now());
+	if (status + slots === lastState) return;
+	lastState = status + slots;
+	const parsed = JSON.parse(status) as Status;
+	// Can be long, and changes only with blocks and waiting transactions
+	const version = `${parsed.height}/${parsed.waiting}/${parsed.available}`;
+	const history =
+		version === lastHistory ? undefined : (JSON.parse(node.history()) as TransactionView[]);
+	lastHistory = version;
+	post({ type: 'state', status: parsed, slots, history });
+}
+
+function running(): WebNode {
+	if (!node) throw new Error('not_running');
+	return node;
+}
+
+function vault(): Uint8Array {
+	if (!wallet) throw new Error('not_running');
+	return wallet.vault;
+}
+
+async function store(words: string, password: string): Promise<StoredWallet> {
+	const stored = {
+		address: phraseAddress(words),
+		vault: sealPhrase(words, password, random(40))
+	};
+	await storage.saveWallet(stored);
+	return stored;
+}
+
+type Handlers = {
+	[M in NodeMethod]: (
+		...args: Parameters<NodeApi[M]>
+	) => ReturnType<NodeApi[M]> | Promise<ReturnType<NodeApi[M]>>;
+};
+
+const handlers: Handlers = {
+	async open(json) {
+		genesis = json;
+		await init();
+		storage = await Storage.open();
+		wallet = await storage.wallet();
+		if (wallet) await start(wallet.address);
+		return wallet?.address ?? null;
+	},
+
+	newPhrase: () => newPhrase(random(32)),
+	checkPhrase: (words) => checkPhrase(words),
+	suggestWords: (prefix) => suggestWords(prefix, 4),
+
+	async createWallet(words, password) {
+		if (wallet) throw new Error('wallet_exists');
+		wallet = await store(words, password);
+		await start(wallet.address);
+		return wallet.address;
+	},
+
+	revealPhrase: (password) => openPhrase(vault(), password),
+
+	async changePassword(old, password) {
+		wallet = await store(openPhrase(vault(), old), password);
+	},
+
+	exportWallet: () => vault(),
+
+	async deleteWallet() {
+		stop();
+		await writing;
+		await storage.clear();
+		wallet = undefined;
+	},
+
+	checkAddress: (address) => checkAddress(address),
+
+	async send(password, to, amount) {
+		const id = running().send(vault(), password, to, amount, random(32));
+		// On the disk before the user is told, or closing the tab would lose it
+		step((node, now, unix) => node.tick(now, unix));
+		await writing;
+		return id;
+	},
+
+	blocks: (before, limit) => JSON.parse(running().blocks(before, limit)),
+	block: (height) => JSON.parse(running().block(height)),
+	transaction: (id) => JSON.parse(running().transaction(id)),
+	account: (address) => JSON.parse(running().account(address)),
+
+	connected: (peer, outgoing) =>
+		step((node, now, unix) => node.connected(peer, outgoing, now, unix)),
+	received: (peer, message) => step((node, now, unix) => node.received(peer, message, now, unix)),
+	disconnected: (peer) => step((node, now, unix) => node.disconnected(peer, now, unix))
+};
+
+addEventListener('message', async ({ data }: MessageEvent<Request>) => {
+	const { id, method, args } = data;
+	try {
+		// The compiler cannot see that a method and its arguments belong together
+		const handler = handlers[method] as (...args: unknown[]) => unknown;
+		const result = await handler(...args);
+		if (id !== undefined) post({ type: 'answer', id, result });
+	} catch (error) {
+		const code = codeOf(error);
+		if (code === 'unexpected') console.error(error);
+		if (id !== undefined) post({ type: 'failed', id, code });
+	}
+});

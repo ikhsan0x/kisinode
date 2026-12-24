@@ -1,0 +1,86 @@
+<script lang="ts">
+	import { resolve } from '$app/paths';
+	import { app } from '#lib/app.svelte.ts';
+	import { t } from '#lib/i18n/index.svelte.ts';
+	import { settings } from '#lib/settings.svelte.ts';
+	import Choice from '#lib/ui/Choice.svelte';
+	import Group from '#lib/ui/Group.svelte';
+	import Icon from '#lib/ui/Icon.svelte';
+	import Page from '#lib/ui/Page.svelte';
+	import Row from '#lib/ui/Row.svelte';
+	import Switch from '#lib/ui/Switch.svelte';
+
+	const stored = $derived(settings.stored);
+	const notifies = $derived(stored.notifyReceived || stored.notifyIncluded);
+</script>
+
+{#snippet map()}
+	<Switch on={stored.onMap} label={t().settings.onMap} onchange={(on) => app.setOnMap(on)} />
+{/snippet}
+
+<Page title={t().settings.title} back={resolve('/app')}>
+	<Group title={t().settings.wallet}>
+		<Row icon="key" label={t().settings.words} href={resolve('/app/setelan/kata')} />
+		<Row icon="lock" label={t().settings.security} href={resolve('/app/setelan/keamanan')} />
+		<Row
+			icon="people"
+			label={t().settings.contacts}
+			value={String(stored.contacts.length)}
+			href={resolve('/app/setelan/kontak')}
+		/>
+	</Group>
+	<Group title={t().settings.look}>
+		<div class="theme">
+			<span><span class="muted"><Icon name="moon" /></span>{t().settings.theme}</span>
+			<Choice
+				label={t().settings.theme}
+				value={stored.theme}
+				onchange={(theme) => settings.set({ theme })}
+				options={[
+					{ value: 'dark', label: t().settings.dark },
+					{ value: 'light', label: t().settings.light },
+					{ value: 'system', label: t().settings.system }
+				]}
+			/>
+		</div>
+		<Row
+			icon="globe"
+			label={t().settings.language}
+			value={t().settings.languageName}
+			href={resolve('/app/setelan/bahasa')}
+		/>
+		<Row
+			icon="bell"
+			label={t().settings.notifications}
+			value={notifies ? t().settings.on : t().settings.off}
+			href={resolve('/app/setelan/notifikasi')}
+		/>
+	</Group>
+	<Group title={t().settings.node}>
+		<Row icon="pin" label={t().settings.onMap} note={t().settings.onMapNote} end={map} />
+	</Group>
+	<Group title={t().settings.app}>
+		<Row icon="help" label={t().settings.help} href={resolve('/app/setelan/bantuan')} />
+		<Row icon="info" label={t().settings.about} href={resolve('/app/setelan/tentang')} />
+	</Group>
+</Page>
+
+<style>
+	.theme {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 0;
+	}
+
+	.theme > span {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		font-weight: 500;
+	}
+
+	.muted {
+		display: flex;
+	}
+</style>

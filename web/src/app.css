@@ -1,60 +1,238 @@
+@import '@fontsource-variable/atkinson-hyperlegible-next';
+@import '@fontsource-variable/atkinson-hyperlegible-mono';
+
+/* Colors are recorded in section 19 of docs/PLAN.md */
 :root {
 	color-scheme: dark;
-	--navy: #0b1020;
+	--ground: #0b1020;
 	--panel: #141b31;
-	--line: #2a3454;
+	--cell: #1f2945;
+	--line: #27314f;
+	--edge: #7683a8;
 	--text: #e8ecf8;
 	--muted: #a3adc8;
-	--teal: #2ee6c5;
-	--violet: #7c6cff;
-	font-family: system-ui, sans-serif;
-	line-height: 1.6;
-	background: var(--navy);
+	--accent: #2ee6c5;
+	--fill: #2ee6c5;
+	--on-fill: #0b1020;
+	--block: #2ee6c5;
+	--mine: #7c6cff;
+	--on: #17a08c;
+	--red: #ffa3a3;
+	--land: #26314f;
+	--scrim: rgb(4 7 16 / 0.66);
+	--mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
+	font-family: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
+	font-size: 15px;
+	line-height: 1.4;
+	background: var(--ground);
 	color: var(--text);
+	-webkit-text-size-adjust: 100%;
+}
+
+:root[data-theme='light'] {
+	color-scheme: light;
+	--ground: #f3f5fb;
+	--panel: #ffffff;
+	--cell: #e6eaf5;
+	--line: #dde2ef;
+	--edge: #76819f;
+	--text: #0b1020;
+	--muted: #535e7c;
+	--accent: #08705f;
+	--fill: #0a7a68;
+	--on-fill: #ffffff;
+	--block: #0e9f86;
+	--mine: #6554f0;
+	--on: #0a7a68;
+	--red: #b3261e;
+	--land: #cbd3e6;
+	--scrim: rgb(11 16 32 / 0.45);
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
 }
 
 body {
 	margin: 0;
 }
 
-main {
-	max-width: 42rem;
-	margin: 0 auto;
-	padding: 2rem 1.25rem 4rem;
+h1,
+h2,
+p,
+ul,
+ol,
+dl,
+dd {
+	margin: 0;
+	padding: 0;
 }
 
-h1 {
-	line-height: 1.2;
-	text-wrap: balance;
+ul,
+ol {
+	list-style: none;
+}
+
+p {
+	text-wrap: pretty;
 }
 
 a {
-	color: var(--teal);
+	color: var(--accent);
+}
+
+button,
+input,
+textarea {
+	font: inherit;
+	color: inherit;
+}
+
+button {
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+}
+
+button:disabled {
+	cursor: not-allowed;
+}
+
+input::placeholder {
+	color: var(--muted);
+	opacity: 1;
+}
+
+:focus-visible {
+	outline: 2px solid var(--text);
+	outline-offset: 2px;
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.small {
+	font-size: 13px;
+}
+
+.mono {
+	font-family: var(--mono);
+	font-size: 14px;
+}
+
+.numeric {
+	font-variant-numeric: tabular-nums;
+}
+
+.error {
+	color: var(--red);
+}
+
+.card {
+	padding: 14px;
+	border-radius: 12px;
+	background: var(--panel);
+}
+
+.stack {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
 }
 
 .button {
-	display: inline-block;
-	min-height: 2.75rem;
-	box-sizing: border-box;
-	padding: 0.6rem 1.25rem;
-	border: 0;
-	border-radius: 0.5rem;
-	background: var(--teal);
-	color: var(--navy);
-	font: inherit;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	width: 100%;
+	min-height: 48px;
+	padding: 0 16px;
+	border-radius: 12px;
+	background: var(--fill);
+	color: var(--on-fill);
+	font-size: 16px;
 	font-weight: 600;
 	text-decoration: none;
-	cursor: pointer;
-	touch-action: manipulation;
+}
+
+.button.quiet {
+	background: var(--cell);
+	color: var(--text);
+}
+
+.button.danger {
+	border: 1px solid var(--red);
+	background: none;
+	color: var(--red);
 }
 
 .button:disabled {
 	background: var(--line);
 	color: var(--muted);
-	cursor: default;
 }
 
-:focus-visible {
-	outline: 3px solid var(--violet);
-	outline-offset: 3px;
+.icon-button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 44px;
+	height: 44px;
+	color: var(--text);
+}
+
+.field {
+	width: 100%;
+	min-height: 48px;
+	padding: 0 14px;
+	border: 1px solid var(--edge);
+	border-radius: 12px;
+	background: var(--panel);
+	/* Below 16 px, phones zoom in when a field gets the focus */
+	font-size: 16px;
+}
+
+.label {
+	display: block;
+	margin-bottom: 6px;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--muted);
+}
+
+.title {
+	font-size: 26px;
+	font-weight: 700;
+	line-height: 1.2;
+	letter-spacing: -0.01em;
+	text-wrap: balance;
+}
+
+/* Pages outside the app: start page and benchmark */
+.prose {
+	max-width: 42rem;
+	margin: 0 auto;
+	padding: 2rem 1.25rem 4rem;
+	font-size: 16px;
+	line-height: 1.6;
+}
+
+.prose :is(h1, h2, p, ul, table) {
+	margin-block: 0 1rem;
+}
+
+.prose h1 {
+	font-size: 2rem;
+	line-height: 1.2;
+}
+
+.prose .button {
+	display: inline-flex;
+	width: auto;
 }

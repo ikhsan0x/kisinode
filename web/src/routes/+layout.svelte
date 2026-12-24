@@ -8,6 +8,8 @@
 
 <svelte:head>
 	<link rel="icon" href={logo} />
+	<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+	<link rel="manifest" href="/manifest.webmanifest" />
 </svelte:head>
 
 {@render children()}

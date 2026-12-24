@@ -85,7 +85,7 @@
 	<title>Ukur ML-DSA-44 | Kisinode</title>
 </svelte:head>
 
-<main>
+<main class="prose">
 	<p><a href={resolve('/')}>Kisinode</a></p>
 	<h1>Seberapa cepat perangkat ini?</h1>
 	<p>

@@ -11,13 +11,14 @@
 	/>
 </svelte:head>
 
-<main>
+<main class="prose">
 	<img src={logo} alt="" width="120" height="120" />
 	<h1>Kisinode</h1>
 	<p lang="en">Post-quantum blockchain in your hand</p>
 	<p>
-		Proyek edukasi yang masih di tahap awal. Belum ada jaringan maupun koin. Yang bisa dicoba saat
-		ini adalah pengukuran kecepatan tanda tangan post-quantum di perangkat Anda.
+		Blockchain untuk belajar. Browser Anda ikut menjadi node: ia memeriksa setiap blok sendiri dan
+		meneruskannya ke browser lain. Koinnya hanya untuk uji coba dan tidak bernilai uang.
 	</p>
-	<p><a class="button" href={resolve('/bench')}>Ukur perangkat ini</a></p>
+	<p><a class="button" href={resolve('/app')}>Buka Kisinode</a></p>
+	<p><a href={resolve('/bench')}>Ukur kecepatan perangkat ini</a></p>
 </main>

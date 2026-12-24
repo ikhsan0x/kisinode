@@ -1,0 +1,5 @@
+{
+	"genesis": null,
+	"nodes": [],
+	"iceServers": [{ "urls": "stun:stun.cloudflare.com:3478" }]
+}

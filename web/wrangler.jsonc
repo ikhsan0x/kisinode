@@ -1,14 +1,22 @@
 {
-	"$schema": "https://unpkg.com/wrangler/config-schema.json",
+	"$schema": "./node_modules/wrangler/config-schema.json",
 	"name": "kisinode",
 	"compatibility_date": "2026-12-01",
+	"main": "worker/index.ts",
 	"routes": [{ "pattern": "kisinode.kevincode.space", "custom_domain": true }],
 	// Browsers tie stored data to the hostname, so serve the site from one only
 	"workers_dev": false,
 	"preview_urls": false,
-	// Static files only, so requests are free. The signaling Worker is added in phase 3
+	// Requests for files are free, since they never reach the Worker
 	"assets": {
 		"directory": "./build",
-		"not_found_handling": "404-page"
-	}
+		"not_found_handling": "404-page",
+		"run_worker_first": ["/api/*"]
+	},
+	"durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+	// New connections per address and minute
+	"ratelimits": [
+		{ "name": "CONNECTS", "namespace_id": "5474", "simple": { "limit": 300, "period": 60 } }
+	]
 }

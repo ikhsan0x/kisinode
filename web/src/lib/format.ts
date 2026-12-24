@@ -1,0 +1,103 @@
+/** Turns values into text and back. Amounts never become JavaScript numbers. */
+import { t } from './i18n/index.svelte';
+import { settings } from './settings.svelte';
+
+const DECIMALS = 18;
+
+/** Amount such as `1.5` in the smallest unit. */
+export function toUnits(amount: string): bigint {
+	const [whole, fraction = ''] = amount.split('.');
+	return BigInt(whole + fraction.padEnd(DECIMALS, '0'));
+}
+
+export function fromUnits(units: bigint): string {
+	const digits = units.toString().padStart(DECIMALS + 1, '0');
+	const fraction = digits.slice(-DECIMALS).replace(/0+$/, '');
+	return digits.slice(0, -DECIMALS) + (fraction && `.${fraction}`);
+}
+
+/** Groups thousands, and cuts off decimals that nobody reads. Never rounds up. */
+export function formatAmount(amount: string, decimals = 4): string {
+	const [whole, fraction = ''] = amount.split('.');
+	// A tiny amount must not look like nothing
+	const leading = whole === '0' ? /^0*/.exec(fraction)![0].length : 0;
+	const shown = fraction.slice(0, Math.max(decimals, leading + 1)).replace(/0+$/, '');
+	return formatInteger(whole) + (shown && settings.stored.decimal + shown);
+}
+
+/** Fees and totals are rounded up, so that nobody pays more than was shown. */
+export function formatCost(amount: string): string {
+	const step = 10n ** BigInt(DECIMALS - 4);
+	return formatAmount(fromUnits(((toUnits(amount) + step - 1n) / step) * step));
+}
+
+export function formatInteger(value: number | string): string {
+	const separator = settings.stored.decimal === ',' ? '.' : ',';
+	return String(value).replace(/\B(?=(\d{3})+$)/g, separator);
+}
+
+/** With one decimal, for sizes and shares. */
+export function formatDecimal(value: number): string {
+	return value.toFixed(1).replace(/\.0$/, '').replace('.', settings.stored.decimal);
+}
+
+/** What the user typed as a plain amount, or `null` if it is not complete. */
+export function parseAmount(text: string): string | null {
+	const { decimal } = settings.stored;
+	const match = /^(\d+)(?:[.,](\d{1,18}))?$/.exec(text.trim());
+	if (!match || (match[2] !== undefined && !text.includes(decimal))) return null;
+	const whole = match[1].replace(/^0+(?=\d)/, '');
+	return match[2] === undefined ? whole : `${whole}.${match[2]}`;
+}
+
+export function shortAddress(address: string): string {
+	return `${address.slice(0, 9)}…${address.slice(-4)}`;
+}
+
+/** Name of a contact, or a short address. */
+export function nameOf(address: string): string {
+	return settings.nameOf(address) ?? shortAddress(address);
+}
+
+export function shortId(id: string): string {
+	return `${id.slice(0, 8)}…${id.slice(-4)}`;
+}
+
+const locale = () => (settings.language === 'en' ? 'en-GB' : 'id-ID');
+
+export function formatDay(time: number, now: number): string {
+	const day = (seconds: number) => new Date(seconds * 1000).toDateString();
+	if (day(time) === day(now)) return t().common.today;
+	if (day(time) === day(now - 86_400)) return t().common.yesterday;
+	const date = new Date(time * 1000);
+	const year = date.getFullYear() === new Date(now * 1000).getFullYear() ? undefined : 'numeric';
+	return date.toLocaleDateString(locale(), { day: 'numeric', month: 'long', year });
+}
+
+export function formatClock(time: number, seconds = false): string {
+	const second = seconds ? '2-digit' : undefined;
+	const options = { hour: '2-digit', minute: '2-digit', second } as const;
+	return new Date(time * 1000).toLocaleTimeString(locale(), options);
+}
+
+export function formatDuration(seconds: number): string {
+	const { common } = t();
+	if (seconds < 60) return common.seconds(Math.max(0, Math.floor(seconds)));
+	if (seconds < 3600) return common.minutes(Math.floor(seconds / 60));
+	if (seconds < 86_400) return common.hours(Math.floor(seconds / 3600));
+	return common.days(Math.floor(seconds / 86_400));
+}
+
+export function formatAgo(time: number, now: number): string {
+	return now - time < 1 ? t().common.now : t().common.ago(formatDuration(now - time));
+}
+
+/** `kisi:kisi1...?amount=1.5`, as in the QR codes of this app. */
+export function paymentLink(address: string, amount: string | null): string {
+	return amount ? `kisi:${address}?amount=${amount}` : address;
+}
+
+export function parsePaymentLink(text: string): { address: string; amount?: string } {
+	const match = /^kisi:([a-z0-9]+)(?:\?amount=(\d+(?:\.\d+)?))?$/i.exec(text.trim());
+	return match ? { address: match[1], amount: match[2] } : { address: text.trim() };
+}
