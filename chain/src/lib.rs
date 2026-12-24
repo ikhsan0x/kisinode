@@ -21,7 +21,7 @@ use kisi_core::{
 pub use mempool::{Pending, PoolError};
 pub use node::{Node, SubmitError};
 pub use recent::{Changes, OwnTransaction, RecentStore};
-pub use transfer::{Fee, suggested_fee, transfer};
+pub use transfer::{Fee, Position, suggested_fee, transfer, transfer_gas};
 pub use view::ChainView;
 
 /// Where a node keeps its blocks and state.

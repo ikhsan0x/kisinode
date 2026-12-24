@@ -1,0 +1,98 @@
+use kisi_core::{
+    Address, AddressError,
+    wallet::{Account, PhraseError, SeedPhrase, Vault, VaultError, VaultRandomness},
+};
+use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
+
+use crate::{exactly, fail};
+
+/// Creates 24 words from 32 random bytes.
+#[wasm_bindgen(js_name = newPhrase)]
+pub fn new_phrase(entropy: Vec<u8>) -> Result<String, JsError> {
+    let entropy = Zeroizing::new(exactly(&Zeroizing::new(entropy))?);
+    Ok(join(&SeedPhrase::from_entropy(&entropy)))
+}
+
+/// Checks words that a user typed.
+#[wasm_bindgen(js_name = checkPhrase)]
+pub fn check_phrase(words: String) -> Result<(), JsError> {
+    parse(words).map(|_| ())
+}
+
+/// Words of the official list that start with `prefix`.
+#[wasm_bindgen(js_name = suggestWords)]
+pub fn suggest_words(prefix: &str, limit: usize) -> Vec<String> {
+    let words = SeedPhrase::words_with_prefix(prefix);
+    words.take(limit).map(String::from).collect()
+}
+
+/// Address of the wallet with these words.
+#[wasm_bindgen(js_name = phraseAddress)]
+pub fn phrase_address(words: String) -> Result<String, JsError> {
+    Ok(Account::new(&parse(words)?, 0, 0).address().to_string())
+}
+
+/// Encrypts the words. Takes about a second on purpose. Needs 40 random bytes.
+#[wasm_bindgen(js_name = sealPhrase)]
+pub fn seal_phrase(words: String, password: String, random: &[u8]) -> Result<Vec<u8>, JsError> {
+    let password = Zeroizing::new(password);
+    let phrase = parse(words)?;
+    let (salt, nonce) = random
+        .split_first_chunk()
+        .ok_or_else(|| fail("wrong_length"))?;
+    let randomness = VaultRandomness {
+        salt: *salt,
+        nonce: exactly(nonce)?,
+    };
+    let vault = Vault::seal(&phrase, &password, randomness).map_err(vault_error)?;
+    Ok(vault.encode())
+}
+
+/// Decrypts the words, to show them to the user.
+#[wasm_bindgen(js_name = openPhrase)]
+pub fn open_phrase(vault: &[u8], password: String) -> Result<String, JsError> {
+    Ok(join(&open(vault, password)?))
+}
+
+/// Fails with a code if this is not an address.
+#[wasm_bindgen(js_name = checkAddress)]
+pub fn check_address(text: &str) -> Result<(), JsError> {
+    parse_address(text).map(|_| ())
+}
+
+pub(crate) fn parse_address(text: &str) -> Result<Address, JsError> {
+    text.trim().parse().map_err(|error| {
+        fail(match error {
+            AddressError::Invalid => "address_invalid",
+            AddressError::WrongPrefix => "address_of_other_chain",
+        })
+    })
+}
+
+pub(crate) fn open(vault: &[u8], password: String) -> Result<SeedPhrase, JsError> {
+    let password = Zeroizing::new(password);
+    let vault = Vault::decode(vault).map_err(vault_error)?;
+    vault.open(&password).map_err(vault_error)
+}
+
+fn parse(words: String) -> Result<SeedPhrase, JsError> {
+    SeedPhrase::parse(&Zeroizing::new(words)).map_err(|error| match error {
+        PhraseError::WrongWordCount(count) => fail(format_args!("word_count:{count}")),
+        PhraseError::UnknownWord(position) => fail(format_args!("unknown_word:{}", position + 1)),
+        PhraseError::WrongChecksum => fail("wrong_words"),
+    })
+}
+
+fn join(phrase: &SeedPhrase) -> String {
+    phrase.words().collect::<Vec<_>>().join(" ")
+}
+
+fn vault_error(error: VaultError) -> JsError {
+    fail(match error {
+        VaultError::PasswordTooShort => "password_too_short",
+        VaultError::Malformed => "vault_malformed",
+        VaultError::WrongPassword => "wrong_password",
+        VaultError::OutOfMemory => "out_of_memory",
+    })
+}

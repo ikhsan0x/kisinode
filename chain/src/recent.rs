@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, btree_map::Range};
 use anyhow::{Context, Result};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_core::{
-    Action, Address, Transaction, TransactionBody,
+    Action, Address, Amount, Rules, Transaction, TransactionBody,
     block::{Block, Header},
     crypto::{Hash, Signature},
+    ledger::intrinsic_gas,
     state::{StateStore, StateUpdate},
 };
 
@@ -59,10 +60,25 @@ pub struct RecentStore {
 }
 
 /// A transaction from or to the watched address.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct OwnTransaction {
+    /// Copied from the block, which may be gone by the time somebody asks.
     pub height: u64,
+    pub slot: u64,
+    pub base_fee: Amount,
+    /// Encoded size, which decides the fee.
+    pub len: u32,
     pub body: TransactionBody,
+}
+
+impl OwnTransaction {
+    /// What the sender has paid on top of the value.
+    pub fn fee(&self, rules: &Rules) -> Option<Amount> {
+        let above_base = self.body.max_fee_per_gas.checked_sub(self.base_fee)?;
+        let tip = self.body.max_tip_per_gas.min(above_base);
+        let price = self.base_fee.checked_add(tip)?;
+        price.checked_mul(intrinsic_gas(rules, self.len as usize))
+    }
 }
 
 impl RecentStore {
@@ -102,14 +118,7 @@ impl RecentStore {
     /// Transactions of the watched address, newest first.
     pub fn own_transactions(&self) -> Result<Vec<OwnTransaction>> {
         let own = self.table(Table::Own).rev();
-        own.map(|(key, body)| {
-            let height = key[1..].first_chunk().context("the data is damaged")?;
-            Ok(OwnTransaction {
-                height: u64::from_be_bytes(*height),
-                body: decode(body)?,
-            })
-        })
-        .collect()
+        own.map(|(_, transaction)| decode(transaction)).collect()
     }
 
     /// Remembers a transaction until a block includes it, so that it can be sent
@@ -236,7 +245,14 @@ impl Storage for RecentStore {
             let receives = matches!(&body.action, Action::Call { to, .. } if *to == self.watched);
             if body.sender == self.watched || receives {
                 let key = Table::Own.key(&[&height, &position.to_be_bytes()]);
-                self.put(key, encode(body));
+                let own = OwnTransaction {
+                    height: block.header.height,
+                    slot: block.header.slot,
+                    base_fee: block.header.base_fee,
+                    len: tx.encode().len() as u32,
+                    body: body.clone(),
+                };
+                self.put(key, encode(&own));
             }
             self.drop_waiting(&body.id());
         }

@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Subcommand;
-use kisi_chain::{suggested_fee, transfer};
+use kisi_chain::{Position, suggested_fee, transfer};
 use kisi_core::{
     Address, Amount, Rules, Transaction,
     wallet::{Account, MIN_PASSWORD_CHARS, SeedPhrase, Vault, VaultError, VaultRandomness},
@@ -189,16 +189,12 @@ fn send(file: &Path, to: &str, amount: &str, api: &Api) -> Result<()> {
         gas_per_byte: status.gas_per_byte,
         ..Rules::default()
     };
-    let tx = transfer(
-        &account,
-        status.chain_id,
-        &rules,
-        info.next_nonce,
-        info.needs_public_key,
-        (to, value),
-        fee,
-        &[random(), random()],
-    );
+    let position = Position {
+        chain_id: status.chain_id,
+        nonce: info.next_nonce,
+        first: info.needs_public_key,
+    };
+    let tx = transfer(&account, position, &rules, (to, value), fee, &random());
 
     let id = api.submit(&tx)?;
     println!("Transaksi {id}");

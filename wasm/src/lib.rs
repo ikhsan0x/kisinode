@@ -1,31 +1,23 @@
 //! Browser bindings. Meant to run inside a Web Worker: every call blocks.
+//!
+//! Errors reach JavaScript as short codes such as `wrong_password`, which the
+//! page translates. Amounts are strings in KISI, because JavaScript numbers
+//! would lose digits.
 
-use kisi_bench::{Case, run};
-use wasm_bindgen::prelude::*;
+mod bench;
+mod node;
+mod wallet;
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = performance, js_name = now)]
-    fn performance_now() -> f64;
+use std::fmt::Display;
+
+use wasm_bindgen::JsError;
+
+/// An error code, with a detail such as a position after a colon.
+fn fail(code: impl Display) -> JsError {
+    JsError::new(&code.to_string())
 }
 
-/// Number of benchmark cases, numbered from zero.
-#[wasm_bindgen(js_name = benchCaseCount)]
-pub fn bench_case_count() -> usize {
-    Case::ALL.len()
-}
-
-/// Runs one case and returns its measurement as JSON.
-///
-/// Cases run one per call so that the page can show progress in between.
-#[wasm_bindgen(js_name = runBenchCase)]
-pub fn run_bench_case(index: usize, budget_ms: f64) -> Result<String, JsError> {
-    let case = *Case::ALL
-        .get(index)
-        .ok_or_else(|| JsError::new("unknown benchmark case"))?;
-    Ok(serde_json::to_string(&run(
-        case,
-        budget_ms,
-        &performance_now,
-    ))?)
+/// Random bytes come from the caller, which gets them from the browser.
+fn exactly<const N: usize>(bytes: &[u8]) -> Result<[u8; N], JsError> {
+    bytes.try_into().map_err(|_| fail("wrong_length"))
 }

@@ -1865,9 +1865,16 @@ dependencies = [
 name = "kisi-wasm"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
+ "js-sys",
  "kisi-bench",
+ "kisi-chain",
+ "kisi-core",
+ "kisi-net",
+ "serde",
  "serde_json",
  "wasm-bindgen",
+ "zeroize",
 ]
 
 [[package]]

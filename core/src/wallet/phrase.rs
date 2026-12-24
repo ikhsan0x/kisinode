@@ -48,6 +48,13 @@ impl SeedPhrase {
         self.0.words()
     }
 
+    /// Words that a phrase may contain, for completing what a user types.
+    pub fn words_with_prefix(prefix: &str) -> impl Iterator<Item = &'static str> {
+        let prefix = prefix.to_lowercase();
+        let words = Language::English.word_list().iter().copied();
+        words.filter(move |word| word.starts_with(&prefix))
+    }
+
     pub(super) fn entropy(&self) -> Zeroizing<[u8; Self::ENTROPY_LEN]> {
         let (bytes, _) = self.0.to_entropy_array();
         let bytes = Zeroizing::new(bytes);

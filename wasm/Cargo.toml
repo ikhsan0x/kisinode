@@ -12,9 +12,16 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+anyhow.workspace = true
+js-sys = "0.3"
 kisi-bench.workspace = true
+kisi-chain.workspace = true
+kisi-core.workspace = true
+kisi-net.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true
