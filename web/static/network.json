@@ -20,7 +20,8 @@
 		}
 	},
 	"nodes": [
-		"wss://node.kevincode.space"
+		"wss://node.kevincode.space",
+		"wss://node2.kevincode.space"
 	],
 	"iceServers": [
 		{

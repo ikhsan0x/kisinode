@@ -394,12 +394,15 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 | Relay | TURN Cloudflare | 1.000 GB/bulan, lalu $0,05/GB |
 | Indexer explorer | D1 | 100 ribu baris tulis/hari, 5 GB |
 | Validator jaringan uji | Railway, `node.kevincode.space`; nanti pindah ke VPS | Tidak ada, bayar sesuai pemakaian |
+| Node kedua | Northflank, `node2.kevincode.space` | 1 proyek, 2 layanan, dan pemakaian $20/bulan |
 
 - Signaling **wajib** memakai WebSocket hibernation. Tanpa itu, koneksi yang diam tetap memakan kuota durasi.
 - Worker hanya mempertemukan peer; data blok lewat WebRTC.
 - `web/static/network.json` menentukan jaringan yang dipakai situs: genesis, alamat server (`wss://`), dan server ICE. Mengganti genesis berarti memulai jaringan baru, dan semua saldo hilang.
 - Jaringan uji berjalan sejak 24 Desember 2026 dengan satu validator. Kalau validator itu mati, blok baru berhenti sampai ia menyala lagi. Pemakaian terukur saat sepi: 3-6 MB RAM dan 0,2% CPU.
 - Validator dipasang dari `deploy/Dockerfile` dan dikunci ke satu commit, jadi push ke repo tidak memulainya ulang.
+- Node kedua memakai image yang sama dengan perintah `join-network`. Ia menyimpan semua blok dan menerima browser, tetapi tidak punya kunci validator. Kalau validator mati, rantai tetap bisa dibaca dari sini, tetapi blok baru tetap berhenti. Build-nya hanya dimulai dengan tangan.
+- Tiap host menulis alamat asli pengunjung di header yang berbeda: Railway `X-Real-IP`, Northflank `X-Envoy-External-Address`. Pilih dengan `--behind-proxy=HEADER`, dan pastikan host itu menimpa nilai kiriman pengunjung.
 - **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase.
 - Satu transaksi menulis 3-4 baris di D1 (tabel dan indeks), jadi paket gratis cukup untuk ±25-33 ribu transaksi per hari. Di atas itu perlu Workers Paid ($5/bulan).
 

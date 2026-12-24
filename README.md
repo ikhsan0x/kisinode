@@ -6,7 +6,7 @@
 
 Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang berjalan di browser dan ponsel Android. Bukan produk investasi.
 
-**Status:** Tahap 3b selesai. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji sudah berjalan di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) dengan satu validator. Aplikasi Android belum ada.
+**Status:** Tahap 3b selesai. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji sudah berjalan di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) dengan satu validator dan satu node cadangan. Aplikasi Android belum ada.
 
 - [Rencana proyek](docs/PLAN.md)
 - [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
@@ -21,6 +21,20 @@ Butuh [rustup](https://rustup.rs) (versi Rust terpasang otomatis dari `rust-tool
 ```bash
 cargo install --locked wasm-bindgen-cli@0.2.130
 ```
+
+### Ikut jaringan uji yang sudah berjalan
+
+Node ini menyimpan semua blok, tetapi tidak memproduksi blok. Butuh `jq`.
+
+```bash
+cargo install --path node
+
+mkdir jaringan-publik
+curl -s https://kisinode.kevincode.space/network.json | jq .genesis > jaringan-publik/genesis.json
+kisinode run jaringan-publik --peer wss://node.kevincode.space --peer wss://node2.kevincode.space
+```
+
+Dengan Docker: `docker build -f deploy/Dockerfile -t kisinode .`, lalu `docker run kisinode join-network --peer wss://node.kevincode.space`.
 
 ### Jaringan uji di komputer sendiri
 
