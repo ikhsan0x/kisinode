@@ -1,6 +1,9 @@
 //! Blocks, transactions and logs in the format of Ethereum.
 
-use kisi_chain::{explorer::gas_price, hex};
+use kisi_chain::{
+    explorer::{gas_price, receiver},
+    hex,
+};
 use kisi_core::{
     Action, Address, Amount, TransactionBody,
     block::{BLOCK_OVERHEAD, Block, Header},
@@ -80,7 +83,7 @@ pub fn transaction(body: &TransactionBody, place: Option<(&Header, usize)>) -> V
     let input: &[u8] = match &body.action {
         Action::Call { input, .. } => input,
         Action::Create { init_code, .. } => init_code,
-        Action::RotateKey { .. } => &[],
+        Action::RotateKey { .. } | Action::Stake(_) => &[],
     };
     let price = place.and_then(|(header, _)| gas_price(body, header.base_fee));
     json!({
@@ -108,13 +111,15 @@ pub fn transaction(body: &TransactionBody, place: Option<(&Header, usize)>) -> V
     })
 }
 
-/// Tools take a transaction without one for a new contract. Changing a key only
-/// concerns the sender.
+/// Tools take a transaction without one for a new contract.
 fn recipient(body: &TransactionBody) -> Option<Value> {
     match &body.action {
         Action::Call { to, .. } => Some(address(*to)),
         Action::Create { .. } => None,
-        Action::RotateKey { .. } => Some(address(body.sender)),
+        // Concern the sender, or somebody Ethereum has no word for
+        Action::RotateKey { .. } | Action::Stake(_) => {
+            Some(address(receiver(body).unwrap_or(body.sender)))
+        }
     }
 }
 

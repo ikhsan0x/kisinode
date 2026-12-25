@@ -5,6 +5,7 @@ use kisi_core::{
     consensus::{Certificate, Vote},
     crypto::Hash,
     ledger::{BlockError, InvalidTransaction},
+    staking::StakeError,
 };
 use kisi_net::{Chain, ImportError, Message, NewProposal, Relevance, TransactionVerdict};
 
@@ -130,7 +131,11 @@ impl<S: Storage> Chain for ChainView<'_, S> {
         let elapsed = self.now.saturating_sub(genesis.slot_time(slot));
         let in_time = elapsed * 2 <= genesis.rules.slot_seconds;
         let outdated = self.node.is_outdated();
-        self.node.tick(slot, in_time && !behind && !outdated)
+        self.node.tick(slot, in_time && !behind && !outdated)?;
+        if behind || outdated {
+            return Ok(());
+        }
+        self.node.do_duties(slot)
     }
 
     fn check_proposal(&self, new: &NewProposal) -> Result<Relevance, ImportError> {
@@ -172,10 +177,14 @@ impl<S: Storage> Chain for ChainView<'_, S> {
             Err(SubmitError::Invalid(Invalid::NonceTooHigh { .. })) => {
                 Ok(TransactionVerdict::TooEarly)
             }
+            Err(SubmitError::Invalid(Invalid::Stake(StakeError::InvalidProof))) => {
+                Ok(TransactionVerdict::Invalid)
+            }
             // Happens to honest nodes that are a block ahead or behind
             Err(SubmitError::Invalid(
                 Invalid::NonceTooLow { .. } | Invalid::InsufficientBalance,
             ))
+            | Err(SubmitError::Invalid(Invalid::Stake(_)))
             | Err(SubmitError::Pool(_)) => Ok(TransactionVerdict::NotNeeded),
             Err(SubmitError::Invalid(_) | SubmitError::TooLargeForBlock) => {
                 Ok(TransactionVerdict::Invalid)

@@ -10,6 +10,8 @@ mod built_in;
 use std::{collections::BTreeMap, fmt, marker::PhantomData, sync::Arc};
 
 use borsh::{BorshDeserialize, BorshSerialize};
+/// Large numbers, which the stakes need too.
+pub(crate) use revm::primitives::U256;
 use revm::{
     Context, MainContext,
     bytecode::Bytecode,
@@ -20,9 +22,7 @@ use revm::{
         EthFrame, EvmTr, EvmTrError, FrameResult, FrameTr, Handler, instructions::EthInstructions,
     },
     interpreter::{InitialAndFloorGas, interpreter_action::FrameInit},
-    primitives::{
-        self as evm, B256, Bytes, KECCAK_EMPTY, TxKind, U256, hardfork::SpecId, keccak256,
-    },
+    primitives::{self as evm, B256, Bytes, KECCAK_EMPTY, TxKind, hardfork::SpecId, keccak256},
     state::{AccountInfo, EvmState},
 };
 

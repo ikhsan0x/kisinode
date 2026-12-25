@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, ensure};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_consensus::{Added, Decision, Memory, Polka, Voter};
+use kisi_core::staking::DoubleVote;
 use kisi_core::{
     Address, ValidatorSet,
     block::{Block, Header},
@@ -33,14 +34,19 @@ pub(crate) struct Round {
 
 /// Votes in the name of a validator.
 pub(crate) struct Signer {
-    key: SecretKey,
+    pub key: SecretKey,
     seed: [u8; 32],
     signed: u64,
+    /// The slot in which this program started.
+    since: Option<u64>,
+    /// Whether it only listens for now, see [`Node::vote_with`].
+    listening: bool,
+    pub last_duty: u64,
 }
 
 impl Signer {
     /// Never the same twice, as long as the seed is new for every start.
-    fn randomness(&mut self) -> [u8; 32] {
+    pub fn randomness(&mut self) -> [u8; 32] {
         self.signed += 1;
         sha3_256(&[&self.seed, &self.signed.to_le_bytes()])
     }
@@ -65,6 +71,9 @@ pub enum Fault {
         first: Box<Vote>,
         second: Box<Vote>,
     },
+    /// Another machine votes with the key of this node. Both must stop at once, or
+    /// they will vote against each other, and lose a part of the stake.
+    SameKey,
     /// Proposed a block that breaks the rules.
     InvalidBlock {
         validator: Address,
@@ -83,6 +92,7 @@ impl Round {
         slot: u64,
         memory: Memory<Signature>,
     ) -> Self {
+        let signer = signer.filter(|signer| !(signer.listening && validators.is_elected()));
         let me = signer.and_then(|signer| validators.number_of(&signer.key.public_key()));
         Self {
             voter: Voter::new(me, validators.weights().clone(), slot, memory),
@@ -145,13 +155,19 @@ fn certificate(slot: u64, votes: BTreeMap<u16, Signature>) -> Certificate {
 impl<S: Storage> Node<S> {
     /// Makes this node vote with `key` whenever it belongs to a validator.
     ///
-    /// `seed` has to be random, and new for every start. The same key must never
-    /// run on two nodes, nor on one that lost its storage: it could vote twice.
+    /// `seed` has to be random, and new for every start.
+    ///
+    /// The same key must never run on two nodes: they could vote against each other.
+    /// People do it anyway when they move to another machine, so a node without any
+    /// blocks only listens for a while. See [`Fault::SameKey`].
     pub fn vote_with(&mut self, key: SecretKey, seed: [u8; 32]) -> Result<()> {
         let signer = Signer {
             key,
             seed,
             signed: 0,
+            since: None,
+            listening: self.tip().height == 0,
+            last_duty: 0,
         };
         let next = self.tip().height + 1;
         let saved = self.store().ballot()?;
@@ -182,6 +198,64 @@ impl<S: Storage> Node<S> {
         Ok(())
     }
 
+    /// For [`Fault::SameKey`]. The node only follows the others from then on.
+    pub fn stop_voting(&mut self) -> Result<()> {
+        self.signer = None;
+        self.start_round()
+    }
+
+    /// Whether this validator waits until it can be sure to be the only one with its
+    /// key.
+    pub fn is_listening(&self) -> bool {
+        let signer = self.signer.as_ref();
+        self.round.validators.is_elected() && signer.is_some_and(|signer| signer.listening)
+    }
+
+    /// Begins to decide on the block after the tip, without having voted before.
+    pub(crate) fn start_round(&mut self) -> Result<()> {
+        let validators = validators_after(&self.spec, &self.tip, &self.store)?;
+        let (signer, slot) = (self.signer.as_ref(), self.round.slot());
+        self.round = Round::new(validators, signer, slot, Memory::default());
+        Ok(())
+    }
+
+    /// Everybody votes at least once per period, since the check-ins make blocks.
+    fn listen(&mut self, slot: u64) -> Result<()> {
+        let Some(signer) = &mut self.signer else {
+            return Ok(());
+        };
+        let since = *signer.since.get_or_insert(slot);
+        let period = self.spec.staking_at(slot).map(|rules| rules.period_slots);
+        if signer.listening && slot > since.saturating_add(period.unwrap_or(0) * 3 / 2) {
+            signer.listening = false;
+            // Appointed validators have voted all the time, and must not forget it
+            if self.round.validators.is_elected() {
+                self.start_round()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether somebody else voted with the key of this node.
+    fn is_from_same_key(&self, vote: &Vote) -> bool {
+        let Some(signer) = &self.signer else {
+            return false;
+        };
+        let me = self.round.validators.number_of(&signer.key.public_key());
+        let slot = vote.ballot.slot;
+        // Older ones may be from before a crash
+        me == Some(vote.validator)
+            && signer.since.is_some_and(|since| slot > since)
+            && !self
+                .round
+                .voter
+                .votes()
+                .any(|(kind, s, number, _, signature)| {
+                    (kind, s, number) == (vote.kind, slot, vote.validator)
+                        && *signature == vote.signature
+                })
+    }
+
     fn add_candidate(&mut self, block: Block, result: BlockResult) {
         let id = block.header.id();
         self.round.voter.add_block(id);
@@ -191,6 +265,7 @@ impl<S: Storage> Node<S> {
     /// Has to be called several times per second. `slot` is the current one, and
     /// `may_propose` is false if a proposal would come too late or be pointless.
     pub fn tick(&mut self, slot: u64, may_propose: bool) -> Result<()> {
+        self.listen(slot)?;
         let round = &mut self.round;
         if slot > round.voter.slot() {
             round.voter.start_slot(slot);
@@ -330,8 +405,10 @@ impl<S: Storage> Node<S> {
             slot,
             block,
         } = vote.ballot;
+        let same_key = self.is_from_same_key(&vote);
         let voter = &self.round.voter;
         match self.relevance(height) {
+            Relevance::New if same_key && voter.accepts(slot) => {}
             Relevance::New
                 if !voter.accepts(slot)
                     || voter.has_vote(vote.kind, slot, vote.validator, &block) =>
@@ -343,6 +420,10 @@ impl<S: Storage> Node<S> {
         }
         vote.verify(&self.spec.hash(), &self.round.validators)
             .map_err(|error| ImportError::Invalid(error.to_string()))?;
+        if same_key {
+            self.report(Fault::SameKey);
+            return Ok(Relevance::NotNeeded);
+        }
         let signature = vote.signature.clone();
         let added = self
             .round
@@ -358,8 +439,12 @@ impl<S: Storage> Node<S> {
                 let mut first = vote.clone();
                 (first.ballot.block, first.signature) = (other, signature);
                 let key = self.round.validators.key(vote.validator);
+                let validator = Address::from_first_key(key.expect("the vote is valid"));
+                if let Some(proof) = DoubleVote::new(validator, &first, &vote) {
+                    self.keep_proof(proof);
+                }
                 self.report(Fault::DoubleVote {
-                    validator: Address::from_first_key(key.expect("the vote is valid")),
+                    validator,
                     first: first.into(),
                     second: vote.into(),
                 });

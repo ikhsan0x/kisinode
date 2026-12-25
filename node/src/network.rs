@@ -161,7 +161,7 @@ fn decide(
             Event::Tick => engine.tick(&mut chain, now)?,
         };
         let behind = engine.is_behind(&chain);
-        log.update(&mut guard, behind);
+        log.update(&mut guard, behind)?;
         drop(guard);
 
         waiting_for_peers &= engine.peer_count() == 0 && started.elapsed() < STARTUP_GRACE;
@@ -208,7 +208,7 @@ impl Log {
         }
     }
 
-    fn update(&mut self, node: &mut Node, behind: bool) {
+    fn update(&mut self, node: &mut Node, behind: bool) -> Result<()> {
         let tip = node.tip();
         // Thousands of old blocks would only hide everything else
         if tip.height > self.height && !behind {
@@ -227,6 +227,14 @@ impl Log {
                     "CURANG: validator {validator} memilih dua blok berbeda di blok {} slot {}.",
                     first.ballot.height, first.ballot.slot
                 ),
+                Fault::SameKey => {
+                    node.stop_voting()?;
+                    println!(
+                        "BERHENTI: mesin lain memberi suara dengan wallet yang sama. Node ini \
+                         tidak memberi suara lagi, supaya stake Anda tidak didenda. Matikan \
+                         salah satu, lalu nyalakan ulang node ini."
+                    );
+                }
                 Fault::InvalidBlock {
                     validator,
                     slot,
@@ -236,6 +244,7 @@ impl Log {
                 ),
             }
         }
+        Ok(())
     }
 }
 

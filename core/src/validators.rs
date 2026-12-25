@@ -144,6 +144,19 @@ impl ValidatorSet {
         self.seed.is_some()
     }
 
+    /// Whether the same validators decide, each with almost the same part of the
+    /// votes. Rewards change every weight all the time, but hardly these parts.
+    pub(crate) fn is_similar_to(&self, other: &Self) -> bool {
+        let (ours, theirs) = (self.weights.total(), other.weights.total());
+        let mut pairs = self.weights.0.iter().zip(&other.weights.0);
+        self.keys == other.keys
+            && pairs.all(|(our, their)| {
+                let (our, their) = (u128::from(*our) * theirs, u128::from(*their) * ours);
+                // At most a thousandth of all votes
+                our.abs_diff(their) <= ours * theirs / 1_000
+            })
+    }
+
     /// Number of the validator whose turn it is.
     pub fn proposer(&self, slot: u64) -> u16 {
         let Some(seed) = self.seed else {

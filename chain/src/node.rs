@@ -7,9 +7,10 @@ use kisi_core::{
     crypto::Hash,
     evm::{CallError, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
     ledger::{
-        BlockError, BlockResult, InvalidTransaction, Ledger, Simulation, genesis_block,
-        intrinsic_gas, next_base_fee, required_gas, validators_after, verify_block,
+        ApplyError, BlockError, BlockResult, InvalidTransaction, Ledger, Simulation, check_stake,
+        genesis_block, intrinsic_gas, next_base_fee, required_gas, validators_after, verify_block,
     },
+    staking::DoubleVote,
     state::Account,
 };
 use kisi_net::Message;
@@ -33,6 +34,8 @@ pub struct Node<S> {
     /// Own votes and proposals that the network has to send.
     pub(crate) outbox: Vec<Message>,
     pub(crate) faults: Vec<Fault>,
+    /// Contradicting votes that this validator will report.
+    pub(crate) proofs: Vec<DoubleVote>,
     pub(crate) outdated: bool,
 }
 
@@ -46,6 +49,16 @@ pub enum SubmitError {
     Pool(#[from] PoolError),
     #[error(transparent)]
     Storage(#[from] anyhow::Error),
+}
+
+impl From<ApplyError> for SubmitError {
+    fn from(error: ApplyError) -> Self {
+        match error {
+            ApplyError::Invalid(error) => Self::Invalid(error),
+            ApplyError::BlockFull => Self::TooLargeForBlock,
+            ApplyError::Storage(error) => Self::Storage(error),
+        }
+    }
 }
 
 impl<S: Storage> Node<S> {
@@ -80,6 +93,7 @@ impl<S: Storage> Node<S> {
             signer: None,
             outbox: Vec::new(),
             faults: Vec::new(),
+            proofs: Vec::new(),
             outdated: false,
         })
     }
@@ -155,6 +169,11 @@ impl<S: Storage> Node<S> {
         self.spec.contracts_at(self.next_slot())
     }
 
+    /// Whether the next block can contain stakes.
+    pub fn has_stakes(&self) -> bool {
+        self.spec.staking_at(self.next_slot()).is_some()
+    }
+
     /// Tries out a call as if it was in the next block.
     pub fn simulate(&self, call: &Simulation) -> Result<Outcome, CallError> {
         call.run(&self.spec, &self.tip, &self.store, self.next_slot())
@@ -226,7 +245,7 @@ impl<S: Storage> Node<S> {
             let expected = pending.next_nonce;
             return Err(InvalidTransaction::NonceTooHigh { expected }.into());
         }
-        if body.max_fee_per_gas < rules.min_base_fee {
+        if body.max_fee_per_gas < rules.min_base_fee && !body.action.is_free() {
             return Err(InvalidTransaction::FeeTooLow.into());
         }
         let affordable = body
@@ -238,6 +257,11 @@ impl<S: Storage> Node<S> {
         }
         tx.verify(self.genesis().chain_id, pending.key.as_ref())
             .map_err(InvalidTransaction::from)?;
+        if let Action::Stake(action) = &body.action {
+            let key = tx.public_key.as_ref().or(pending.key.as_ref());
+            let sender = (body.sender, key);
+            check_stake(&self.spec, &self.tip, &self.store, slot, sender, action)?;
+        }
 
         let id = body.id();
         self.mempool.insert(tx)?;
@@ -268,9 +292,7 @@ impl<S: Storage> Node<S> {
     ) -> Result<()> {
         self.store.append(block, certificate, result)?;
         self.tip = block.header.clone();
-        let (signer, slot) = (self.signer.as_ref(), self.round.slot());
-        let validators = validators_after(&self.spec, &self.tip, &self.store)?;
-        self.round = Round::new(validators, signer, slot, Memory::default());
+        self.start_round()?;
         for tx in &block.transactions {
             self.mempool.advance(tx.body.sender, tx.body.nonce + 1);
         }

@@ -7,10 +7,14 @@ use super::{
 use crate::{
     Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionError, ValidatorSet,
     block::{BLOCK_OVERHEAD, Header, results_root, transactions_root, witness_root},
-    crypto::{Hash, PublicKey},
+    crypto::{Hash, PublicKey, tagged_hash},
     evm::{
         self, Call, CallError, Code, Environment, MAX_CALL_GAS, MAX_INIT_CODE_LEN, MAX_KEPT_OUTPUT,
         Outcome, World,
+    },
+    staking::{
+        Book, Overview, Payout, Request, StakeAction, StakeError, Staker, StakingRules, Unbonding,
+        Validator,
     },
     state::{Account, State, StateKey, StateStore},
 };
@@ -38,6 +42,8 @@ pub enum InvalidTransaction {
     CodeTooLarge,
     #[error("the EVM rejects the transaction")]
     Rejected,
+    #[error(transparent)]
+    Stake(StakeError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +85,25 @@ impl<'a, S: StateStore> Ledger<'a, S> {
         runs_code(action, |address| Ok(self.0.code(address)?.is_some()))
     }
 
+    /// `None` before the first block with stakes.
+    pub fn staking(&self) -> anyhow::Result<Option<Overview>> {
+        self.0.overview()
+    }
+
+    pub fn validator(&self, address: Address) -> anyhow::Result<Option<Validator>> {
+        self.0.validator(address)
+    }
+
+    pub fn staker(&self, address: Address) -> anyhow::Result<Staker> {
+        self.0.staker(address)
+    }
+
+    /// What a stake on its way back is worth now.
+    pub fn unbonding(&self, entry: &Unbonding) -> anyhow::Result<Amount> {
+        let pot = self.0.unbonding(entry.validator, entry.period)?;
+        Ok(pot.value_of(entry.shares))
+    }
+
     /// Content of one slot of a contract. Zero if it is empty.
     pub fn storage(&self, address: Address, slot: Hash) -> anyhow::Result<Hash> {
         self.0.storage(address, slot)
@@ -105,6 +130,8 @@ pub(super) struct Execution<'a, S> {
     keys: BTreeMap<Address, PublicKey>,
     codes: BTreeMap<Address, Arc<Code>>,
     storage: BTreeMap<(Address, Hash), Hash>,
+    /// `None` as long as there are no stakes.
+    stakes: Option<Book<'a, S>>,
     outcomes: Vec<Outcome>,
     len: usize,
     gas_used: u64,
@@ -122,7 +149,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
         if slot <= parent.slot {
             return Err(BlockError::WrongSlot);
         }
-        Ok(Self {
+        let mut execution = Self {
             spec,
             rules: spec.rules_at(slot),
             parent,
@@ -135,11 +162,74 @@ impl<'a, S: StateStore> Execution<'a, S> {
             keys: BTreeMap::new(),
             codes: BTreeMap::new(),
             storage: BTreeMap::new(),
+            stakes: None,
             outcomes: Vec::new(),
             len: BLOCK_OVERHEAD,
             gas_used: 0,
             fees: Amount::ZERO,
-        })
+        };
+        execution.open_stakes()?;
+        Ok(execution)
+    }
+
+    /// Before the first transaction, so that all of them belong to the new period.
+    fn open_stakes(&mut self) -> anyhow::Result<()> {
+        let Some(rules) = self.spec.staking_at(self.slot) else {
+            return Ok(());
+        };
+        let mut book = Book::open(self.state, rules, &self.validators, self.slot)?;
+        if book.is_period_over(self.slot) {
+            let start = book.rewards_from().unwrap_or(self.slot);
+            let emitted = self.spec.emitted_at(self.slot, start);
+            // Nobody knows it before the last block of the old period is final
+            let seed = tagged_hash("KISI-v1/election", &[&self.parent.id()]);
+            let payout = book.start_period(&self.validators, self.slot, emitted, seed)?;
+            self.pay_out(payout)?;
+            self.fill_faucet(rules)?;
+        }
+        self.stakes = Some(book);
+        Ok(())
+    }
+
+    fn fill_faucet(&mut self, rules: &StakingRules) -> anyhow::Result<()> {
+        let Some((faucet, limit)) = rules.faucet else {
+            return Ok(());
+        };
+        let community = self.spec.genesis().community_pool;
+        let mut pool = World::account(self, community)?;
+        let missing = limit.checked_sub(World::account(self, faucet)?.balance);
+        let gift = missing.unwrap_or_default().min(pool.balance);
+        pool.balance = pool.balance.checked_sub(gift).ok_or_else(overflow)?;
+        self.accounts.insert(community, pool);
+        self.credit(faucet, gift)
+    }
+
+    fn pay_out(&mut self, payout: Payout) -> anyhow::Result<()> {
+        self.credit(self.spec.genesis().community_pool, payout.community)?;
+        for (address, amount) in payout.accounts {
+            self.credit(address, amount)?;
+        }
+        Ok(())
+    }
+
+    /// What this would do to the stakes. Nothing has changed yet.
+    pub fn try_stake(
+        &self,
+        sender: Address,
+        key: Option<&PublicKey>,
+        action: &StakeAction,
+    ) -> Result<(Book<'a, S>, Payout), ApplyError> {
+        let book = self.stakes.as_ref().ok_or(StakeError::NotSupported)?;
+        let request = Request {
+            sender,
+            key,
+            slot: self.slot,
+            stakes_since: self.spec.staking_from().unwrap_or(u64::MAX),
+            network: self.spec.hash(),
+        };
+        let mut book = book.clone();
+        let payout = book.apply(&request, action)?;
+        Ok((book, payout))
     }
 
     /// Whether the transaction needs the EVM. A plain transfer does not, and the
@@ -198,7 +288,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
         if body.gas_limit < gas {
             return Err(InvalidTransaction::GasLimitTooLow { required: gas }.into());
         }
-        if body.max_fee_per_gas < self.base_fee {
+        if body.max_fee_per_gas < self.base_fee && !action.is_free() {
             return Err(InvalidTransaction::FeeTooLow.into());
         }
         let max_cost = body
@@ -221,20 +311,36 @@ impl<'a, S: StateStore> Execution<'a, S> {
             Some(key) => Some(key.clone()),
             None => self.state.public_key(body.sender)?,
         };
+        let staked = match action {
+            Action::Stake(action) => {
+                let key = tx.public_key.as_ref().or(stored_key.as_ref());
+                Some(self.try_stake(body.sender, key, action)?)
+            }
+            _ => None,
+        };
         tx.verify(self.spec.genesis().chain_id, stored_key.as_ref())
             .map_err(InvalidTransaction::from)?;
 
-        let tip = body.max_tip_per_gas.min(
-            body.max_fee_per_gas
-                .checked_sub(self.base_fee)
-                .ok_or_else(overflow)?,
-        );
-        let price = self.base_fee.checked_add(tip).ok_or_else(overflow)?;
-        let outcome = if runs_code {
+        let price = if action.is_free() {
+            Amount::ZERO
+        } else {
+            let above_base = body.max_fee_per_gas.checked_sub(self.base_fee);
+            let tip = body.max_tip_per_gas.min(above_base.ok_or_else(overflow)?);
+            self.base_fee.checked_add(tip).ok_or_else(overflow)?
+        };
+        let mut outcome = if runs_code {
             self.run_code(tx, price, gas)?
         } else {
             self.transfer(tx, sender, price, gas)?
         };
+        if let Some((book, payout)) = staked {
+            // Tells explorers how much the sender got back
+            if let Some((_, amount)) = payout.accounts.first() {
+                outcome.output = amount.units().to_be_bytes().to_vec();
+            }
+            self.stakes = Some(book);
+            self.pay_out(payout)?;
+        }
 
         // From here on nothing can fail, except if the state is corrupt
         let fee = price
@@ -263,7 +369,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
         let (to, input) = match &body.action {
             Action::Call { to, input, .. } => (Some(*to), input),
             Action::Create { init_code, .. } => (None, init_code),
-            Action::RotateKey { .. } => return Err(overflow().into()),
+            Action::RotateKey { .. } | Action::Stake(_) => return Err(overflow().into()),
         };
         let call = Call {
             sender: body.sender,
@@ -313,7 +419,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
                 account.balance = account.balance.checked_add(value).ok_or_else(overflow)?;
                 Some((to, account))
             }
-            Action::Create { .. } | Action::RotateKey { .. } => None,
+            Action::Create { .. } | Action::RotateKey { .. } | Action::Stake(_) => None,
         };
         self.accounts.insert(body.sender, sender);
         self.accounts.extend(recipient);
@@ -348,6 +454,8 @@ impl<'a, S: StateStore> Execution<'a, S> {
             let value = (*value != [0; 32]).then(|| value.to_vec());
             changes.insert(StateKey::Storage(*address, *slot).hash(), value);
         }
+        let (stakes, elected) = self.stakes.take().map(Book::close).unwrap_or_default();
+        changes.extend(stakes.into_iter().map(|(key, value)| (key.hash(), value)));
         let update = self.state.commit(changes)?;
         let results_root = if self.spec.contracts_at(self.slot) {
             results_root(self.outcomes.iter().map(|outcome| &outcome.receipt))
@@ -372,7 +480,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
         let result = BlockResult {
             update,
             outcomes,
-            elected: None,
+            elected,
         };
         Ok((header, result))
     }
@@ -396,7 +504,7 @@ fn runs_code(
             !input.is_empty() || evm::is_built_in(*to) || has_code(*to)?
         }
         Action::Create { .. } => true,
-        Action::RotateKey { .. } => false,
+        Action::RotateKey { .. } | Action::Stake(_) => false,
     })
 }
 

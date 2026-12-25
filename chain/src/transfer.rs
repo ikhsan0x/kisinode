@@ -69,7 +69,7 @@ impl<S: Storage> Node<S> {
         let (to, value, input) = match action {
             Action::Call { to, value, input } => (Some(*to), *value, input.clone()),
             Action::Create { value, init_code } => (None, *value, init_code.clone()),
-            Action::RotateKey { .. } => unreachable!("runs no code"),
+            Action::RotateKey { .. } | Action::Stake(_) => unreachable!("runs no code"),
         };
         self.estimate_gas(&Simulation {
             sender,

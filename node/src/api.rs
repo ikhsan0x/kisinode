@@ -8,10 +8,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use kisi_chain::{Storage, SubmitError, explorer::signers, hex, unhex};
+use kisi_chain::{
+    Storage, SubmitError,
+    explorer::{kind, receiver, signers},
+    hex, unhex,
+};
 use kisi_core::{
-    Action, Address, MAX_TRANSACTION_LEN, Transaction, TransactionBody, block::Header,
-    crypto::Hash, ledger::InvalidTransaction,
+    Address, MAX_TRANSACTION_LEN, Transaction, TransactionBody, block::Header, crypto::Hash,
+    ledger::InvalidTransaction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -275,16 +279,11 @@ async fn transaction(
 }
 
 fn details(body: &TransactionBody) -> TransactionDetails {
-    let (kind, to) = match &body.action {
-        Action::Call { to, .. } => ("transfer", Some(to.to_string())),
-        Action::Create { .. } => ("create", None),
-        Action::RotateKey { .. } => ("rotate_key", None),
-    };
     TransactionDetails {
         from: body.sender.to_string(),
         nonce: body.nonce,
-        kind: kind.into(),
-        to,
+        kind: kind(body).into(),
+        to: receiver(body).map(|to| to.to_string()),
         value: body.action.value().to_string(),
     }
 }

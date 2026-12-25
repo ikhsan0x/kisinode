@@ -12,6 +12,7 @@ use crate::{
     Address, ValidatorSet,
     crypto::{Hash, PublicKey, sha3_256, tagged_hash},
     evm::Code,
+    staking::{Overview, Pot, Staker, Validator},
 };
 
 /// Names one entry of the state.
@@ -25,17 +26,31 @@ pub(crate) enum StateKey {
     Storage(Address, Hash),
     /// The validators that decide on the next block, once they are elected.
     Validators,
+    /// Period, rewards and candidates.
+    Overview,
+    Validator(Address),
+    Staker(Address),
+    /// Stake that was taken back from a validator in one period.
+    Unbonding(Address, u64),
 }
 
 impl StateKey {
     pub fn hash(self) -> Hash {
         // The first byte keeps the kinds apart
+        let period = match self {
+            Self::Unbonding(_, period) => period.to_le_bytes(),
+            _ => [0; 8],
+        };
         let (kind, address, slot): (u8, &[u8], &[u8]) = match &self {
             Self::Account(address) => (0, address.as_bytes(), &[]),
             Self::PublicKey(address) => (1, address.as_bytes(), &[]),
             Self::Code(address) => (2, address.as_bytes(), &[]),
             Self::Storage(address, slot) => (3, address.as_bytes(), slot),
             Self::Validators => (4, &[], &[]),
+            Self::Overview => (5, &[], &[]),
+            Self::Validator(address) => (6, address.as_bytes(), &[]),
+            Self::Staker(address) => (7, address.as_bytes(), &[]),
+            Self::Unbonding(address, _) => (8, address.as_bytes(), &period),
         };
         tagged_hash("KISI-v1/state-key", &[&[kind], address, slot])
     }
@@ -83,6 +98,14 @@ pub(crate) struct State<'a, S> {
     version: u64,
 }
 
+// Deriving these would demand a storage that can be copied
+impl<S> Copy for State<'_, S> {}
+impl<S> Clone for State<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
 impl<'a, S: StateStore> State<'a, S> {
     pub fn new(store: &'a S, version: u64) -> Self {
         Self { store, version }
@@ -114,6 +137,24 @@ impl<'a, S: StateStore> State<'a, S> {
         bytes
             .map(|bytes| ValidatorSet::decode_elected(&bytes))
             .transpose()
+    }
+
+    /// `None` before the first block with stakes.
+    pub fn overview(&self) -> Result<Option<Overview>> {
+        self.get(StateKey::Overview)
+    }
+
+    pub fn validator(&self, address: Address) -> Result<Option<Validator>> {
+        self.get(StateKey::Validator(address))
+    }
+
+    pub fn staker(&self, address: Address) -> Result<Staker> {
+        Ok(self.get(StateKey::Staker(address))?.unwrap_or_default())
+    }
+
+    pub fn unbonding(&self, validator: Address, period: u64) -> Result<Pot> {
+        let pot = self.get(StateKey::Unbonding(validator, period))?;
+        Ok(pot.unwrap_or_default())
     }
 
     pub fn root(&self) -> Result<Hash> {

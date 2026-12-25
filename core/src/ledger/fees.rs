@@ -23,7 +23,7 @@ pub fn intrinsic_gas(rules: &Rules, encoded_len: usize) -> u64 {
 pub fn required_gas(rules: &Rules, action: &Action, encoded_len: usize) -> u64 {
     let init_code_len = match action {
         Action::Create { init_code, .. } => Some(init_code.len()),
-        Action::Call { .. } | Action::RotateKey { .. } => None,
+        Action::Call { .. } | Action::RotateKey { .. } | Action::Stake(_) => None,
     };
     required_gas_for(rules, init_code_len, encoded_len)
 }

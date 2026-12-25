@@ -57,6 +57,12 @@ impl Mempool {
         self.senders.get(sender)?.get(nonce)
     }
 
+    /// Whether the sender already waits for this to happen.
+    pub fn contains(&self, sender: Address, action: &Action) -> bool {
+        let waiting = self.senders.get(&sender).into_iter().flatten();
+        waiting.into_iter().any(|(_, tx)| tx.body.action == *action)
+    }
+
     /// Sorted by sender and nonce, so that others can accept them one by one.
     pub fn ids_in_order(&self) -> Vec<Hash> {
         let mut ids: Vec<_> = self.ids.iter().collect();
@@ -199,6 +205,10 @@ impl Mempool {
 
 /// What the proposer earns per gas, or `None` below the base fee.
 fn tip(tx: &Transaction, base_fee: Amount) -> Option<Amount> {
+    // Pays nothing, but everybody depends on it, so it comes first
+    if tx.body.action.is_free() {
+        return Some(Amount::from_units(u128::MAX));
+    }
     let above_base = tx.body.max_fee_per_gas.checked_sub(base_fee)?;
     Some(above_base.min(tx.body.max_tip_per_gas))
 }
@@ -208,7 +218,9 @@ fn pays_enough_more(old: &Transaction, new: &Transaction) -> bool {
         let required = old.checked_mul(100 + MIN_FEE_BUMP);
         required.is_some_and(|required| new.checked_mul(100) >= Some(required))
     };
-    enough(old.body.max_fee_per_gas, new.body.max_fee_per_gas)
+    // Zero is at least 10% more than zero, but a free one must not go around forever
+    new.body.max_fee_per_gas > old.body.max_fee_per_gas
+        && enough(old.body.max_fee_per_gas, new.body.max_fee_per_gas)
         && enough(old.body.max_tip_per_gas, new.body.max_tip_per_gas)
 }
 

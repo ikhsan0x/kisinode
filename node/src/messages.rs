@@ -6,6 +6,7 @@ use kisi_core::{
     AddressError, AmountError, TransactionError,
     evm::{MAX_CALL_GAS, MAX_INIT_CODE_LEN},
     ledger::InvalidTransaction,
+    staking::{MAX_CANDIDATES, MAX_COMMISSION, MAX_ENTRIES, MIN_DELEGATION, StakeError},
 };
 
 pub trait Explain {
@@ -48,6 +49,36 @@ impl Explain for InvalidTransaction {
                 format!("Kode kontrak terlalu besar. Paling banyak {MAX_INIT_CODE_LEN} byte.")
             }
             Self::Rejected => "Transaksi ditolak oleh mesin kontrak.".into(),
+            Self::Stake(error) => error.explain(),
+        }
+    }
+}
+
+impl Explain for StakeError {
+    fn explain(&self) -> String {
+        match self {
+            Self::NotSupported => "Staking belum aktif di jaringan ini.".into(),
+            Self::UnknownValidator => "Tidak ada validator dengan alamat ini.".into(),
+            Self::AlreadyValidator => "Akun ini sudah terdaftar sebagai validator.".into(),
+            Self::KeyReplaced => {
+                "Akun yang pernah mengganti kunci tidak bisa menjadi validator.".into()
+            }
+            Self::CommissionTooHigh => format!("Komisi paling tinggi {MAX_COMMISSION}%."),
+            Self::AmountTooSmall => format!("Jumlah paling kecil {MIN_DELEGATION} KISI."),
+            Self::TooManyEntries => format!(
+                "Satu akun bisa menitipkan ke paling banyak {MAX_ENTRIES} validator, dan \
+                 menunggu paling banyak {MAX_ENTRIES} penarikan."
+            ),
+            Self::Banned => "Validator ini pernah curang dan dikeluarkan selamanya.".into(),
+            Self::NotDelegated => "Titipan Anda di validator ini tidak sebanyak itu.".into(),
+            Self::NothingToWithdraw => "Belum ada penarikan yang selesai menunggu.".into(),
+            Self::StakeTooLow => "Stake validator ini belum cukup.".into(),
+            Self::AlreadyCheckedIn => "Validator ini sudah absen di masa ini.".into(),
+            Self::ListFull => format!(
+                "Sudah ada {MAX_CANDIDATES} validator, dan semuanya punya stake lebih besar."
+            ),
+            Self::TooOld => "Suara itu terlalu lama untuk dihukum.".into(),
+            Self::InvalidProof => "Suara itu tidak membuktikan kecurangan.".into(),
         }
     }
 }

@@ -214,19 +214,10 @@ struct Prepared {
 /// receipt in the format of Ethereum.
 pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
     let account = open(file)?;
-    let mut call = json!({
+    let call = json!({
         "from": hex_address(account.address()),
-        "value": format!("{:#x}", action.value().units()),
+        "action": format!("0x{}", hex(&borsh::to_vec(&action)?)),
     });
-    let input = match &action {
-        Action::Call { to, input, .. } => {
-            call["to"] = hex_address(*to).into();
-            input
-        }
-        Action::Create { init_code, .. } => init_code,
-        Action::RotateKey { .. } => bail!("belum didukung"),
-    };
-    call["input"] = format!("0x{}", hex(input)).into();
     let prepared: Prepared = api.rpc("kisi_prepareTransaction", json!([call]))?;
 
     let number = |text: &str| {
@@ -240,10 +231,13 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
         nonce: number(&prepared.nonce)?.try_into()?,
         first: prepared.needs_public_key,
     };
-    let fee = Fee {
+    let mut fee = Fee {
         max: Amount::from_units(number(&prepared.max_fee_per_gas)?),
         tip: Amount::from_units(number(&prepared.max_priority_fee_per_gas)?),
     };
+    if action.is_free() {
+        (fee.max, fee.tip) = (Amount::ZERO, Amount::ZERO);
+    }
     let gas_limit = number(&prepared.gas)?.try_into()?;
     let tx = sign(&account, position, action, gas_limit, fee, &random());
 

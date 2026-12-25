@@ -9,6 +9,7 @@ use kisi_core::{
     crypto::Hash,
     evm::Outcome,
     ledger::split_fees,
+    staking::StakeAction,
 };
 
 use crate::{Node, Storage, TokenTransfer};
@@ -123,7 +124,8 @@ impl Explorer {
             if prices.len() >= PRICED {
                 break;
             }
-            prices.extend(block.transactions.iter().map(|tx| tx.gas_price));
+            let paid = block.transactions.iter().map(|tx| tx.gas_price);
+            prices.extend(paid.filter(|price| *price > Amount::ZERO));
         }
         prices.sort_unstable();
 
@@ -246,12 +248,42 @@ pub fn receiver(body: &TransactionBody) -> Option<Address> {
     match &body.action {
         Action::Call { to, .. } => Some(*to),
         Action::Create { .. } | Action::RotateKey { .. } => None,
+        Action::Stake(action) => match action {
+            StakeAction::Delegate { targets } => match targets.as_slice() {
+                [(validator, _)] => Some(*validator),
+                _ => None,
+            },
+            StakeAction::Undelegate { validator, .. } => Some(*validator),
+            StakeAction::Report(proof) => Some(proof.validator),
+            StakeAction::Register { .. } | StakeAction::Withdraw | StakeAction::CheckIn => None,
+        },
+    }
+}
+
+/// Short name for what a transaction does.
+pub fn kind(body: &TransactionBody) -> &'static str {
+    match &body.action {
+        Action::Call { input, .. } if input.is_empty() => "transfer",
+        Action::Call { .. } => "call",
+        Action::Create { .. } => "create",
+        Action::RotateKey { .. } => "rotate_key",
+        Action::Stake(action) => match action {
+            StakeAction::Register { .. } => "register",
+            StakeAction::Delegate { .. } => "delegate",
+            StakeAction::Undelegate { .. } => "undelegate",
+            StakeAction::Withdraw => "withdraw",
+            StakeAction::CheckIn => "check_in",
+            StakeAction::Report(_) => "report",
+        },
     }
 }
 
 /// What the sender paid per gas in a block with this base fee. `None` if the
 /// block could not include the transaction.
 pub fn gas_price(body: &TransactionBody, base_fee: Amount) -> Option<Amount> {
+    if body.action.is_free() {
+        return Some(Amount::ZERO);
+    }
     let above_base = body.max_fee_per_gas.checked_sub(base_fee)?;
     base_fee.checked_add(body.max_tip_per_gas.min(above_base))
 }

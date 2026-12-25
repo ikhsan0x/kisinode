@@ -7,7 +7,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{
     ValidatorSet,
-    crypto::{Domain, Hash, SecretKey, Signature, tagged_hash},
+    crypto::{Domain, Hash, PublicKey, SecretKey, Signature, tagged_hash},
 };
 
 /// The two rounds of voting in every slot.
@@ -50,6 +50,18 @@ impl Ballot {
         let encoded = borsh::to_vec(self).expect("writing to a Vec cannot fail");
         tagged_hash("KISI-v1/ballot", &[network, &encoded])
     }
+
+    /// Whether the owner of `key` cast this vote.
+    pub(crate) fn is_signed_by(
+        &self,
+        kind: VoteKind,
+        network: &Hash,
+        key: &PublicKey,
+        signature: &Signature,
+    ) -> bool {
+        key.verify(kind.domain(), &self.message(network), signature)
+            .is_ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -89,14 +101,13 @@ impl Vote {
     }
 
     pub fn verify(&self, network: &Hash, validators: &ValidatorSet) -> Result<(), VoteError> {
-        let key = validators.key(self.validator);
-        key.ok_or(VoteError::UnknownValidator)?
-            .verify(
-                self.kind.domain(),
-                &self.ballot.message(network),
-                &self.signature,
-            )
-            .map_err(|_| VoteError::InvalidSignature)
+        let key = validators
+            .key(self.validator)
+            .ok_or(VoteError::UnknownValidator)?;
+        self.ballot
+            .is_signed_by(self.kind, network, key, &self.signature)
+            .then_some(())
+            .ok_or(VoteError::InvalidSignature)
     }
 }
 

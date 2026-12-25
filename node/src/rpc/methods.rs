@@ -527,6 +527,12 @@ impl Params<'_> {
             Some(from) => parse_address(from).ok_or_else(|| self.wrong(index, "a sender"))?,
             None => Address::from_bytes([0; Address::LEN]),
         };
+        // Ethereum has no words for stakes, so they come in the encoding of this
+        // network
+        if let Some(action) = optional("action") {
+            let action = parse_bytes(action).and_then(|bytes| borsh::from_slice(&bytes).ok());
+            return Ok((from, action.ok_or_else(|| self.wrong(index, "an action"))?));
+        }
         let value = match optional("value") {
             Some(value) => parse_amount(value).ok_or_else(|| self.wrong(index, "a value"))?,
             None => Amount::ZERO,
@@ -554,7 +560,9 @@ impl Params<'_> {
         let (to, value, input) = match action {
             Action::Create { value, init_code } => (None, value, init_code),
             Action::Call { to, value, input } => (Some(to), value, input),
-            Action::RotateKey { .. } => return Err(self.wrong(index, "a call")),
+            Action::RotateKey { .. } | Action::Stake(_) => {
+                return Err(self.wrong(index, "a call"));
+            }
         };
         let limit = MAX_CALL_GAS.min(node.spec().rules_at(node.next_slot()).gas_limit);
         Ok(Simulation {

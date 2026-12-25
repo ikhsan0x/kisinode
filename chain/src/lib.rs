@@ -5,6 +5,7 @@
 //! crate reads no clock and no random numbers, and opens no files.
 
 mod address;
+mod duties;
 pub mod explorer;
 pub mod genesis_file;
 mod mempool;

@@ -102,6 +102,7 @@ impl Chain {
             rules: None,
             validators: None,
             contracts,
+            staking: None,
         };
         let spec = ChainSpec::new(genesis, vec![upgrade]).unwrap();
         let mut store = MemoryStore::default();

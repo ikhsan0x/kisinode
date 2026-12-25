@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, GenesisError, Rules, Transaction, TransactionBody,
-    TransactionError, Upgrade, ValidatorSet,
+    TransactionError, Upgrade,
     block::{BLOCK_OVERHEAD, Block, Header},
     crypto::{PublicKey, SecretKey, sha3_256},
     ledger::{
         BlockError, InvalidTransaction, Ledger, NewBlock, build_block, genesis_block,
         intrinsic_gas, next_base_fee, verify_block,
     },
+    staking::StakingRules,
     state::MemoryStore,
     wallet::{Account, SeedPhrase},
 };
@@ -568,12 +569,14 @@ fn upgrades_change_the_rules_from_their_slot_on() {
             rules: Some(expensive.clone()),
             validators: None,
             contracts: false,
+            staking: None,
         },
         Upgrade {
             slot: 20,
             rules: None,
             validators: Some(vec![new_validator.clone()]),
             contracts: false,
+            staking: None,
         },
     ])
     .unwrap();
@@ -615,6 +618,7 @@ fn an_outdated_node_recognizes_newer_rules() {
         rules: Some(Rules::default()),
         validators: None,
         contracts: false,
+        staking: None,
     };
     let new = Chain::with_spec(upgraded(vec![upgrade]).unwrap());
     let old = Chain::with_spec(upgraded(vec![]).unwrap());
@@ -633,6 +637,79 @@ fn an_outdated_node_recognizes_newer_rules() {
     ));
 }
 
+/// Nodes from before the stakes must keep accepting newer ones until the first
+/// upgrade with stakes. These come from the program that ran the network then.
+#[test]
+fn older_nodes_recognize_the_upgrades_they_know() {
+    let key = |number| SecretKey::ml_dsa_44(&[number; 32]).public_key();
+    let genesis = Genesis {
+        chain_id: 1,
+        start_time: 0,
+        rules: Rules::default(),
+        community_pool: Address::from_first_key(&key(9)),
+        validators: vec![key(1)],
+        balances: vec![],
+        nonces: vec![],
+    };
+    let mut upgrades = vec![
+        Upgrade {
+            slot: 5,
+            validators: Some(vec![key(2)]),
+            ..Upgrade::default()
+        },
+        Upgrade {
+            slot: 9,
+            rules: Some(Rules {
+                gas_target: 1_000_000,
+                ..Rules::default()
+            }),
+            contracts: true,
+            ..Upgrade::default()
+        },
+        Upgrade {
+            slot: 12,
+            staking: Some(StakingRules {
+                period_slots: 600,
+                max_validators: 16,
+                min_stake: kisi("1000"),
+                unbonding_periods: 168,
+                min_total_stake: kisi("100000"),
+                min_validators: 4,
+                faucet: None,
+            }),
+            ..Upgrade::default()
+        },
+    ];
+    let spec = ChainSpec::new(genesis.clone(), upgrades.clone()).unwrap();
+    let hex = |hash: [u8; 32]| hash.map(|byte| format!("{byte:02x}")).concat();
+    for (slot, expected) in [
+        (
+            0,
+            "11f96ecda3d98ab560ec77972285281bf32fdfc8877ed26a135eb54468452828",
+        ),
+        (
+            5,
+            "d5a668b2e8fce95bc68b7a90f6a82eb5d3a9544eed07d9b806644affd1e40a31",
+        ),
+        (
+            9,
+            "fca89be19d175ee465037569cf47d17e3cf19e3ba95c88cbae611944292696b1",
+        ),
+        (
+            11,
+            "fca89be19d175ee465037569cf47d17e3cf19e3ba95c88cbae611944292696b1",
+        ),
+    ] {
+        assert_eq!(hex(spec.fingerprint(slot)), expected);
+    }
+    // Every limit counts from then on
+    let with_stakes = spec.fingerprint(12);
+    upgrades[2].staking.as_mut().unwrap().max_validators = 17;
+    let other = ChainSpec::new(genesis, upgrades).unwrap();
+    assert_ne!(other.fingerprint(12), with_stakes);
+    assert_eq!(other.fingerprint(11), spec.fingerprint(11));
+}
+
 #[test]
 fn broken_upgrades_are_refused() {
     let at = |slot| Upgrade {
@@ -640,6 +717,7 @@ fn broken_upgrades_are_refused() {
         rules: None,
         validators: None,
         contracts: false,
+        staking: None,
     };
     let invalid = Some(GenesisError::InvalidUpgrades);
     assert!(upgraded(vec![at(1), at(2)]).is_ok());

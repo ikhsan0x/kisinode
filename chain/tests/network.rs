@@ -1,7 +1,10 @@
 //! Simulates whole networks in memory. Time is a number, delays come from a
 //! seed, and nothing touches a socket, so every run is exactly the same.
 
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 use kisi_chain::{ChainView, Fault, Node, RecentStore, Storage, SubmitError, mentions};
 use kisi_core::{
@@ -10,6 +13,7 @@ use kisi_core::{
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, PublicKey, SecretKey, sha3_256},
     ledger::InvalidTransaction,
+    staking::{StakeAction, StakingRules},
     wallet::{Account, SeedPhrase},
 };
 use kisi_net::{DisconnectReason, Engine, Hello, Message, NewBlock, NewProposal, Output, PeerId};
@@ -65,8 +69,44 @@ fn spec_with_contracts(validators: usize, slot: u64) -> ChainSpec {
         rules: None,
         validators: None,
         contracts: true,
+        staking: None,
     };
     ChainSpec::new(genesis(validators), vec![upgrade]).unwrap()
+}
+
+const PERIOD: u64 = 10;
+
+/// Allows stakes from slot 1 on, and contracts. A period takes a minute.
+fn spec_with_stakes(validators: usize) -> ChainSpec {
+    let upgrade = Upgrade {
+        slot: 1,
+        contracts: true,
+        staking: Some(StakingRules {
+            period_slots: PERIOD,
+            max_validators: 6,
+            min_stake: "10".parse().unwrap(),
+            unbonding_periods: 3,
+            min_total_stake: "400".parse().unwrap(),
+            min_validators: 4,
+            faucet: None,
+        }),
+        ..Upgrade::default()
+    };
+    ChainSpec::new(genesis(validators), vec![upgrade]).unwrap()
+}
+
+fn validator_address(number: usize) -> Address {
+    Address::from_first_key(&validator_key(number).public_key())
+}
+
+/// The same amount for each of the first validators.
+fn delegate(sender: usize, nonce: u64, validators: usize, amount: &str) -> Transaction {
+    let targets = (0..validators).map(|n| (validator_address(n), amount.parse().unwrap()));
+    let mut targets: Vec<_> = targets.collect();
+    targets.sort();
+    let mut body = transfer(sender, nonce, 0).body;
+    body.action = Action::Stake(StakeAction::Delegate { targets });
+    account(sender).sign(body, nonce == 0, &[0; 32])
 }
 
 /// A contract that stores the height and the time, and announces its creator. So
@@ -465,6 +505,28 @@ impl Network {
         self.now - start
     }
 
+    /// Runs until these validators, and nobody else, decide on the next block.
+    fn run_until_elected(&mut self, expected: &[usize]) {
+        let expected: BTreeSet<_> = expected.iter().map(|n| validator_address(*n)).collect();
+        let start = self.now;
+        let done = |network: &Self| {
+            let mut living = network.members.iter().filter(|member| member.alive);
+            living.all(|member| {
+                let validators = member.node.validators();
+                validators.is_elected()
+                    && validators.addresses().collect::<BTreeSet<_>>() == expected
+            })
+        };
+        while !done(self) {
+            assert!(
+                self.now < start + 5 * PERIOD * 6_000,
+                "{:?}",
+                self.heights()
+            );
+            self.run(100);
+        }
+    }
+
     fn assert_agreement(&self) {
         let tip = self.members[0].node.tip();
         for member in &self.members {
@@ -748,14 +810,20 @@ fn a_divided_network_waits_instead_of_splitting() {
 /// `settle`.
 #[test]
 fn validators_agree_despite_crashes_and_a_cheater() {
-    let mut caught = 0;
-    let spec = spec_with_contracts(4, 1);
+    let (mut caught, mut punished, mut elections) = (0, 0, 0);
+    let spec = spec_with_stakes(4);
     for seed in 0..CHAOS_ROUNDS {
         let mut network = Network::with_spec(&spec, 150 + seed);
         network.join_as(load(&spec, usize::MAX, Disk::new()), Some(3));
         network.join_as(load(&spec, 10, Disk::new()), None);
         (0..4).for_each(|other| network.connect(4, other));
         network.connect(5, 0);
+        if seed % 4 != 0 {
+            network.run(6_000);
+            network.submit(0, delegate(0, 0, 4, "200"));
+            // Everybody else could decide without the cheater
+            network.run_until_elected(&[0, 1, 2, 3]);
+        }
         for _ in 0..80 {
             let (a, b) = (network.random(6) as usize, network.random(6) as usize);
             match network.random(8) {
@@ -803,15 +871,141 @@ fn validators_agree_despite_crashes_and_a_cheater() {
             assert!(reasons.iter().all(honest), "{reasons:?}");
         }
         for fault in &network.faults {
-            let Fault::DoubleVote { validator, .. } = fault else {
-                panic!("{fault:?}");
-            };
-            let cheater = validator_key(3).public_key();
-            assert_eq!(*validator, Address::from_first_key(&cheater));
-            caught += 1;
+            match fault {
+                // The cheater runs twice, but does not care
+                Fault::SameKey => {}
+                Fault::DoubleVote { validator, .. } => {
+                    assert_eq!(*validator, validator_address(3));
+                    caught += 1;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let ledger = network.members[0].node.ledger();
+        elections += ledger.staking().unwrap().unwrap().period;
+        for number in 0..4 {
+            let validator = ledger.validator(validator_address(number)).unwrap();
+            let banned = validator.unwrap().banned;
+            assert!(!banned || number == 3, "an honest validator was banned");
+            punished += u32::from(banned);
         }
     }
+    println!("caught {caught} times, punished {punished} times, {elections} periods");
     assert!(caught > 0, "the cheater never cheated");
+    if CHAOS_ROUNDS >= 8 {
+        assert!(punished > 0, "nobody reported the cheater");
+    }
+}
+
+/// Nobody has to do anything for this, except to run a node.
+#[test]
+fn validators_come_and_go_while_the_network_runs() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 31);
+    // Only follows, and forgets old blocks
+    network.join_as(load(&spec, 10, Disk::new()), None);
+    network.connect(4, 0);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+
+    // A new validator gets some money, and registers
+    let key = validator_key(5);
+    let mut pay = transfer(1, 0, 0).body;
+    pay.action = Action::Call {
+        to: validator_address(5),
+        value: "900".parse().unwrap(),
+        input: Vec::new(),
+    };
+    network.submit(1, account(1).sign(pay, true, &[0; 32]));
+    network.run(20_000);
+    network.join_as(load(&spec, usize::MAX, Disk::new()), Some(5));
+    network.connect(5, 1);
+    network.connect(5, 2);
+    network.run(5_000);
+    let mut register = transfer(1, 0, 0).body;
+    register.sender = validator_address(5);
+    register.action = Action::Stake(StakeAction::Register {
+        commission: 10,
+        amount: "200".parse().unwrap(),
+    });
+    let register = Transaction::sign(register, &key, true, &[0; 32]);
+    network.submit(5, register);
+    network.run_until_elected(&[0, 1, 2, 3, 5]);
+    network.members[5]
+        .node
+        .validators()
+        .members()
+        .for_each(|(_, weight)| assert!(weight >= 200));
+
+    // Loses its place after a while, and gets it back by itself
+    network.crash(5);
+    network.run_until_elected(&[0, 1, 2, 3]);
+    network.run(PERIOD * 6_000);
+    network.restart(5, &spec);
+    network.connect(5, 0);
+    network.connect(5, 3);
+    network.run_until_elected(&[0, 1, 2, 3, 5]);
+    network.run(5_000);
+    network.assert_agreement();
+
+    // A stranger who comes much later learns all these validators one by one. One
+    // of the nodes that it asks does not have the first blocks anymore
+    network.join_as(load(&spec, usize::MAX, Disk::new()), None);
+    network.connect(6, 4);
+    network.connect(6, 5);
+    network.run(5_000);
+    network.assert_agreement();
+    assert_eq!(network.faults, []);
+    for member in &network.members {
+        let honest = |reason: &DisconnectReason| *reason == DisconnectReason::Duplicate;
+        assert!(
+            member.disconnects.iter().all(honest),
+            "{:?}",
+            member.disconnects
+        );
+    }
+    let ledger = network.members[6].node.ledger();
+    assert_eq!(
+        ledger
+            .validator(validator_address(5))
+            .unwrap()
+            .unwrap()
+            .commission,
+        10
+    );
+}
+
+/// Somebody starts the new server before the old one is off.
+#[test]
+fn a_second_machine_with_the_same_wallet_notices_the_first() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 32);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    network.join_as(load(&spec, usize::MAX, Disk::new()), Some(3));
+    (0..4).for_each(|other| network.connect(4, other));
+    network.run(3_000);
+    assert!(network.members[4].node.is_listening());
+    network.run(PERIOD * 6_000);
+    // The first machine never hears anything from the second one
+    assert!(!network.faults.is_empty());
+    assert!(network.faults.iter().all(|fault| *fault == Fault::SameKey));
+    assert!(network.members[4].node.is_listening());
+
+    // The old one is off. After a while, the new one can be sure
+    network.crash(3);
+    network.restart(4, &spec);
+    (0..3).for_each(|other| network.connect(4, other));
+    network.faults.clear();
+    network.run(2 * PERIOD * 6_000);
+    assert!(!network.members[4].node.is_listening());
+    network.crash(2);
+    let height = network.members[0].node.tip().height;
+    network.submit(0, transfer(1, 0, 0));
+    network.run_until(height + 1);
+    assert_eq!(network.faults, []);
 }
 
 /// The worst moment for a power cut: everyone has promised to accept a block, but
@@ -923,6 +1117,7 @@ fn an_upgrade_does_not_stop_the_network() {
         }),
         validators: None,
         contracts: false,
+        staking: None,
     };
     let new = ChainSpec::new(genesis(4), vec![upgrade]).unwrap();
     let mut network = Network::of_validators(4, 9);

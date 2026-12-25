@@ -14,8 +14,9 @@ use anyhow::anyhow;
 use crate::{
     Address, ChainSpec, Transaction, ValidatorSet,
     block::{Block, Header, transactions_root, witness_root},
-    crypto::Hash,
+    crypto::{Hash, PublicKey},
     evm::Outcome,
+    staking::StakeAction,
     state::{Account, State, StateKey, StateStore, StateUpdate, commit_genesis},
 };
 use execution::Execution;
@@ -201,6 +202,22 @@ pub fn verify_header(
         return Err(BlockError::WrongBaseFee);
     }
     Ok(())
+}
+
+/// Whether the sender could do this in a block after `parent`. Says nothing about
+/// the balance, the nonce and the signature of the transaction.
+pub fn check_stake<S: StateStore>(
+    spec: &ChainSpec,
+    parent: &Header,
+    store: &S,
+    slot: u64,
+    (sender, key): (Address, Option<&PublicKey>),
+    action: &StakeAction,
+) -> Result<(), ApplyError> {
+    let validators = validators_after(spec, parent, store)?;
+    let execution = Execution::new(spec, parent, store, slot, validators)
+        .map_err(|error| ApplyError::Storage(error.into()))?;
+    execution.try_stake(sender, key, action).map(|_| ())
 }
 
 /// Checks a block from another node by executing it again. See [`verify_header`]

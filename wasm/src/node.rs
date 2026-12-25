@@ -5,7 +5,7 @@ use js_sys::{Array, Uint8Array};
 use kisi_chain::{
     ChainView, Fee, Node, OwnTransaction, PoolError, Position, RecentStore, Storage, SubmitError,
     Token, TokenTransfer,
-    explorer::{BlockSummary, Explorer, gas_price, paid_fee, receiver, signers},
+    explorer::{BlockSummary, Explorer, gas_price, kind, paid_fee, receiver, signers},
     genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas, unhex,
     unhex_vec,
 };
@@ -901,12 +901,7 @@ impl WebNode {
             id: hex(&body.id()),
             height: place.map(|at| at.height),
             time: place.map(|at| genesis.slot_time(at.slot)),
-            kind: match &body.action {
-                Action::Call { input, .. } if input.is_empty() => "transfer",
-                Action::Call { .. } => "call",
-                Action::Create { .. } => "create",
-                Action::RotateKey { .. } => "rotate_key",
-            },
+            kind: kind(body),
             from: body.sender.to_string(),
             to: to.map(|to| to.to_string()),
             value: body.action.value().to_string(),
@@ -968,7 +963,7 @@ impl WebNode {
         let input: &[u8] = match &body.action {
             Action::Call { input, .. } => input,
             Action::Create { init_code, .. } => init_code,
-            Action::RotateKey { .. } => &[],
+            Action::RotateKey { .. } | Action::Stake(_) => &[],
         };
         let outcome = place.map(|at| &at.outcome);
         let failed = outcome.filter(|outcome| !outcome.receipt.success);

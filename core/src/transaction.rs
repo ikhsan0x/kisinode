@@ -3,6 +3,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use crate::{
     Address, Amount,
     crypto::{CryptoError, Domain, Hash, PublicKey, SecretKey, Signature, tagged_hash},
+    staking::StakeAction,
 };
 
 /// Largest encoded transaction. Leaves room for the biggest contract the EVM
@@ -24,6 +25,9 @@ pub enum Action {
     Create { value: Amount, init_code: Vec<u8> } = 1,
     /// Replaces the key of the sender. The address stays the same.
     RotateKey { new_key: PublicKey } = 2,
+    /// Becomes a validator, trusts others with money, and more. Exists from a
+    /// certain upgrade on.
+    Stake(StakeAction) = 3,
 }
 
 impl Action {
@@ -31,6 +35,7 @@ impl Action {
         match self {
             Self::Call { value, .. } | Self::Create { value, .. } => *value,
             Self::RotateKey { .. } => Amount::ZERO,
+            Self::Stake(action) => action.value(),
         }
     }
 
@@ -40,8 +45,13 @@ impl Action {
         match self {
             Self::Call { input, .. } => !input.is_empty(),
             Self::Create { .. } => true,
-            Self::RotateKey { .. } => false,
+            Self::RotateKey { .. } | Self::Stake(_) => false,
         }
+    }
+
+    /// Whether the fee is zero, whatever the transaction offers.
+    pub fn is_free(&self) -> bool {
+        matches!(self, Self::Stake(action) if action.is_free())
     }
 }
 

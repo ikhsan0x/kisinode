@@ -520,6 +520,13 @@ impl Engine {
             let peers = self.peers.values_mut();
             peers.for_each(|peer| peer.ask_waiting = Some(now));
         }
+        // Once there is a block at this height, honest peers forget the others, and
+        // cannot answer anymore
+        let height = chain.tip().height;
+        self.new_block
+            .take_if(|assembly| assembly.announced.header.height <= height);
+        self.proposal
+            .take_if(|assembly| assembly.announced.header.height <= height);
         let deadlines = [
             self.download.as_ref().map(|d| (d.peer, d.deadline)),
             self.new_block.as_ref().map(|a| (a.peer, a.deadline)),

@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow};
-use kisi_core::{Address, Amount, Genesis, Rules, Upgrade, crypto::PublicKey};
+use kisi_core::{
+    Address, Amount, Genesis, Rules, Upgrade, crypto::PublicKey, staking::StakingRules,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -31,6 +33,43 @@ struct UpgradeFile {
     validators: Option<Vec<String>>,
     #[serde(default)]
     contracts: bool,
+    staking: Option<StakingFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StakingFile {
+    period_slots: u64,
+    max_validators: u16,
+    min_stake: String,
+    unbonding_periods: u64,
+    min_total_stake: String,
+    min_validators: u16,
+    faucet: Option<FaucetFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaucetFile {
+    address: String,
+    /// Filled up to this balance in every period.
+    balance: String,
+}
+
+impl StakingFile {
+    fn parse(self) -> Result<StakingRules> {
+        let faucet =
+            |file: FaucetFile| -> Result<_> { Ok((file.address.parse()?, file.balance.parse()?)) };
+        Ok(StakingRules {
+            period_slots: self.period_slots,
+            max_validators: self.max_validators,
+            min_stake: self.min_stake.parse()?,
+            unbonding_periods: self.unbonding_periods,
+            min_total_stake: self.min_total_stake.parse()?,
+            min_validators: self.min_validators,
+            faucet: self.faucet.map(faucet).transpose()?,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,7 +125,7 @@ pub fn key_from_text(text: &str) -> Result<PublicKey> {
 
 fn parse_validators(keys: &[String]) -> Result<Vec<PublicKey>> {
     let keys = keys.iter().map(|key| key_from_text(key));
-    Ok(keys.collect::<Result<Vec<_>>>()?.into())
+    keys.collect()
 }
 
 pub fn to_json(genesis: &Genesis) -> Result<String> {
@@ -144,6 +183,7 @@ pub fn parse_upgrades(json: &str) -> Result<Vec<Upgrade>> {
             rules: file.rules.map(RulesFile::parse).transpose()?,
             validators: validators.transpose()?,
             contracts: file.contracts,
+            staking: file.staking.map(StakingFile::parse).transpose()?,
         })
     });
     upgrades.collect()

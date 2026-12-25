@@ -6,6 +6,7 @@ use crate::{
     Address, Amount, ValidatorSet,
     block::BLOCK_OVERHEAD,
     crypto::{Hash, PublicKey, tagged_hash},
+    staking::{StakingRules, emitted_after},
 };
 
 /// Everything the nodes of one network must agree on before the first block.
@@ -98,12 +99,17 @@ impl Genesis {
         if funded.len() != self.balances.len() || used.len() != self.nonces.len() {
             return Err(GenesisError::DuplicateAddress);
         }
+        self.supply()?;
+        self.rules.check()
+    }
+
+    /// Everything that exists at the start.
+    fn supply(&self) -> Result<Amount, GenesisError> {
         self.balances
             .iter()
             .try_fold(Amount::ZERO, |sum, (_, amount)| sum.checked_add(*amount))
             .filter(|sum| *sum <= Amount::TOTAL_SUPPLY)
-            .ok_or(GenesisError::TooMuchMoney)?;
-        self.rules.check()
+            .ok_or(GenesisError::TooMuchMoney)
     }
 
     /// Identifies the network. Nodes with another hash cannot talk to each other.
@@ -127,7 +133,7 @@ impl Genesis {
 
 /// New rules from a certain slot on. Every node has to know them before that,
 /// or it can no longer follow the chain.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Upgrade {
     pub slot: u64,
     /// Replaces all limits and prices. The length of a slot cannot change.
@@ -137,6 +143,9 @@ pub struct Upgrade {
     /// Allows contracts, for good. Not part of [`Rules`], since those also exist
     /// in the genesis, whose hash must not change.
     pub contracts: bool,
+    /// Allows stakes, for good, or changes their limits. Validators are elected as
+    /// soon as there is enough stake, and appointed ones no longer matter.
+    pub staking: Option<StakingRules>,
 }
 
 /// The rules of a network over its whole life: where it starts, and everything
@@ -148,6 +157,8 @@ pub struct Upgrade {
 pub struct ChainSpec {
     genesis: Genesis,
     upgrades: Vec<Upgrade>,
+    /// Money that did not exist at the start, and is paid out as rewards.
+    rewards: Amount,
     /// Everybody who was ever appointed, and from which slot on. Oldest first.
     appointed: Vec<(u64, ValidatorSet)>,
     hash: Hash,
@@ -176,11 +187,16 @@ impl ChainSpec {
                 }
                 appointed.push((upgrade.slot, validators));
             }
+            if upgrade.staking.as_ref().is_some_and(|s| !s.is_valid()) {
+                return Err(GenesisError::InvalidRules);
+            }
         }
+        let rewards = Amount::TOTAL_SUPPLY.checked_sub(genesis.supply()?);
         let hash = genesis.hash();
         Ok(Self {
             genesis,
             upgrades,
+            rewards: rewards.ok_or(GenesisError::TooMuchMoney)?,
             appointed,
             hash,
         })
@@ -221,6 +237,28 @@ impl ChainSpec {
         self.active(slot).any(|upgrade| upgrade.contracts)
     }
 
+    /// The first slot with stakes, if one is planned.
+    pub fn staking_from(&self) -> Option<u64> {
+        let first = self
+            .upgrades
+            .iter()
+            .find(|upgrade| upgrade.staking.is_some());
+        first.map(|upgrade| upgrade.slot)
+    }
+
+    /// `None` as long as there are no stakes.
+    pub fn staking_at(&self, slot: u64) -> Option<&StakingRules> {
+        self.active(slot)
+            .find_map(|upgrade| upgrade.staking.as_ref())
+    }
+
+    /// Sum of all rewards until `slot`, if the first one began to grow in `start`.
+    pub fn emitted_at(&self, slot: u64, start: u64) -> Amount {
+        let slots = slot.saturating_sub(start);
+        let seconds = slots.saturating_mul(self.genesis.rules.slot_seconds);
+        emitted_after(seconds, self.rewards)
+    }
+
     /// Version of the rules in `slot`, which every header names.
     pub fn version_at(&self, slot: u64) -> u32 {
         1 + self.active(slot).count() as u32
@@ -247,7 +285,24 @@ impl ChainSpec {
     /// future do not count, so that nodes can be updated one after the other.
     pub fn fingerprint(&self, slot: u64) -> Hash {
         let active = &self.upgrades[..self.active(slot).count()];
-        let encoded = borsh::to_vec(active).expect("writing to a Vec cannot fail");
-        tagged_hash("KISI-v1/upgrades", &[&encoded])
+        let encode = |upgrade: &Upgrade| {
+            let known = (&upgrade.rules, &upgrade.validators, upgrade.contracts);
+            borsh::to_vec(&(upgrade.slot, known)).expect("writing to a Vec cannot fail")
+        };
+        let count = (active.len() as u32).to_le_bytes();
+        let encoded = active.iter().map(encode).collect::<Vec<_>>().concat();
+        let hash = tagged_hash("KISI-v1/upgrades", &[&count, &encoded]);
+
+        // Programs from before the stakes know only the hash above. They must still
+        // recognize this one until the first upgrade with stakes
+        let staking: Vec<_> = active
+            .iter()
+            .filter_map(|upgrade| Some((upgrade.slot, upgrade.staking.as_ref()?)))
+            .collect();
+        if staking.is_empty() {
+            return hash;
+        }
+        let encoded = borsh::to_vec(&staking).expect("writing to a Vec cannot fail");
+        tagged_hash("KISI-v1/staking-upgrades", &[&hash, &encoded])
     }
 }
