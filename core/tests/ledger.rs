@@ -55,7 +55,7 @@ impl Chain {
             start_time: 1_800_000_000,
             rules,
             community_pool: POOL,
-            validators: vec![validator_key().public_key()].into(),
+            validators: vec![validator_key().public_key()],
             balances,
             nonces: vec![],
         };
@@ -506,7 +506,7 @@ fn a_broken_genesis_is_refused() {
     let key = |i: u8| SecretKey::ml_dsa_44(&[i; 32]).public_key();
     for validators in [vec![], vec![key(1), key(1)], (0..33).map(key).collect()] {
         assert_eq!(
-            check(&|g| g.validators = validators.clone().into()),
+            check(&|g| g.validators = validators.clone()),
             Err(GenesisError::InvalidValidators)
         );
     }
@@ -572,7 +572,7 @@ fn upgrades_change_the_rules_from_their_slot_on() {
         Upgrade {
             slot: 20,
             rules: None,
-            validators: Some(vec![new_validator.clone()].into()),
+            validators: Some(vec![new_validator.clone()]),
             contracts: false,
         },
     ])
@@ -602,9 +602,9 @@ fn upgrades_change_the_rules_from_their_slot_on() {
         proposers.collect::<Vec<_>>(),
         [validator(), validator(), validator(), new_address]
     );
-    let set = spec.validators_with_root(&headers[3].validators_root);
+    let set = spec.appointed_with_root(&headers[3].validators_root);
     assert_eq!(set.unwrap().keys(), [new_validator]);
-    assert_eq!(spec.validators_with_root(&[0; 32]), None);
+    assert_eq!(spec.appointed_with_root(&[0; 32]), None);
 }
 
 /// A node that missed an update must notice it instead of blaming the others.
@@ -661,7 +661,7 @@ fn broken_upgrades_are_refused() {
         Some(GenesisError::InvalidRules)
     );
     let mut nobody = at(1);
-    nobody.validators = Some(ValidatorSet::from(vec![]));
+    nobody.validators = Some(vec![]);
     assert_eq!(
         upgraded(vec![nobody]).err(),
         Some(GenesisError::InvalidValidators)

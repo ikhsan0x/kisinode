@@ -12,11 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::anyhow;
 
 use crate::{
-    Address, ChainSpec, Transaction,
+    Address, ChainSpec, Transaction, ValidatorSet,
     block::{Block, Header, transactions_root, witness_root},
     crypto::Hash,
     evm::Outcome,
-    state::{Account, StateKey, StateStore, StateUpdate, commit_genesis},
+    state::{Account, State, StateKey, StateStore, StateUpdate, commit_genesis},
 };
 use execution::Execution;
 use fees::required_gas_for;
@@ -75,6 +75,7 @@ pub fn genesis_block(
         .map(|(address, account)| (StateKey::Account(*address).hash(), encode_account(account)))
         .collect();
     let update = commit_genesis(empty_store, changes)?;
+    let validators = spec.appointed_after(0);
     let header = Header {
         version: spec.version_at(0),
         height: 0,
@@ -84,8 +85,8 @@ pub fn genesis_block(
         transactions_root: transactions_root(&[]),
         witness_root: witness_root(&[]),
         results_root: NO_RESULTS,
-        validators_root: genesis.validators.root(),
-        proposer: genesis.validators.proposer_address(0),
+        validators_root: validators.root(),
+        proposer: validators.proposer_address(0),
         gas_used: 0,
         base_fee: genesis.rules.min_base_fee,
     };
@@ -104,6 +105,8 @@ pub struct BlockResult {
     pub update: StateUpdate,
     /// In block order.
     pub outcomes: Vec<Outcome>,
+    /// Validators that this block has elected, who decide from the next one on.
+    pub elected: Option<ValidatorSet>,
 }
 
 /// A new block together with its result.
@@ -123,7 +126,8 @@ pub fn build_block<S: StateStore>(
     slot: u64,
     candidates: impl IntoIterator<Item = Transaction>,
 ) -> Result<NewBlock, BlockError> {
-    let mut execution = Execution::new(spec, parent, store, slot)?;
+    let validators = validators_after(spec, parent, store)?;
+    let mut execution = Execution::new(spec, parent, store, slot, validators)?;
     let mut transactions = Vec::new();
     let mut rejected = Vec::new();
     // Senders with a transaction that did not fit. What they sent after it has to
@@ -154,12 +158,28 @@ pub fn build_block<S: StateStore>(
     })
 }
 
+/// The validators that decide on the block after `parent`, whose state `store` has.
+pub fn validators_after<S: StateStore>(
+    spec: &ChainSpec,
+    parent: &Header,
+    store: &S,
+) -> anyhow::Result<ValidatorSet> {
+    let elected = State::new(store, parent.height).elected()?;
+    Ok(elected.unwrap_or_else(|| spec.appointed_after(parent.slot).clone()))
+}
+
 /// Checks everything about a header that needs neither the transactions nor the
 /// state, so a node can do this before it spends more time or bandwidth.
+/// `validators` are those from [`validators_after`].
 ///
 /// Whether the slot lies in the future depends on the clock, and whether the
 /// block is final on the votes. The caller has to check both.
-pub fn verify_header(spec: &ChainSpec, parent: &Header, header: &Header) -> Result<(), BlockError> {
+pub fn verify_header(
+    spec: &ChainSpec,
+    parent: &Header,
+    validators: &ValidatorSet,
+    header: &Header,
+) -> Result<(), BlockError> {
     if header.parent != parent.id() || Some(header.height) != parent.height.checked_add(1) {
         return Err(BlockError::WrongParent);
     }
@@ -171,7 +191,6 @@ pub fn verify_header(spec: &ChainSpec, parent: &Header, header: &Header) -> Resu
         let found = header.version;
         return Err(BlockError::WrongVersion { expected, found });
     }
-    let validators = spec.validators_after(parent.slot);
     if header.validators_root != validators.root() {
         return Err(BlockError::WrongValidators);
     }
@@ -193,11 +212,12 @@ pub fn verify_block<S: StateStore>(
     block: &Block,
 ) -> Result<BlockResult, BlockError> {
     let header = &block.header;
-    verify_header(spec, parent, header)?;
+    let validators = validators_after(spec, parent, store)?;
+    verify_header(spec, parent, &validators, header)?;
     if !header.commits_to(&block.transactions) {
         return Err(BlockError::WrongRoot);
     }
-    let mut execution = Execution::new(spec, parent, store, header.slot)?;
+    let mut execution = Execution::new(spec, parent, store, header.slot, validators)?;
     for (index, tx) in block.transactions.iter().enumerate() {
         execution.apply(tx).map_err(|error| match error {
             ApplyError::Invalid(reason) => BlockError::Transaction { index, reason },

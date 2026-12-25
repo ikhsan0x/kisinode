@@ -33,7 +33,7 @@ fn new_node(max_blocks: usize) -> Node<RecentStore> {
         start_time: START,
         rules: Rules::default(),
         community_pool: Address::from_bytes([0xcc; 20]),
-        validators: vec![key(1).public_key(), key(2).public_key()].into(),
+        validators: vec![key(1).public_key(), key(2).public_key()],
         balances: vec![(account(0).address(), "1000".parse().unwrap())],
         nonces: vec![],
     };

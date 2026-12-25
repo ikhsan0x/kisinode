@@ -5,7 +5,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use crate::{
     Address, Amount, ValidatorSet,
     block::BLOCK_OVERHEAD,
-    crypto::{Hash, tagged_hash},
+    crypto::{Hash, PublicKey, tagged_hash},
 };
 
 /// Everything the nodes of one network must agree on before the first block.
@@ -17,7 +17,8 @@ pub struct Genesis {
     pub rules: Rules,
     /// Receives a share of all fees.
     pub community_pool: Address,
-    pub validators: ValidatorSet,
+    /// The first validators, in the order in which they take turns.
+    pub validators: Vec<PublicKey>,
     pub balances: Vec<(Address, Amount)>,
     /// Transactions that an account has already sent on an earlier network with
     /// the same chain id. Without them, anyone could repeat those here.
@@ -89,7 +90,7 @@ impl Rules {
 
 impl Genesis {
     fn check(&self) -> Result<(), GenesisError> {
-        if !self.validators.is_valid() {
+        if !ValidatorSet::from(self.validators.clone()).is_valid() {
             return Err(GenesisError::InvalidValidators);
         }
         let funded: BTreeSet<_> = self.balances.iter().map(|(address, _)| address).collect();
@@ -132,7 +133,7 @@ pub struct Upgrade {
     /// Replaces all limits and prices. The length of a slot cannot change.
     pub rules: Option<Rules>,
     /// Decides on every block whose parent is in `slot` or later.
-    pub validators: Option<ValidatorSet>,
+    pub validators: Option<Vec<PublicKey>>,
     /// Allows contracts, for good. Not part of [`Rules`], since those also exist
     /// in the genesis, whose hash must not change.
     pub contracts: bool,
@@ -147,6 +148,8 @@ pub struct Upgrade {
 pub struct ChainSpec {
     genesis: Genesis,
     upgrades: Vec<Upgrade>,
+    /// Everybody who was ever appointed, and from which slot on. Oldest first.
+    appointed: Vec<(u64, ValidatorSet)>,
     hash: Hash,
 }
 
@@ -154,6 +157,7 @@ impl ChainSpec {
     pub fn new(genesis: Genesis, upgrades: Vec<Upgrade>) -> Result<Self, GenesisError> {
         genesis.check()?;
         let mut previous = 0;
+        let mut appointed = vec![(0, ValidatorSet::from(genesis.validators.clone()))];
         for upgrade in &upgrades {
             if upgrade.slot <= previous {
                 return Err(GenesisError::InvalidUpgrades);
@@ -165,14 +169,19 @@ impl ChainSpec {
                     return Err(GenesisError::InvalidUpgrades);
                 }
             }
-            if upgrade.validators.as_ref().is_some_and(|v| !v.is_valid()) {
-                return Err(GenesisError::InvalidValidators);
+            if let Some(keys) = &upgrade.validators {
+                let validators = ValidatorSet::from(keys.clone());
+                if !validators.is_valid() {
+                    return Err(GenesisError::InvalidValidators);
+                }
+                appointed.push((upgrade.slot, validators));
             }
         }
         let hash = genesis.hash();
         Ok(Self {
             genesis,
             upgrades,
+            appointed,
             hash,
         })
     }
@@ -217,22 +226,21 @@ impl ChainSpec {
         1 + self.active(slot).count() as u32
     }
 
-    /// The validators that decide on the block after one in `parent_slot`.
+    /// The appointed validators that decide on the block after one in `parent_slot`,
+    /// unless there are elected ones by then.
     ///
     /// Depends on the parent, because the set must not change while a block is
     /// being decided. Two overlapping sets could otherwise choose two blocks.
-    pub fn validators_after(&self, parent_slot: u64) -> &ValidatorSet {
-        let mut active = self.active(parent_slot);
-        let changed = active.find_map(|upgrade| upgrade.validators.as_ref());
-        changed.unwrap_or(&self.genesis.validators)
+    pub fn appointed_after(&self, parent_slot: u64) -> &ValidatorSet {
+        let sets = self.appointed.iter().rev();
+        let mut started = sets.skip_while(|(slot, _)| *slot > parent_slot);
+        &started.next().expect("the genesis starts with slot 0").1
     }
 
-    /// The set with this [`ValidatorSet::root`], if it ever decides on blocks.
-    pub fn validators_with_root(&self, root: &Hash) -> Option<&ValidatorSet> {
-        let later = self.upgrades.iter().filter_map(|u| u.validators.as_ref());
-        std::iter::once(&self.genesis.validators)
-            .chain(later)
-            .find(|validators| validators.root() == *root)
+    /// The appointed set with this [`ValidatorSet::root`].
+    pub fn appointed_with_root(&self, root: &Hash) -> Option<&ValidatorSet> {
+        let mut sets = self.appointed.iter().map(|(_, validators)| validators);
+        sets.find(|validators| validators.root() == *root)
     }
 
     /// Tells nodes with different rules apart. Upgrades that still lie in the

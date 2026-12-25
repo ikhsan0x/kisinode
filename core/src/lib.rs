@@ -26,4 +26,4 @@ pub use merkle::merkle_root;
 pub use transaction::{
     Action, MAX_TRANSACTION_LEN, Transaction, TransactionBody, TransactionError,
 };
-pub use validators::ValidatorSet;
+pub use validators::{ValidatorSet, Weights};

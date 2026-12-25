@@ -28,7 +28,7 @@ fn genesis() -> Genesis {
         start_time: 1_800_000_000,
         rules: Rules::default(),
         community_pool: POOL,
-        validators: vec![validator().public_key()].into(),
+        validators: vec![validator().public_key()],
         balances: vec![
             (account(0).address(), "1000".parse().unwrap()),
             (account(1).address(), "1000".parse().unwrap()),
@@ -424,7 +424,7 @@ fn no_block_without_transactions_or_by_a_stranger() {
 fn one_of_four(path: &Path) -> Node {
     let keys = (0..4).map(|i| SecretKey::ml_dsa_44(&[0xaa + i; 32]).public_key());
     let mut genesis = genesis();
-    genesis.validators = keys.collect::<Vec<_>>().into();
+    genesis.validators = keys.collect();
     open(genesis, path).unwrap()
 }
 
@@ -494,7 +494,7 @@ fn upgrades_are_read_from_a_file() {
         Upgrade {
             slot: 5,
             rules: None,
-            validators: Some(vec![validator().public_key()].into()),
+            validators: Some(vec![validator().public_key()]),
             contracts: false,
         },
         Upgrade {

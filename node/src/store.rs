@@ -67,6 +67,9 @@ const RESULTS_SCHEMA: &str = "
         topic BLOB NOT NULL, -- The first one, or empty
         PRIMARY KEY (height, position, address, topic)
     ) WITHOUT ROWID;
+    -- Addresses and weights of elected validators
+    CREATE TABLE IF NOT EXISTS electorates (root BLOB PRIMARY KEY, members BLOB NOT NULL)
+        WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS logs_address ON logs (address, height);
     CREATE INDEX IF NOT EXISTS logs_topic ON logs (topic, height);
 ";
@@ -272,6 +275,15 @@ impl Storage for Store {
         Ok(1)
     }
 
+    fn electorate(&self, root: &Hash) -> Result<Option<Vec<(Address, u64)>>> {
+        self.db
+            .prepare_cached("SELECT members FROM electorates WHERE root = ?")?
+            .query_row([root], |row| row.get::<_, Vec<u8>>(0))
+            .optional()?
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
     fn outcomes(&self, height: u64) -> Result<Option<Vec<Outcome>>> {
         self.db
             .prepare_cached("SELECT outcomes FROM outcomes WHERE height = ?")?
@@ -294,12 +306,17 @@ impl Storage for Store {
         certificate: Option<&Certificate>,
         result: BlockResult,
     ) -> Result<()> {
+        let previous = self.tip()?;
         let tx = self.db.transaction()?;
         insert_block(&tx, &block.header, certificate)?;
-        let previous = block.header.height.saturating_sub(1);
-        if !keeps_certificate(previous) {
+        if let Some(previous) = previous.filter(|tip| !keeps_certificate(tip, &block.header)) {
             tx.prepare_cached("DELETE FROM certificates WHERE height = ?")?
-                .execute([sql(previous)?])?;
+                .execute([sql(previous.height)?])?;
+        }
+        if let Some(elected) = &result.elected {
+            let members: Vec<_> = elected.members().collect();
+            tx.prepare_cached("INSERT INTO electorates (root, members) VALUES (?, ?)")?
+                .execute(params![elected.root(), borsh::to_vec(&members)?])?;
         }
         {
             let mut insert = tx.prepare_cached(

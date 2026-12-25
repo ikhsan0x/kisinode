@@ -100,14 +100,15 @@ impl Vote {
     }
 }
 
-/// Votes of one kind for one block from more than two thirds of the validators.
+/// Votes of one kind for one block from validators with more than two thirds of the
+/// weight.
 ///
 /// Precommits make the block final, and with it all blocks before it. Prevotes
 /// allow validators that are locked on another block to accept this one.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Certificate {
     pub slot: u64,
-    /// Exactly as many as needed, sorted by the number of the validator.
+    /// Sorted by the number of the validator. None of them could be left out.
     pub signatures: Vec<(u16, Signature)>,
 }
 
@@ -120,7 +121,9 @@ impl Certificate {
         validators: &ValidatorSet,
     ) -> Result<(), VoteError> {
         let mut pairs = self.signatures.windows(2);
-        if self.signatures.len() != validators.quorum() || !pairs.all(|two| two[0].0 < two[1].0) {
+        let sorted = pairs.all(|two| two[0].0 < two[1].0);
+        let numbers = self.signatures.iter().map(|(number, _)| *number);
+        if !sorted || !validators.weights().is_exact_majority(numbers) {
             return Err(VoteError::WrongSignatures);
         }
         let ballot = Ballot {

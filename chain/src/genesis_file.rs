@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow};
-use kisi_core::{Address, Amount, Genesis, Rules, Upgrade, ValidatorSet, crypto::PublicKey};
+use kisi_core::{Address, Amount, Genesis, Rules, Upgrade, crypto::PublicKey};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -84,7 +84,7 @@ pub fn key_from_text(text: &str) -> Result<PublicKey> {
     Ok(borsh::from_slice(&bytes)?)
 }
 
-fn parse_validators(keys: &[String]) -> Result<ValidatorSet> {
+fn parse_validators(keys: &[String]) -> Result<Vec<PublicKey>> {
     let keys = keys.iter().map(|key| key_from_text(key));
     Ok(keys.collect::<Result<Vec<_>>>()?.into())
 }
@@ -97,7 +97,7 @@ pub fn to_json(genesis: &Genesis) -> Result<String> {
         start_time: genesis.start_time,
         rules: (&genesis.rules).into(),
         community_pool: genesis.community_pool.to_string(),
-        validators: genesis.validators.keys().iter().map(key_to_text).collect(),
+        validators: genesis.validators.iter().map(key_to_text).collect(),
         balances: balances
             .map(|(address, amount)| (address.to_string(), amount.to_string()))
             .collect(),

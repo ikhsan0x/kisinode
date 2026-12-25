@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_core::{
     Action, Address, Amount, Transaction, TransactionBody,
-    block::{Block, Header},
+    block::{Block, HEADER_LEN, Header},
     consensus::Certificate,
     crypto::Hash,
     evm::{Log, Outcome},
@@ -44,6 +44,8 @@ enum Table {
     /// Height to what the transactions of the block did. Missing for blocks from
     /// before contracts existed.
     Outcomes = 10,
+    /// Fingerprint of elected validators to their addresses and weights.
+    Electorates = 11,
 }
 
 impl Table {
@@ -241,6 +243,13 @@ impl RecentStore {
             for table in [Table::Certificates, Table::Signers] {
                 self.delete(table.key(&[&key[1..]]));
             }
+            // No two elections have the same result, so nobody else needs it
+            let mut blocks = self.table(Table::Blocks).map(|(_, block)| root_of(block));
+            if let (Some(root), Some(next)) = (blocks.next(), blocks.next())
+                && root != next
+            {
+                self.delete(Table::Electorates.key(&[&root]));
+            }
             let outcomes = Table::Outcomes.key(&[&key[1..]]);
             let outcomes_len = self.entries.get(&outcomes).map_or(0, Vec::len);
             self.delete(outcomes);
@@ -299,6 +308,11 @@ impl Storage for RecentStore {
             .transpose()
     }
 
+    fn electorate(&self, root: &Hash) -> Result<Option<Vec<(Address, u64)>>> {
+        let bytes = self.entries.get(&Table::Electorates.key(&[root]));
+        bytes.map(|bytes| decode(bytes)).transpose()
+    }
+
     fn outcomes(&self, height: u64) -> Result<Option<Vec<Outcome>>> {
         let key = Table::Outcomes.key(&[&height.to_be_bytes()]);
         self.entries
@@ -319,9 +333,13 @@ impl Storage for RecentStore {
         certificate: Option<&Certificate>,
         result: BlockResult,
     ) -> Result<()> {
-        let previous = block.header.height.saturating_sub(1);
-        if !keeps_certificate(previous) {
-            self.delete(Table::Certificates.key(&[&previous.to_be_bytes()]));
+        let previous = self.tip()?;
+        if let Some(previous) = previous.filter(|tip| !keeps_certificate(tip, &block.header)) {
+            self.delete(Table::Certificates.key(&[&previous.height.to_be_bytes()]));
+        }
+        if let Some(elected) = &result.elected {
+            let members: Vec<_> = elected.members().collect();
+            self.put(Table::Electorates.key(&[&elected.root()]), encode(&members));
         }
         let height = block.header.height.to_be_bytes();
         if let Some(certificate) = certificate {
@@ -400,6 +418,13 @@ impl StateStore for RecentStore {
             .transpose()?
             .flatten())
     }
+}
+
+/// Fingerprint of the validators of a stored block.
+fn root_of(block: &[u8]) -> Hash {
+    decode::<Header>(&block[..HEADER_LEN.min(block.len())])
+        .map(|header| header.validators_root)
+        .unwrap_or_default()
 }
 
 fn encode<T: BorshSerialize>(value: &T) -> Vec<u8> {

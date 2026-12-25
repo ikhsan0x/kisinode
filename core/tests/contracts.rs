@@ -91,7 +91,7 @@ impl Chain {
             start_time: START,
             rules: Rules::default(),
             community_pool: POOL,
-            validators: vec![SecretKey::ml_dsa_44(&[0xaa; 32]).public_key()].into(),
+            validators: vec![SecretKey::ml_dsa_44(&[0xaa; 32]).public_key()],
             balances: (0..4)
                 .map(|i| (account(i).address(), kisi("1000")))
                 .collect(),

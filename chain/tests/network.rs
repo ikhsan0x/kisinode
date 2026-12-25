@@ -46,7 +46,7 @@ fn genesis(validators: usize) -> Genesis {
         start_time: START,
         rules: Rules::default(),
         community_pool: Address::from_bytes([0xcc; 20]),
-        validators: keys[..validators].to_vec().into(),
+        validators: keys[..validators].to_vec(),
         balances: (0..4)
             .map(|i| (account(i).address(), "1000".parse().unwrap()))
             .collect(),
@@ -183,7 +183,7 @@ impl Network {
     }
 
     fn with_spec(spec: &ChainSpec, seed: u8) -> Self {
-        let count = spec.genesis().validators.keys().len();
+        let count = spec.genesis().validators.len();
         let mut network = Self::new(0, seed);
         network.members.clear();
         for number in 0..count {

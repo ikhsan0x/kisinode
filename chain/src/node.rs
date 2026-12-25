@@ -8,7 +8,7 @@ use kisi_core::{
     evm::{CallError, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
     ledger::{
         BlockError, BlockResult, InvalidTransaction, Ledger, Simulation, genesis_block,
-        intrinsic_gas, next_base_fee, required_gas, verify_block,
+        intrinsic_gas, next_base_fee, required_gas, validators_after, verify_block,
     },
     state::Account,
 };
@@ -70,8 +70,9 @@ impl<S: Storage> Node<S> {
                 header
             }
         };
+        let validators = validators_after(&spec, &tip, &store)?;
         Ok(Self {
-            round: Round::new(&spec, &tip, None, tip.slot, Memory::default()),
+            round: Round::new(validators, None, tip.slot, Memory::default()),
             spec,
             store,
             tip,
@@ -268,7 +269,8 @@ impl<S: Storage> Node<S> {
         self.store.append(block, certificate, result)?;
         self.tip = block.header.clone();
         let (signer, slot) = (self.signer.as_ref(), self.round.slot());
-        self.round = Round::new(&self.spec, &self.tip, signer, slot, Memory::default());
+        let validators = validators_after(&self.spec, &self.tip, &self.store)?;
+        self.round = Round::new(validators, signer, slot, Memory::default());
         for tx in &block.transactions {
             self.mempool.advance(tx.body.sender, tx.body.nonce + 1);
         }
@@ -282,7 +284,8 @@ impl<S: Storage> Node<S> {
     /// than the tip while the node catches up.
     pub fn certified_tip(&self) -> Result<Option<(Header, Certificate)>> {
         let tip = self.tip.height;
-        for height in [tip, tip - tip % kisi_net::BATCH] {
+        // At least every sixteenth one is kept
+        for height in (tip.saturating_sub(kisi_net::BATCH)..=tip).rev() {
             if let Some(certificate) = self.store.certificate(height)?
                 && let Some(header) = self.store.header(height)?
             {

@@ -5,7 +5,7 @@ use super::{
     split_fees,
 };
 use crate::{
-    Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionError,
+    Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionError, ValidatorSet,
     block::{BLOCK_OVERHEAD, Header, results_root, transactions_root, witness_root},
     crypto::{Hash, PublicKey},
     evm::{
@@ -97,6 +97,7 @@ pub(super) struct Execution<'a, S> {
     parent: &'a Header,
     state: State<'a, S>,
     slot: u64,
+    validators: ValidatorSet,
     proposer: Address,
     base_fee: Amount,
     /// Everything touched so far, which hides what is in `state`.
@@ -116,6 +117,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
         parent: &'a Header,
         store: &'a S,
         slot: u64,
+        validators: ValidatorSet,
     ) -> Result<Self, BlockError> {
         if slot <= parent.slot {
             return Err(BlockError::WrongSlot);
@@ -126,7 +128,8 @@ impl<'a, S: StateStore> Execution<'a, S> {
             parent,
             state: State::new(store, parent.height),
             slot,
-            proposer: spec.validators_after(parent.slot).proposer_address(slot),
+            proposer: validators.proposer_address(slot),
+            validators,
             base_fee: next_base_fee(spec, parent, slot),
             accounts: BTreeMap::new(),
             keys: BTreeMap::new(),
@@ -351,7 +354,6 @@ impl<'a, S: StateStore> Execution<'a, S> {
         } else {
             NO_RESULTS
         };
-        let validators = self.spec.validators_after(self.parent.slot);
         let header = Header {
             version: self.spec.version_at(self.slot),
             height: self.parent.height + 1,
@@ -361,13 +363,18 @@ impl<'a, S: StateStore> Execution<'a, S> {
             transactions_root: transactions_root(transactions),
             witness_root: witness_root(transactions),
             results_root,
-            validators_root: validators.root(),
+            validators_root: self.validators.root(),
             proposer: self.proposer,
             gas_used: self.gas_used,
             base_fee: self.base_fee,
         };
         let outcomes = self.outcomes;
-        Ok((header, BlockResult { update, outcomes }))
+        let result = BlockResult {
+            update,
+            outcomes,
+            elected: None,
+        };
+        Ok((header, result))
     }
 
     fn credit(&mut self, address: Address, amount: Amount) -> anyhow::Result<()> {

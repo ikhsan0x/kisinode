@@ -110,6 +110,9 @@ pub enum ImportError {
     OtherBranch,
     /// Follows rules that this node does not know.
     OtherRules,
+    /// Decided by validators that were elected after the tip of this node. Nobody can
+    /// tell yet whether it is final.
+    UnknownValidators,
     /// The storage failed. The node has to stop.
     Storage(anyhow::Error),
 }
@@ -188,6 +191,11 @@ struct Peer {
     node: Option<[u8; 16]>,
     /// Highest block it has proven to have.
     height: u64,
+    /// Highest block it says it has, although this node does not know the validators
+    /// who decided on it. Good enough to ask for the blocks before that one.
+    claim: u64,
+    /// Whether it has sent blocks that this node was missing.
+    has_helped: bool,
     /// Oldest block it had when it connected.
     first_block: u64,
     /// When to ask for all its waiting transactions. Happens only while this node
@@ -321,6 +329,8 @@ impl From<ImportError> for Failure {
             ImportError::Invalid(reason) => Self::Peer(DisconnectReason::Misbehaved(reason)),
             ImportError::OtherBranch => Self::Peer(DisconnectReason::OtherBranch),
             ImportError::OtherRules => Self::Peer(DisconnectReason::OtherRules),
+            // Blocks come in the order of the elections, so this one was not asked for
+            ImportError::UnknownValidators => misbehaved("blocks of unknown validators"),
             ImportError::Storage(error) => Self::Storage(error),
         }
     }
@@ -366,13 +376,26 @@ impl Engine {
     /// or decide matters then.
     pub fn is_behind(&self, chain: &impl Chain) -> bool {
         let height = chain.tip().height;
-        self.peers.values().any(|peer| peer.height > height)
+        let ahead = |peer: &Peer| peer.height.max(peer.claim) > height;
+        self.peers.values().any(ahead)
     }
 
-    /// Highest block that any peer has proven to have. Tells how far a node that
-    /// catches up still has to go.
+    /// The same, but only believes what was proven, or claimed by somebody whose
+    /// earlier claims were true. A validator stops proposing because of this, so
+    /// nobody may cause it without a reason.
+    fn is_surely_behind(&self, chain: &impl Chain) -> bool {
+        let height = chain.tip().height;
+        let ahead = |peer: &Peer| {
+            let claim = if peer.has_helped { peer.claim } else { 0 };
+            peer.height.max(claim) > height
+        };
+        self.peers.values().any(ahead)
+    }
+
+    /// Highest block that any peer has, as far as this node knows. Tells how far a
+    /// node that catches up still has to go.
     pub fn best_height(&self) -> u64 {
-        let heights = self.peers.values().map(|peer| peer.height);
+        let heights = self.peers.values().map(|peer| peer.height.max(peer.claim));
         heights.max().unwrap_or(0)
     }
 
@@ -388,6 +411,8 @@ impl Engine {
             outgoing,
             node: None,
             height: 0,
+            claim: 0,
+            has_helped: false,
             first_block: 0,
             votes: false,
             ask_waiting: Some(now),
@@ -508,7 +533,7 @@ impl Engine {
         for id in late {
             self.disconnect(id, DisconnectReason::Timeout);
         }
-        let behind = self.is_behind(chain);
+        let behind = self.is_surely_behind(chain);
         chain.tick(behind)?;
         self.advance(chain, now)
     }
@@ -697,11 +722,20 @@ impl Engine {
         }
         // Before the rules are compared, because this may prove that it is this
         // node that has to be updated
+        let (mut height, mut claim) = (0, 0);
         if let Some((header, certificate)) = &hello.tip {
-            chain.check_final(header, certificate)?;
             let ours = chain.header(header.height)?;
-            if ours.is_some_and(|ours| ours != *header) {
-                return Err(Failure::Peer(DisconnectReason::OtherBranch));
+            if ours.as_ref() == Some(header) {
+                height = header.height;
+            } else {
+                match chain.check_final(header, certificate) {
+                    Ok(()) => height = header.height,
+                    Err(ImportError::UnknownValidators) => claim = header.height,
+                    Err(error) => return Err(error.into()),
+                }
+                if ours.is_some() {
+                    return Err(Failure::Peer(DisconnectReason::OtherBranch));
+                }
             }
         }
         if !chain.accepts_rules(&hello.rules) {
@@ -717,7 +751,7 @@ impl Engine {
         let peer = self.peer(id);
         peer.node = Some(hello.node);
         peer.votes = hello.votes;
-        peer.height = hello.tip.as_ref().map_or(0, |(header, _)| header.height);
+        (peer.height, peer.claim) = (height, claim);
         peer.first_block = hello.first_block;
         Ok(())
     }
@@ -728,10 +762,23 @@ impl Engine {
         if from == 0 || from > tip {
             return Ok(());
         }
-        let last = from.next_multiple_of(BATCH).min(tip);
-        let blocks = (from..=last).map(|height| chain.block(height));
-        let blocks: Option<Vec<Block>> = blocks.collect::<anyhow::Result<_>>()?;
-        let (Some(blocks), Some(certificate)) = (blocks, chain.certificate(last)?) else {
+        let mut blocks: Vec<Block> = Vec::new();
+        for height in from..=from.next_multiple_of(BATCH).min(tip) {
+            let Some(block) = chain.block(height)? else {
+                return Ok(());
+            };
+            // The receiver only knows the new validators once it has these blocks
+            let root = block.header.validators_root;
+            if blocks
+                .last()
+                .is_some_and(|last| last.header.validators_root != root)
+            {
+                break;
+            }
+            blocks.push(block);
+        }
+        let last = from + blocks.len() as u64 - 1;
+        let Some(certificate) = chain.certificate(last)? else {
             return Ok(());
         };
         let headers = blocks.iter().map(|block| block.header.clone()).collect();
@@ -763,6 +810,7 @@ impl Engine {
             return Err(misbehaved("wrong number of headers"));
         };
         chain.check_final(last, &certificate)?;
+        // Every header names its parent, so the certificate confirms them all
         let linked = headers.windows(2).all(|two| {
             two[1].parent == two[0].id() && Some(two[1].height) == two[0].height.checked_add(1)
         });
@@ -784,6 +832,7 @@ impl Engine {
             }
             Some(_) => {}
         }
+        self.peer(id).has_helped = true;
         self.download = Some(Download {
             peer: id,
             proven: Some((headers.into(), certificate)),
@@ -831,7 +880,14 @@ impl Engine {
         let height = new.header.height;
         let ours = chain.tip().height;
         if height > ours {
-            chain.check_final(&new.header, &new.certificate)?;
+            match chain.check_final(&new.header, &new.certificate) {
+                Err(ImportError::UnknownValidators) => {
+                    let peer = self.peer(id);
+                    peer.claim = peer.claim.max(height);
+                    return Ok(());
+                }
+                result => result?,
+            }
         }
         // Nothing depends on this claim if it is not ahead
         let peer = self.peer(id);
@@ -1034,9 +1090,11 @@ impl Engine {
             return;
         }
         let height = chain.tip().height;
-        let useful = |peer: &Peer| peer.height > height && peer.first_block <= height + 1;
+        let best = |peer: &Peer| peer.height.max(peer.claim);
+        let useful = |peer: &Peer| best(peer) > height && peer.first_block <= height + 1;
         let useful = self.peers.iter().filter(|(_, peer)| useful(peer));
-        let Some((&id, _)) = useful.max_by_key(|(_, peer)| peer.height) else {
+        // Proven blocks before mere claims
+        let Some((&id, _)) = useful.max_by_key(|(_, peer)| (peer.height, peer.claim)) else {
             return;
         };
         self.download = Some(Download {

@@ -14,18 +14,19 @@ mod exhaustive;
 use std::collections::{BTreeMap, BTreeSet};
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use kisi_core::{consensus::VoteKind, crypto::Hash};
+use kisi_core::{Weights, consensus::VoteKind, crypto::Hash};
 
 /// Votes older than this many slots no longer count. Late ones are still useful,
 /// because they can complete a certificate.
 const KEPT_SLOTS: u64 = 8;
 
-/// Prevotes of more than two thirds of the validators for one block in one slot.
+/// Prevotes of validators with more than two thirds of the weight for one block in
+/// one slot.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct Polka<S> {
     pub slot: u64,
     pub block: Hash,
-    /// Signatures by number of the validator, exactly as many as needed.
+    /// Signatures by number of the validator. None of them could be left out.
     pub votes: BTreeMap<u16, S>,
 }
 
@@ -92,7 +93,7 @@ struct Proposed {
 pub struct Voter<S> {
     /// Number of this validator, or `None` for a node that only watches.
     me: Option<u16>,
-    quorum: usize,
+    weights: Weights,
     slot: u64,
     memory: Memory<S>,
     /// Newest polka for a block that this node has. Whoever proposes next has to
@@ -108,10 +109,10 @@ pub struct Voter<S> {
 impl<S: Clone> Voter<S> {
     /// Starts to decide on one height. `memory` is what was stored for this
     /// height, if anything. The block it is locked on has to be added again.
-    pub fn new(me: Option<u16>, quorum: usize, slot: u64, memory: Memory<S>) -> Self {
+    pub fn new(me: Option<u16>, weights: Weights, slot: u64, memory: Memory<S>) -> Self {
         Self {
             me,
-            quorum,
+            weights,
             slot,
             valid: memory.lock.clone(),
             memory,
@@ -315,20 +316,22 @@ impl<S: Clone> Voter<S> {
     fn majorities(&self, wanted: VoteKind) -> Vec<(Hash, u64, BTreeMap<u16, S>)> {
         let mut found = Vec::new();
         for ((slot, kind), votes) in &self.votes {
-            if *kind != wanted || votes.len() < self.quorum {
+            if *kind != wanted {
                 continue;
             }
-            let mut blocks: BTreeMap<Hash, BTreeMap<u16, S>> = BTreeMap::new();
-            for (validator, (block, signature)) in votes {
-                let votes = blocks.entry(*block).or_default();
-                if votes.len() < self.quorum {
-                    votes.insert(*validator, signature.clone());
+            let mut blocks: BTreeMap<Hash, Vec<u16>> = BTreeMap::new();
+            for (validator, (block, _)) in votes {
+                blocks.entry(*block).or_default().push(*validator);
+            }
+            for (block, voters) in blocks {
+                if !self.blocks.contains(&block) {
+                    continue;
+                }
+                if let Some(chosen) = self.weights.majority(voters.into_iter()) {
+                    let signatures = chosen.into_iter().map(|n| (n, votes[&n].1.clone()));
+                    found.push((block, *slot, signatures.collect()));
                 }
             }
-            let enough = blocks
-                .into_iter()
-                .filter(|(block, votes)| votes.len() == self.quorum && self.blocks.contains(block));
-            found.extend(enough.map(|(block, votes)| (block, *slot, votes)));
         }
         found
     }

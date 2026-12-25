@@ -9,7 +9,7 @@ use jmt::{
 
 use super::{Account, StateStore, StateUpdate};
 use crate::{
-    Address,
+    Address, ValidatorSet,
     crypto::{Hash, PublicKey, sha3_256, tagged_hash},
     evm::Code,
 };
@@ -23,18 +23,21 @@ pub(crate) enum StateKey {
     Code(Address),
     /// One of the 2^256 slots of a contract.
     Storage(Address, Hash),
+    /// The validators that decide on the next block, once they are elected.
+    Validators,
 }
 
 impl StateKey {
     pub fn hash(self) -> Hash {
         // The first byte keeps the kinds apart
-        let (kind, address, slot): (u8, _, &[u8]) = match &self {
-            Self::Account(address) => (0, address, &[]),
-            Self::PublicKey(address) => (1, address, &[]),
-            Self::Code(address) => (2, address, &[]),
-            Self::Storage(address, slot) => (3, address, slot),
+        let (kind, address, slot): (u8, &[u8], &[u8]) = match &self {
+            Self::Account(address) => (0, address.as_bytes(), &[]),
+            Self::PublicKey(address) => (1, address.as_bytes(), &[]),
+            Self::Code(address) => (2, address.as_bytes(), &[]),
+            Self::Storage(address, slot) => (3, address.as_bytes(), slot),
+            Self::Validators => (4, &[], &[]),
         };
-        tagged_hash("KISI-v1/state-key", &[&[kind], address.as_bytes(), slot])
+        tagged_hash("KISI-v1/state-key", &[&[kind], address, slot])
     }
 }
 
@@ -101,6 +104,16 @@ impl<'a, S: StateStore> State<'a, S> {
     pub fn storage(&self, address: Address, slot: Hash) -> Result<Hash> {
         let value = self.get(StateKey::Storage(address, slot))?;
         Ok(value.unwrap_or_default())
+    }
+
+    /// `None` as long as the validators are appointed.
+    pub fn elected(&self) -> Result<Option<ValidatorSet>> {
+        let bytes = self
+            .store
+            .value(&StateKey::Validators.hash(), self.version)?;
+        bytes
+            .map(|bytes| ValidatorSet::decode_elected(&bytes))
+            .transpose()
     }
 
     pub fn root(&self) -> Result<Hash> {

@@ -91,12 +91,12 @@ pub fn init(options: &InitOptions) -> Result<()> {
             ..Rules::default()
         },
         community_pool: community_pool(),
-        validators: validators.into(),
+        validators,
         balances,
         nonces,
     };
     let json = genesis_file::to_json(&genesis)?;
-    let count = genesis.validators.keys().len();
+    let count = genesis.validators.len();
     ChainSpec::new(genesis, vec![])?;
     std::fs::create_dir_all(&options.dir)?;
     std::fs::write(&path, json)

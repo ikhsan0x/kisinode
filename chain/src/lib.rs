@@ -17,8 +17,10 @@ mod view;
 
 use anyhow::Result;
 use kisi_core::{
+    Address,
     block::{Block, Header},
     consensus::Certificate,
+    crypto::Hash,
     evm::Outcome,
     ledger::BlockResult,
     state::{StateStore, StateUpdate},
@@ -55,6 +57,9 @@ pub trait Storage: StateStore {
     /// Numbers of the validators in the certificate with which this block arrived.
     /// Stays available, unlike the certificate itself.
     fn signers(&self, height: u64) -> Result<Option<Vec<u16>>>;
+    /// Addresses and weights of the elected validators with this fingerprint, if they
+    /// have decided on any of the blocks here.
+    fn electorate(&self, root: &Hash) -> Result<Option<Vec<(Address, u64)>>>;
 
     /// What each transaction of a block did, or `None` if that was not stored. See
     /// [`Node::outcomes`].
@@ -80,10 +85,11 @@ pub trait Storage: StateStore {
     fn save_ballot(&mut self, ballot: &[u8]) -> Result<()>;
 }
 
-/// Whether the certificate of this block is kept forever. The others are only
-/// needed until the next block, since that one confirms all before it.
-pub fn keeps_certificate(height: u64) -> bool {
-    height.is_multiple_of(kisi_net::BATCH)
+/// Whether the certificate of `block` is kept forever. The others are only needed
+/// until the next block, since that one confirms all before it. But only to those
+/// who know its validators, and they are elected in the blocks before.
+pub fn keeps_certificate(block: &Header, next: &Header) -> bool {
+    block.height.is_multiple_of(kisi_net::BATCH) || block.validators_root != next.validators_root
 }
 
 pub fn hex(bytes: &[u8]) -> String {

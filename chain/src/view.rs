@@ -8,7 +8,7 @@ use kisi_core::{
 };
 use kisi_net::{Chain, ImportError, Message, NewProposal, Relevance, TransactionVerdict};
 
-use crate::{Node, Storage, SubmitError, round::check_certificate};
+use crate::{Node, Storage, SubmitError};
 
 /// A node at one moment in time, as the network engine sees it.
 pub struct ChainView<'a, S> {
@@ -97,8 +97,8 @@ impl<S: Storage> Chain for ChainView<'_, S> {
         if header.slot.max(certificate.slot) > self.slot() + 1 {
             return Err(ImportError::Invalid("block from the future".into()));
         }
+        self.node.check_certificate(header, certificate)?;
         let spec = self.node.spec();
-        check_certificate(spec, header, certificate)?;
         if header.version != spec.version_at(header.slot) {
             return Err(self.outdated());
         }

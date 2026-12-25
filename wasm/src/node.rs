@@ -702,10 +702,7 @@ impl WebNode {
             sum.checked_add(value).unwrap_or(sum)
         });
         let signers = signers(&self.node, header).map_err(storage_error)?;
-        let validators = self
-            .node
-            .spec()
-            .validators_with_root(&header.validators_root);
+        let validators = self.node.electorate(header).map_err(storage_error)?;
         let proven_by = if signers.is_empty() {
             let next = header.height.next_multiple_of(BATCH);
             next.min(self.node.tip().height)
@@ -725,7 +722,7 @@ impl WebNode {
             version: header.version,
             proposer: header.proposer.to_string(),
             signers: signers.iter().map(Address::to_string).collect(),
-            validators: validators.map_or(0, |set| set.keys().len()),
+            validators: validators.len(),
             proven_by,
             bytes: summary.bytes,
             gas_used: header.gas_used,

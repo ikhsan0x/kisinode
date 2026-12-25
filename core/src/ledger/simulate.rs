@@ -1,4 +1,4 @@
-use super::{Execution, required_gas_for};
+use super::{Execution, required_gas_for, validators_after};
 use crate::{
     Address, Amount, ChainSpec,
     block::Header,
@@ -29,7 +29,8 @@ impl Simulation {
         store: &S,
         slot: u64,
     ) -> Result<Outcome, CallError> {
-        let execution = Execution::new(spec, parent, store, slot)
+        let validators = validators_after(spec, parent, store).map_err(CallError::Storage)?;
+        let execution = Execution::new(spec, parent, store, slot, validators)
             .map_err(|error| CallError::Storage(error.into()))?;
         let account = World::account(&execution, self.sender).map_err(CallError::Storage)?;
         let init_code_len = self.to.is_none().then_some(self.input.len());

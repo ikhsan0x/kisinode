@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kisi_core::{consensus::VoteKind, crypto::Hash};
+use kisi_core::{Weights, consensus::VoteKind, crypto::Hash};
 use stateright::{Checker, Model, Property};
 
 use crate::{Decision, Memory, Polka, Voter};
@@ -19,7 +19,7 @@ const VALIDATORS: u16 = 4;
 
 struct Network {
     cheater: u16,
-    quorum: usize,
+    weights: Weights,
     /// Last slot. The first one is 0.
     last_slot: u64,
     crashes: u8,
@@ -71,8 +71,7 @@ impl State {
 
     fn final_blocks(&self, network: &Network) -> BTreeSet<Hash> {
         let decided = self.votes.keys().filter(|vote| {
-            vote.0 == VoteKind::Precommit
-                && self.voted(network.cheater, **vote).len() >= network.quorum
+            vote.0 == VoteKind::Precommit && network.decides(&self.voted(network.cheater, **vote))
         });
         decided.map(|(_, _, block)| *block).collect()
     }
@@ -131,6 +130,10 @@ impl State {
 }
 
 impl Network {
+    fn decides(&self, voters: &BTreeSet<u16>) -> bool {
+        self.weights.majority(voters.iter().copied()).is_some()
+    }
+
     fn proposer(&self, slot: u64) -> u16 {
         (slot % u64::from(VALIDATORS)) as u16
     }
@@ -143,7 +146,7 @@ impl Network {
             let vote = (*kind, *earlier, *block);
             if *kind == VoteKind::Prevote && *earlier < slot {
                 lies.push((slot, *block, None));
-                if state.voted(self.cheater, vote).len() >= self.quorum {
+                if self.decides(&state.voted(self.cheater, vote)) {
                     lies.push((slot, *block, Some(*earlier)));
                 }
             }
@@ -159,7 +162,7 @@ impl Model for Network {
     fn init_states(&self) -> Vec<State> {
         let honest = (0..VALIDATORS).filter(|number| *number != self.cheater);
         let voters = honest.map(|number| {
-            let voter = Voter::new(Some(number), self.quorum, 0, Memory::default());
+            let voter = Voter::new(Some(number), self.weights.clone(), 0, Memory::default());
             (number, Some(voter))
         });
         vec![State {
@@ -195,7 +198,7 @@ impl Model for Network {
             for (kind, slot, block) in state.votes.keys() {
                 let vote = (*kind, *slot, *block);
                 let known = voter.blocks.contains(block);
-                if known && state.voted(self.cheater, vote).len() >= self.quorum {
+                if known && self.decides(&state.voted(self.cheater, vote)) {
                     actions.push(Action::Count(number, *kind, *slot, *block));
                 }
             }
@@ -215,11 +218,14 @@ impl Model for Network {
             | Action::Crash(number) => number,
         };
         let cheater = self.cheater;
-        // Validators sign for one block, so the proof holds exactly the quorum
+        // Validators sign for one block, so the proof holds only as many as needed
         let proof = |kind, slot, block| {
-            let voted = last.voted(cheater, (kind, slot, block));
-            let enough = voted.into_iter().take(self.quorum).map(|n| (n, ()));
-            enough.collect::<BTreeMap<_, _>>()
+            let voted = last.voted(cheater, (kind, slot, block)).into_iter();
+            let enough = self.weights.majority(voted).unwrap_or_default();
+            enough
+                .into_iter()
+                .map(|n| (n, ()))
+                .collect::<BTreeMap<_, _>>()
         };
         let voter = state.voters.get_mut(&number)?.as_mut()?;
         match action {
@@ -253,7 +259,7 @@ impl Model for Network {
                 let memory = voter.memory().clone();
                 let locked = memory.lock.as_ref().map(|lock| lock.block);
                 let slot = if self.clock_goes_back { 0 } else { voter.slot };
-                *voter = Voter::new(Some(number), self.quorum, slot, memory);
+                *voter = Voter::new(Some(number), self.weights.clone(), slot, memory);
                 locked.into_iter().for_each(|block| voter.add_block(block));
             }
         }
@@ -286,9 +292,13 @@ fn search(network: Network) -> impl Checker<Network> {
 }
 
 fn network(cheater: u16, last_slot: u64) -> Network {
+    weighted([1; 4], cheater, last_slot)
+}
+
+fn weighted(weights: [u64; 4], cheater: u16, last_slot: u64) -> Network {
     Network {
         cheater,
-        quorum: 3,
+        weights: weights.to_vec().into(),
         last_slot,
         crashes: 0,
         clock_goes_back: false,
@@ -322,12 +332,35 @@ fn crashes_do_not_help_the_cheater() {
     checker.assert_no_discovery("only one block becomes final");
 }
 
-/// Proves that this search would notice a mistake: with one vote less, two halves
-/// of the network can decide on their own.
+/// The cheater has as much stake as possible.
 #[test]
-fn a_smaller_quorum_would_be_unsafe() {
-    let mut unsafe_network = network(0, 1);
-    unsafe_network.quorum = 2;
-    let checker = search(unsafe_network);
+fn uneven_stakes_do_not_help_the_cheater() {
+    for (weights, cheater) in [
+        // Decide together: 0 with 1 and any other one, or 1, 2 and 3
+        ([4, 5, 3, 1], 0),
+        // Exactly one third, so the others are two halves with the cheater in between
+        ([3, 3, 2, 1], 0),
+    ] {
+        let network = weighted(weights, cheater, 1);
+        let checker = search(network);
+        checker.assert_no_discovery("only one block becomes final");
+        checker.assert_any_discovery("a block becomes final");
+    }
+}
+
+#[test]
+#[ignore = "slow"]
+fn uneven_stakes_are_safe_for_longer() {
+    for (weights, cheater) in [([4, 5, 3, 1], 0), ([3, 3, 2, 1], 0), ([3, 6, 3, 1], 2)] {
+        let network = weighted(weights, cheater, 2);
+        search(network).assert_no_discovery("only one block becomes final");
+    }
+}
+
+/// Proves that this search would notice a mistake: a cheater with more than a third
+/// can tell two halves of the network to decide on their own.
+#[test]
+fn a_cheater_with_too_much_stake_would_be_noticed() {
+    let checker = search(weighted([3, 2, 1, 1], 0, 1));
     assert!(checker.discovery("only one block becomes final").is_some());
 }

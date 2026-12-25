@@ -6,11 +6,14 @@ use anyhow::{Context, Result, ensure};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_consensus::{Added, Decision, Memory, Polka, Voter};
 use kisi_core::{
-    Address, ChainSpec, ValidatorSet,
+    Address, ValidatorSet,
     block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, SecretKey, Signature, sha3_256},
-    ledger::{BlockError, BlockResult, build_block, next_base_fee, verify_block, verify_header},
+    ledger::{
+        BlockError, BlockResult, build_block, next_base_fee, validators_after, verify_block,
+        verify_header,
+    },
 };
 use kisi_net::{ImportError, Message, NewProposal, Relevance};
 
@@ -20,6 +23,8 @@ use crate::{Node, Storage};
 pub(crate) struct Round {
     voter: Voter<Signature>,
     validators: ValidatorSet,
+    /// Fingerprint of the validators, which takes a while to compute.
+    root: Hash,
     /// Blocks that may become final, with what they change. All were checked.
     candidates: BTreeMap<Hash, (Block, BlockResult)>,
     /// The newest one, for nodes that connect later.
@@ -73,16 +78,15 @@ const MAX_FAULTS: usize = 100;
 
 impl Round {
     pub fn new(
-        spec: &ChainSpec,
-        tip: &Header,
+        validators: ValidatorSet,
         signer: Option<&Signer>,
         slot: u64,
         memory: Memory<Signature>,
     ) -> Self {
-        let validators = spec.validators_after(tip.slot).clone();
         let me = signer.and_then(|signer| validators.number_of(&signer.key.public_key()));
         Self {
-            voter: Voter::new(me, validators.quorum(), slot, memory),
+            voter: Voter::new(me, validators.weights().clone(), slot, memory),
+            root: validators.root(),
             validators,
             candidates: BTreeMap::new(),
             proposal: None,
@@ -167,7 +171,8 @@ impl<S: Storage> Node<S> {
             (memory, locked) = (saved.memory, saved.block);
         }
         let slot = self.round.slot();
-        self.round = Round::new(&self.spec, &self.tip, Some(&signer), slot, memory);
+        let validators = validators_after(&self.spec, &self.tip, &self.store)?;
+        self.round = Round::new(validators, Some(&signer), slot, memory);
         self.signer = Some(signer);
         if let Some(block) = locked {
             let update = verify_block(&self.spec, &self.tip, &self.store, &block)
@@ -288,7 +293,7 @@ impl<S: Storage> Node<S> {
         if !timely {
             return invalid("the block belongs to another slot".into());
         }
-        match verify_header(&self.spec, &self.tip, header) {
+        match verify_header(&self.spec, &self.tip, &self.round.validators, header) {
             Ok(()) => Ok(Relevance::New),
             // Either node may be outdated. A final block will prove which one
             Err(BlockError::WrongVersion { .. } | BlockError::WrongValidators) => {
@@ -456,20 +461,41 @@ impl<S: Storage> Node<S> {
     pub fn validators(&self) -> &ValidatorSet {
         &self.round.validators
     }
-}
 
-/// Checks that the certificate makes this block final. Works for any height, as
-/// the header names its validators.
-pub(crate) fn check_certificate(
-    spec: &ChainSpec,
-    header: &Header,
-    certificate: &Certificate,
-) -> Result<(), ImportError> {
-    let validators = spec
-        .validators_with_root(&header.validators_root)
-        .ok_or(ImportError::OtherRules)?;
-    let block = (header.height, header.id());
-    certificate
-        .verify(VoteKind::Precommit, block, &spec.hash(), validators)
-        .map_err(|error| ImportError::Invalid(error.to_string()))
+    /// Checks that the certificate makes this block final. Works for any height, as
+    /// long as the validators named in the header are known.
+    pub(crate) fn check_certificate(
+        &self,
+        header: &Header,
+        certificate: &Certificate,
+    ) -> Result<(), ImportError> {
+        let validators = self
+            .validators_with_root(&header.validators_root)
+            .ok_or(ImportError::UnknownValidators)?;
+        let block = (header.height, header.id());
+        certificate
+            .verify(VoteKind::Precommit, block, &self.spec.hash(), validators)
+            .map_err(|error| ImportError::Invalid(error.to_string()))
+    }
+
+    fn validators_with_root(&self, root: &Hash) -> Option<&ValidatorSet> {
+        let current = &self.round.validators;
+        if *root == self.round.root {
+            return Some(current);
+        }
+        // Once others were elected, nobody may decide by appointment anymore. The
+        // keys of those people may be in other hands by then
+        let appointed = self.spec.appointed_with_root(root);
+        appointed.filter(|_| !current.is_elected())
+    }
+
+    /// Everybody who could decide on this block, with their weights. Empty if that
+    /// is not known anymore.
+    pub fn electorate(&self, header: &Header) -> Result<Vec<(Address, u64)>> {
+        let root = &header.validators_root;
+        Ok(match self.spec.appointed_with_root(root) {
+            Some(appointed) => appointed.members().collect(),
+            None => self.store.electorate(root)?.unwrap_or_default(),
+        })
+    }
 }

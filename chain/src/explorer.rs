@@ -183,11 +183,11 @@ impl Explorer {
 /// Addresses of the validators whose signatures arrived with this block.
 pub fn signers<S: Storage>(node: &Node<S>, header: &Header) -> Result<Vec<Address>> {
     let numbers = node.store().signers(header.height)?.unwrap_or_default();
-    let validators = node.spec().validators_with_root(&header.validators_root);
-    let keys = numbers
+    let electorate = node.electorate(header)?;
+    let members = numbers
         .iter()
-        .filter_map(|number| validators?.key(*number).map(Address::from_first_key));
-    Ok(keys.collect())
+        .filter_map(|number| electorate.get(usize::from(*number)));
+    Ok(members.map(|(address, _)| *address).collect())
 }
 
 impl BlockSummary {
