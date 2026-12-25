@@ -22,6 +22,33 @@ kisinode contract read   kisi... "balanceOf(address) returns (uint256)" kisi...
 
 Compile with the `evmVersion` `osaka` or an older one.
 
+## Publishing the source code
+
+[KisiScan](https://kisiscan.kevincode.space) shows the source code of a contract once somebody has sent it, and the compiler turns it into exactly the code on the chain. From then on, the wallet also shows the names of its functions. Send it with the form on the page of the contract, or with Foundry:
+
+```bash
+forge verify-contract --verifier custom --verifier-url https://kisiscan.kevincode.space/api \
+  --rpc-url https://rpc.kevincode.space 0x… src/Token.sol:Token
+```
+
+Foundry's `--verifier etherscan` only accepts networks that it knows. For Hardhat, add this to `hardhat.config.ts` and run `hardhat verify etherscan`. The key can be anything:
+
+```ts
+chainDescriptors: {
+  5474: {
+    name: 'Kisinode',
+    blockExplorers: {
+      etherscan: {
+        name: 'KisiScan',
+        url: 'https://kisiscan.kevincode.space',
+        apiUrl: 'https://kisiscan.kevincode.space/api'
+      }
+    }
+  }
+},
+verify: { etherscan: { apiKey: 'none' } }
+```
+
 ## Reading with RPC
 
 Public address: `https://rpc.kevincode.space`, network number 5474. Your own node: `http://127.0.0.1:5474/rpc`, or open to everybody with `--rpc 0.0.0.0:8545`.
