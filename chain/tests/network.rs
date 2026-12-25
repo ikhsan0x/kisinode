@@ -29,7 +29,13 @@ const START: u64 = 1_800_000_000;
 /// they only have to show that nothing depends on the target, and a test must not
 /// take longer than 20 seconds.
 const CHAOS_ROUNDS: u8 = if cfg!(target_arch = "wasm32") { 1 } else { 8 };
-const FUZZ_ROUNDS: u64 = 3_000;
+/// The same code runs everywhere, and a slow browser that is silent for 30 seconds is
+/// taken for a dead one.
+const FUZZ_ROUNDS: u64 = if cfg!(target_arch = "wasm32") {
+    300
+} else {
+    3_000
+};
 
 /// Kept, because deriving a key takes a few milliseconds.
 fn account(index: usize) -> &'static Account {
