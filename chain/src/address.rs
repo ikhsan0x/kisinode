@@ -2,7 +2,7 @@ use kisi_core::{Address, AddressError, evm::keccak};
 
 use crate::{hex, unhex};
 
-/// Reads an address in either way to write it: `kisi1…` like in wallets, or `0x…`
+/// Reads an address in either way to write it: `kisi…` like in wallets, or `0x…`
 /// like in contracts and Ethereum tools.
 ///
 /// If the second one mixes upper and lower case, they must follow EIP-55, which

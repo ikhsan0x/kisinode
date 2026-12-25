@@ -66,7 +66,7 @@ pub fn open_phrase(vault: &[u8], password: String) -> Result<String, JsError> {
     Ok(join(&open(vault, password)?))
 }
 
-/// Reads an address in either format, and returns it in both: `kisi1…` and `0x…`.
+/// Reads an address in either format, and returns it in both: `kisi…` and `0x…`.
 /// Fails with a code if this is not an address.
 #[wasm_bindgen(js_name = readAddress)]
 pub fn read_address(text: &str) -> Result<Vec<String>, JsError> {

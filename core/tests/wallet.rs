@@ -142,10 +142,12 @@ fn rotating_the_key_keeps_the_address() {
         Address::from_first_key(&first.public_key())
     );
     assert_ne!(first.address(), Account::new(&phrase, 1, 0).address());
-    assert_eq!(
-        first.address().to_string(),
-        "kisi1pjj650kdlkpnmfqc8zlwx3dxvxy8ragymwgksu"
-    );
+    // Both ways to write it, the older one last
+    let text = "kisi29sZukF5vMLeB6j2mtQhrs9b5jPaxAtsY";
+    assert_eq!(first.address().to_string(), text);
+    for text in [text, "kisi1pjj650kdlkpnmfqc8zlwx3dxvxy8ragymwgksu"] {
+        assert_eq!(text.parse(), Ok(first.address()));
+    }
 }
 
 #[test]
@@ -213,33 +215,86 @@ fn a_passkey_always_gives_the_same_wallet() {
     );
 }
 
+/// The last ones are the smallest and the largest address.
+#[test]
+fn addresses_have_a_fixed_length() {
+    for (bytes, text) in [
+        ([0; 20], "kisi1111111111111111111111111114nidxc"),
+        ([0xff; 20], "kisiQLbz7JHiBTspS962RLKV8GndWFwdfs3zq"),
+    ] {
+        let address = Address::from_bytes(bytes);
+        assert_eq!(address.to_string(), text);
+        assert_eq!(text.parse(), Ok(address));
+    }
+    let mut bytes = [0; 20];
+    for round in 0..20_000_u32 {
+        let hash = sha3_256(&[&round.to_le_bytes()]);
+        bytes.copy_from_slice(&hash[..20]);
+        // Many leading zeros now and then
+        bytes[..round as usize % 21].fill(0);
+        let address = Address::from_bytes(bytes);
+        let text = address.to_string();
+        assert_eq!(text.len(), 37);
+        assert!(text.starts_with("kisi"));
+        assert_eq!(text.parse(), Ok(address));
+    }
+}
+
+/// The number of a valid address plus 2^192, which is lost in 24 bytes.
+#[test]
+fn an_address_has_one_spelling() {
+    assert!(
+        "kisiRVUZ23Xo6pDTcEp4CDjBz8wDazLJBkjBt"
+            .parse::<Address>()
+            .is_err()
+    );
+}
+
 #[test]
 fn addresses_reject_typing_mistakes() {
     let address = Account::new(&zero_phrase(), 0, 0).address();
     let text = address.to_string();
-    assert_eq!(text.len(), 43);
-    assert_eq!(text.parse(), Ok(address));
-    assert_eq!(text.to_uppercase().parse(), Ok(address));
+    let old = "kisi1pjj650kdlkpnmfqc8zlwx3dxvxy8ragymwgksu";
+    assert_eq!(old.to_uppercase().parse(), Ok(address));
+    // Upper and lower case differ now
+    assert!(text.to_uppercase().parse::<Address>().is_err());
+    assert!(text.to_lowercase().parse::<Address>().is_err());
 
-    for position in 0..text.len() {
-        for replacement in ['q', 'p', '7', 'b', '1'] {
-            let mut typo: Vec<char> = text.chars().collect();
-            if typo[position] == replacement {
-                continue;
+    for text in [text.as_str(), old] {
+        for position in 0..text.len() {
+            for replacement in "qp7b1ZzO0l".chars() {
+                let mut typo: Vec<char> = text.chars().collect();
+                if typo[position] == replacement {
+                    continue;
+                }
+                typo[position] = replacement;
+                let typo: String = typo.into_iter().collect();
+                assert!(typo.parse::<Address>().is_err(), "accepted {typo}");
             }
-            typo[position] = replacement;
+        }
+        // Two neighbors that changed places
+        for position in 0..text.len() - 1 {
+            let mut typo: Vec<char> = text.chars().collect();
+            typo.swap(position, position + 1);
             let typo: String = typo.into_iter().collect();
-            assert!(typo.parse::<Address>().is_err(), "accepted {typo}");
+            let same = typo == text;
+            assert_eq!(typo.parse::<Address>().is_ok(), same, "{typo}");
+        }
+        let shorter = &text[..text.len() - 1];
+        for bad in [shorter, &format!("{text} "), &format!("{text}1")] {
+            assert!(bad.parse::<Address>().is_err(), "accepted {bad:?}");
         }
     }
     for bad in [
         "",
+        "kisi",
         "kisi1",
-        &text[..42],
-        &format!("{text} "),
         "0x52908400098527886E0F7030069857D2E4169EE7",
-        // A Bitcoin address, valid in its own right
+        // Addresses of Bitcoin and Tron, valid in their own right
         "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0",
+        "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        // Letters that take more than one byte
+        "kisi\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}1",
     ] {
         assert!(bad.parse::<Address>().is_err(), "accepted {bad:?}");
     }

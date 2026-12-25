@@ -1,8 +1,8 @@
-# Vektor uji ML-DSA-44
+# Test vectors for ML-DSA-44
 
-| Berkas | Sumber | Lisensi |
+| File | Source | License |
 |---|---|---|
-| `acvp-ml-dsa-44.json` | [NIST ACVP](https://github.com/usnistgov/ACVP-Server), disaring | Domain publik (NIST) |
-| `wycheproof-*.json` | [Wycheproof](https://github.com/C2SP/wycheproof), tidak diubah | Apache-2.0 |
+| `acvp-ml-dsa-44.json` | [NIST ACVP](https://github.com/usnistgov/ACVP-Server), filtered | Public domain (NIST) |
+| `wycheproof-*.json` | [Wycheproof](https://github.com/C2SP/wycheproof), unchanged | Apache-2.0 |
 
-Dibuat ulang dengan `python3 fetch.py`. Commit sumbernya dikunci di skrip itu.
+Made again with `python3 fetch.py`. That script pins the commits of the sources.
