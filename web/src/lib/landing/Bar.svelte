@@ -306,4 +306,11 @@
 			display: block;
 		}
 	}
+
+	@media (max-width: 350px) {
+		header > div {
+			gap: 4px;
+			padding: 0 16px;
+		}
+	}
 </style>

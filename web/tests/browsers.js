@@ -793,6 +793,12 @@ async function checkLanding(browser, site) {
 			await page.setViewportSize({ width, height: 800 });
 			const wide = await page.evaluate(() => document.documentElement.scrollWidth);
 			assert.ok(wide <= width, `${what} is ${wide} wide on a screen of ${width}`);
+			const cut = await page.evaluate(() =>
+				[...document.querySelectorAll('header a, header button, header summary')]
+					.filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth)
+					.map((e) => e.textContent.trim())
+			);
+			assert.deepEqual(cut, [], `cut off in the header of ${what} on a screen of ${width}`);
 		}
 		await page.setViewportSize({ width: 1280, height: 800 });
 	};
