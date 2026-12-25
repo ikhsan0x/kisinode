@@ -323,7 +323,7 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 6 | Staking, rewards, penalties, faucet | The emission of 40 simulated years is exactly 1 billion: **passed**. On the test network since slot 4800 ([rules](STAKING.md)) |
 | 7a | English, short addresses, details of contract calls | **Done**: old links, addresses and wallets still work |
 | 7b | Landing page | **Done**: runs on phones, in both languages and themes, and without animations |
-| 7c | KisiScan, a public explorer with verified contracts and an API | Shows the whole history, and Hardhat and Foundry verify contracts there |
+| 7c | KisiScan, a public explorer with verified contracts and an API | **Done**: [kisiscan.kevincode.space](https://kisiscan.kevincode.space) shows the whole history, every balance equals the one of a node, and Hardhat and Foundry verify contracts there |
 | 7d | Validators in browsers | Start and stop work in a real browser, and no crash leads to two votes: **passed** in Chromium and in simulations. Real phones are missing |
 | 7e | Snapshots, checkpoints, light nodes | New nodes start without checking every block, and old validators cannot fool them |
 | 7f | Chainlist, TURN, 30 days | The network has run for 30 days, and its traffic is known |
@@ -343,6 +343,7 @@ Decided for step 7 (December 25, 2026):
 - Addresses with 37 characters
 - Validators in browsers, on computers and on phones
 - The explorer is called KisiScan, at `kisiscan.kevincode.space`, with its code in the private repository `ikhsan0x/kisinode-explorer`
+- No backup of KisiScan's database. The chain brings everything back except the verified source code, which its author can send again
 - No empty blocks ([why](CONSENSUS.md#why-blocks-are-only-made-when-there-are-transactions))
 
 Still open: the age of a checkpoint (step 7e), which must be shorter than 7 days.
