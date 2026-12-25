@@ -73,7 +73,10 @@ fn deploy_call_and_read_a_token() {
     assert_eq!(read(balance, &[&bob]), "250");
     // Refused before anything is paid. The contract gives no text, only a code
     let refused = refuse(&call("9999"));
-    assert!(refused.contains("kontrak menolak"), "{refused}");
+    let reason = format!(
+        "kontrak menolak: ERC20InsufficientBalance(sender: {alice}, balance: 750, needed: 9999)"
+    );
+    assert!(refused.contains(&reason), "{refused}");
     let nothing = refuse(&["contract", "call", "a.kisi", &bob, transfer, &bob, "1"]);
     assert!(nothing.contains("tidak ada kontrak"), "{nothing}");
 
@@ -87,6 +90,8 @@ fn deploy_call_and_read_a_token() {
     let deposits = "deposits(address) returns (uint256)";
     let read = ["contract", "read", &probe, deposits, &alice];
     assert_eq!(run(&read).trim(), "1000000000000000000");
+    let refused = refuse(&["contract", "call", "a.kisi", &probe, "fail(uint256)", "1"]);
+    assert!(refused.contains("kesalahan dengan kode 0x"), "{refused}");
     let refused = refuse(&["wallet", "send", "a.kisi", &probe, "1"]);
     assert!(refused.contains("kontrak menolak"), "{refused}");
 }

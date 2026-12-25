@@ -11,12 +11,14 @@ Kontrak ditulis dengan Solidity dan dikompilasi dengan alat Ethereum biasa. Mesi
 **Di terminal**, dengan node yang sedang berjalan (`kisinode join`):
 
 ```bash
-kisinode contract deploy saya.kisi out/Token.sol/Token.json "Kopi Susu" KOPI 1000000
-kisinode contract call   saya.kisi kisi1... "transfer(address,uint256)" kisi1... 250
+kisinode contract deploy saya.kisi out/Token.sol/Token.json "Kopi Susu" KOPI "1000000 ether"
+kisinode contract call   saya.kisi kisi1... "transfer(address,uint256)" kisi1... "250 ether"
 kisinode contract read   kisi1... "balanceOf(address) returns (uint256)" kisi1...
 ```
 
-`--value 1.5` ikut mengirim KISI. Alamat boleh ditulis `kisi1...` atau `0x...`, keduanya alamat yang sama.
+**Angka ditulis dalam satuan terkecil.** Token biasa punya 18 desimal, jadi 1 token = `"1 ether"` = 1000000000000000000. Tanpa `ether`, `1000000` berarti 0,000000000001 token. Halaman web menghitungnya sendiri.
+
+`--value 1.5` ikut mengirim KISI, dan ditulis dalam KISI. Alamat boleh ditulis `kisi1...` atau `0x...`, keduanya alamat yang sama.
 
 Kompilasi dengan `evmVersion` `osaka` atau yang lebih lama.
 

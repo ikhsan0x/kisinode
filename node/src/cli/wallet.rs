@@ -21,6 +21,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use super::contract;
+
 /// For scripts. Other programs of the same user can read it, so people should
 /// type the password instead.
 const PASSWORD_VARIABLE: &str = "KISINODE_PASSWORD";
@@ -286,9 +288,11 @@ impl Api {
         let mut response: Value = self.read(response)?;
         let error = &response["error"];
         if let Some(message) = error["message"].as_str() {
-            match message.strip_prefix("execution reverted") {
-                Some(reason) => bail!("kontrak menolak{reason}"),
-                None => bail!("node menolak: {message}"),
+            let error = error["data"].as_str().and_then(contract::explain_error);
+            match (message.strip_prefix("execution reverted"), error) {
+                (Some(""), Some(error)) => bail!("kontrak menolak: {error}"),
+                (Some(reason), _) => bail!("kontrak menolak{reason}"),
+                (None, _) => bail!("node menolak: {message}"),
             }
         }
         Ok(serde_json::from_value(response["result"].take())?)

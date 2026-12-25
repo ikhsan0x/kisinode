@@ -118,6 +118,21 @@ Jaringan lokal, slot 2 detik, 24 Desember 2026. 120 alamat, sekali bolak-balik, 
 - Memori tiap validator ±3 MB saat sepi.
 - **Pembaruan bergilir.** Keempat validator diganti ke versi baru satu per satu, sambil 89 kiriman dikirim berurutan. Semuanya final: median 0,7 detik, paling lama 6,7 detik setelah dikirim. Setiap validator mati 3-6 detik di Railway dan 24 detik di Northflank, lalu melanjutkan dari bloknya yang terakhir.
 
+### Kontrak di jaringan asli
+
+25 Desember 2026, setelah upgrade di slot 2498. Keempat validator diperbarui satu per satu 33-70 menit sebelumnya, dan 8 dari 8 kiriman di antaranya final.
+
+| Yang dilakukan | Hasil |
+|---|---|
+| Blok pertama setelah upgrade | Blok 124, 23 menit sesudahnya, karena jaringan sepi. Kontrak langsung diterima |
+| Membuat token dari situs, dengan wallet baru | Final 3,4 detik setelah ditekan, biaya ±0,003 KISI |
+| Mengirim token dari situs | Final setelah 3,9 detik |
+| `viem` dan `ethers` lewat `rpc.kevincode.space` | Nama, saldo, event, dan receipt terbaca. Satu permintaan ±0,5 detik |
+| 6 panggilan berat berturut-turut (14 juta gas) | 6 blok di 6 slot berurutan, tidak ada giliran yang terlewat |
+| 100 panggilan tanpa akhir ke RPC sekaligus | 25 dijalankan, 75 ditolak batas laju dalam 3,8 detik |
+
+Validator Northflank (0,1 vCPU) ikut mengusulkan dan menyetujui blok 14 juta gas itu. Blok yang benar-benar penuh (30 juta) belum diuji di sana.
+
 ## Blok penuh berisi kontrak
 
 Lama satu blok berisi 30 juta gas yang seluruhnya memanggil satu fungsi, 24 Desember 2026. Server yang sama dengan di atas, dan Chromium 159 di mesin itu.

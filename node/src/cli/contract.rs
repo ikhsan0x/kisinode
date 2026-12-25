@@ -166,6 +166,24 @@ fn read(contract: &str, function: &str, arguments: &[String], api: &Api) -> Resu
     Ok(())
 }
 
+/// Names an error that a contract has defined itself. Only those of the usual tokens
+/// have a name here. For others, the code still helps to find it in the source.
+pub fn explain_error(data: &str) -> Option<String> {
+    const TOKEN: &str = include_str!("../../../contracts/build/Token.json");
+    let bytes = unhex_vec(data.strip_prefix("0x")?)?;
+    let (selector, values) = bytes.split_first_chunk::<4>()?;
+    let abi = Compiled::parse(TOKEN).ok()?.abi?;
+    let error = abi.errors().find(|error| error.selector() == *selector);
+    let known = error.and_then(|error| {
+        let values = error.abi_decode_input(values).ok()?;
+        let named = error.inputs.iter().zip(&values);
+        let named = named.map(|(param, value)| format!("{}: {}", param.name, show(value)));
+        let named: Vec<String> = named.collect();
+        Some(format!("{}({})", error.name, named.join(", ")))
+    });
+    Some(known.unwrap_or_else(|| format!("kesalahan dengan kode 0x{}", hex(selector))))
+}
+
 /// Code and interface of a contract, as compilers write them.
 struct Compiled {
     code: Vec<u8>,
@@ -337,6 +355,9 @@ mod tests {
         assert_eq!(values[3], DynSolValue::String(owner.to_string()));
 
         let one = parse_function("f(uint8)").unwrap().inputs;
+        let amount = parse_function("f(uint256)").unwrap().inputs;
+        let amount = super::values(&amount, &[text("1.5 ether")]).unwrap();
+        assert_eq!(show(&amount[0]), format!("15{}", "0".repeat(17)));
         for wrong in ["", "256", "-1", "x"] {
             assert!(super::values(&one, &[text(wrong)]).is_err(), "{wrong}");
         }

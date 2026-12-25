@@ -40,7 +40,7 @@ Node ini menyimpan semua blok di folder `kisinode-data`, tetapi tidak ikut membe
 Biarkan `kisinode join` berjalan, lalu di terminal lain:
 
 ```bash
-kisinode contract deploy saya.kisi Token.json "Kopi Susu" KOPI 1000000
+kisinode contract deploy saya.kisi Token.json "Kopi Susu" KOPI "1000000 ether"
 kisinode contract read kisi1... "name() returns (string)"
 ```
 

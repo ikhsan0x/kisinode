@@ -431,6 +431,7 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 - Setiap validator membuat kuncinya sendiri di volume (`/data/v2`). Kunci itu tidak pernah keluar dari servernya. `start-validator key` mencetak kunci publiknya untuk dimasukkan ke genesis.
 - `PEERS` berisi validator yang dihubungi. Dari setiap pasangan cukup satu yang menghubungi: 1 → 2, 2 → 3 dan 4, 3 → 1 dan 4, 4 → 1.
 - Validator tanpa volume tidak boleh dipakai. Setelah restart ia lupa suaranya dan bisa memilih dua blok berbeda. Node biasa (`join-network`) aman tanpa volume, karena bisa mengunduh ulang rantainya.
+- Kontrak berlaku sejak slot 2498 (25 Desember 2026, 08.30 WIB), lewat upgrade pertama jaringan ini.
 - **RPC publik bukan validator.** Ia node biasa (`join-network --rpc 0.0.0.0:8545`), supaya permintaan yang berat tidak pernah memperlambat pemungutan suara.
 - Tiap host menulis alamat asli pengunjung di header yang berbeda: Railway `X-Real-IP`, Northflank `X-Envoy-External-Address`. Pilih dengan `--behind-proxy=HEADER`, dan pastikan host itu menimpa nilai kiriman pengunjung.
 - **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase. Passkey terikat lebih kuat lagi: di domain baru passkey lama tidak bisa dipakai sama sekali, sehingga hanya 24 kata yang menolong.
