@@ -108,6 +108,9 @@ pub struct BlockResult {
     pub outcomes: Vec<Outcome>,
     /// Validators that this block has elected, who decide from the next one on.
     pub elected: Option<ValidatorSet>,
+    /// Every account that the block has touched, as it is afterwards. The state only
+    /// knows hashes of their addresses.
+    pub accounts: Vec<(Address, Account)>,
 }
 
 /// A new block together with its result.

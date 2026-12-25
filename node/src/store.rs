@@ -9,7 +9,7 @@ use kisi_core::{
     crypto::{Hash, PublicKey, Signature},
     evm::Outcome,
     ledger::BlockResult,
-    state::{StateStore, StateUpdate},
+    state::{Account, StateStore, StateUpdate},
 };
 use rusqlite::{
     Connection, OptionalExtension, Transaction as SqlTransaction, params, params_from_iter,
@@ -70,6 +70,14 @@ const RESULTS_SCHEMA: &str = "
     -- Addresses and weights of elected validators
     CREATE TABLE IF NOT EXISTS electorates (root BLOB PRIMARY KEY, members BLOB NOT NULL)
         WITHOUT ROWID;
+    -- Accounts that a block has touched, as they were afterwards. For explorers, since
+    -- the state itself only knows hashes of addresses, and is soon dropped
+    CREATE TABLE IF NOT EXISTS accounts (
+        height INTEGER NOT NULL,
+        address BLOB NOT NULL,
+        account BLOB NOT NULL,
+        PRIMARY KEY (height, address)
+    ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS logs_address ON logs (address, height);
     CREATE INDEX IF NOT EXISTS logs_topic ON logs (topic, height);
 ";
@@ -123,6 +131,22 @@ impl Store {
             .optional()?
             .map(|height| Ok(height.try_into()?))
             .transpose()
+    }
+
+    /// Accounts that a block has touched, as they were afterwards. Empty if the block
+    /// was stored by an older program.
+    pub fn touched_accounts(&self, height: u64) -> Result<Vec<(Address, Account)>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT address, account FROM accounts WHERE height = ? ORDER BY address",
+        )?;
+        let rows = query.query_map([sql(height)?], |row| {
+            Ok((row.get::<_, [u8; 20]>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        rows.map(|row| {
+            let (address, account) = row?;
+            Ok((Address::from_bytes(address), decode(&account)?))
+        })
+        .collect()
     }
 
     /// Height and place of up to `limit` transactions that have a log from one of
@@ -334,6 +358,7 @@ impl Storage for Store {
             }
         }
         insert_outcomes(&tx, block.header.height, &result.outcomes)?;
+        insert_accounts(&tx, block.header.height, &result.accounts)?;
         insert_state(&tx, result.update)?;
         Ok(tx.commit()?)
     }
@@ -402,6 +427,20 @@ fn insert_outcomes(tx: &SqlTransaction<'_>, height: u64, outcomes: &[Outcome]) -
             let position = sql(position as u64)?;
             insert.execute(params![height, position, log.address.as_bytes(), topic])?;
         }
+    }
+    Ok(())
+}
+
+fn insert_accounts(
+    tx: &SqlTransaction<'_>,
+    height: u64,
+    accounts: &[(Address, Account)],
+) -> Result<()> {
+    let height = sql(height)?;
+    let mut insert =
+        tx.prepare_cached("INSERT INTO accounts (height, address, account) VALUES (?, ?, ?)")?;
+    for (address, account) in accounts {
+        insert.execute(params![height, address.as_bytes(), borsh::to_vec(account)?])?;
     }
     Ok(())
 }

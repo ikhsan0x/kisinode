@@ -480,6 +480,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             update,
             outcomes,
             elected,
+            accounts: self.accounts.into_iter().collect(),
         };
         Ok((header, result))
     }

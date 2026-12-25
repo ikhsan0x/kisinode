@@ -1,12 +1,18 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
-use kisi_chain::{Fee, Storage, SubmitError, revert_reason, suggested_fee, unhex_vec};
+use kisi_chain::{
+    Fee, Storage, SubmitError, explorer::signers, revert_reason, suggested_fee, unhex_vec,
+};
 use kisi_core::{
-    Action, Address, Amount, Transaction,
-    block::Header,
+    Action, Address, Amount, Genesis, Transaction,
+    block::{Block, Header},
     crypto::Hash,
     evm::{CallError, Log, MAX_CALL_GAS, Outcome},
     ledger::{InvalidTransaction, Ledger, Simulation},
+    state::Account,
 };
 use serde_json::{Value, json};
 
@@ -126,6 +132,13 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
         "kisi_getStaker" => {
             let own = node.stakes_of(params.address(0)?)?;
             Ok(views::own_stakes(&own, node.genesis()))
+        }
+
+        "kisi_getBlock" => {
+            let Some(header) = params.block(node, 0)? else {
+                return Ok(Value::Null);
+            };
+            native_block(node, &header)
         }
 
         "eth_getBlockByNumber" | "eth_getBlockByHash" => {
@@ -314,6 +327,38 @@ fn block(node: &Node, header: &Header, full: bool) -> Reply {
         gas_limit,
         full,
     ))
+}
+
+/// Everything about a block, for explorers.
+fn native_block(node: &Node, header: &Header) -> Reply {
+    let block = node.store().block(header.height)?.unwrap_or_else(|| Block {
+        header: header.clone(),
+        transactions: Vec::new(),
+    });
+    let details = views::BlockDetails {
+        outcomes: node.outcomes(&block)?,
+        signers: signers(node, header)?,
+        electorate: node.electorate(header)?,
+        accounts: if header.height == 0 {
+            first_accounts(node.genesis())
+        } else {
+            node.store().touched_accounts(header.height)?
+        },
+        block,
+    };
+    Ok(details.view(node))
+}
+
+/// Block 0 has no transactions that could have touched them.
+fn first_accounts(genesis: &Genesis) -> Vec<(Address, Account)> {
+    let mut accounts: BTreeMap<Address, Account> = BTreeMap::new();
+    for (address, balance) in &genesis.balances {
+        accounts.entry(*address).or_default().balance = *balance;
+    }
+    for (address, nonce) in &genesis.nonces {
+        accounts.entry(*address).or_default().nonce = *nonce;
+    }
+    accounts.into_iter().collect()
 }
 
 fn receipts(node: &Node, height: u64) -> Result<Vec<Value>, RpcError> {

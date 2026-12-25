@@ -1,6 +1,6 @@
 //! Contracts from the command line and over JSON-RPC, with the real program.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use kisinode::random;
 use serde_json::{Value, json};
@@ -94,6 +94,52 @@ fn deploy_call_and_read_a_token() {
     assert!(refused.contains("an error with the code 0x"), "{refused}");
     let refused = refuse(&["wallet", "send", "a.kisi", &probe, "1"]);
     assert!(refused.contains("the contract refuses"), "{refused}");
+    run(&["wallet", "send", "a.kisi", &bob, "2.5"]);
+    check_native_blocks(&node.rpc);
+}
+
+/// An explorer only reads these blocks. It has to end up with the same balances as the
+/// node, and all of them together are the coins that exist.
+fn check_native_blocks(url: &str) {
+    let number = |value: &Value| {
+        let digits = value.as_str().unwrap().trim_start_matches("0x");
+        u128::from_str_radix(digits, 16).unwrap()
+    };
+    let height = number(&ask(url, "eth_blockNumber", json!([]))["result"]);
+    let (mut balances, mut kinds) = (BTreeMap::new(), Vec::new());
+    for height in 0..=height {
+        let tag = format!("{height:#x}");
+        let block = &ask(url, "kisi_getBlock", json!([tag]))["result"];
+        let ethereum = &ask(url, "eth_getBlockByNumber", json!([tag, false]))["result"];
+        assert_eq!(block["hash"], ethereum["hash"]);
+        assert_eq!(block["size"], ethereum["size"]);
+        assert_eq!(block["hasSigners"], height > 0);
+        for account in block["accounts"].as_array().unwrap() {
+            let address = account["address"].as_str().unwrap().to_owned();
+            balances.insert(address, number(&account["balance"]));
+        }
+        for tx in block["transactions"].as_array().unwrap() {
+            kinds.push(tx["kind"].as_str().unwrap().to_owned());
+            let receipt = &ask(url, "eth_getTransactionReceipt", json!([tx["hash"]]))["result"];
+            assert_eq!(tx["gasUsed"], receipt["gasUsed"]);
+            assert_eq!(tx["created"], receipt["contractAddress"]);
+            let logs = |value: &Value| value["logs"].as_array().unwrap().len();
+            assert_eq!(logs(tx), logs(receipt));
+            let parts = number(&tx["gasStart"]) + number(&tx["gasSize"]);
+            assert!(parts <= number(&tx["gasUsed"]));
+        }
+    }
+    assert_eq!(kinds, ["create", "call", "create", "call", "transfer"]);
+    for (address, balance) in &balances {
+        let real = &ask(url, "eth_getBalance", json!([address, "latest"]))["result"];
+        assert_eq!(number(real), *balance, "{address}");
+    }
+    let genesis = &ask(url, "kisi_getBlock", json!(["0x0"]))["result"]["accounts"];
+    let genesis = genesis.as_array().unwrap().iter();
+    let supply: u128 = genesis.map(|account| number(&account["balance"])).sum();
+    assert_eq!(balances.values().sum::<u128>(), supply);
+    let unknown = ask(url, "kisi_getBlock", json!(["0xffff"]));
+    assert_eq!(unknown["result"], Value::Null);
 }
 
 #[test]

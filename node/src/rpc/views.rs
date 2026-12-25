@@ -2,14 +2,17 @@
 
 use kisi_chain::{
     OwnStakes, Stakes,
-    explorer::{gas_price, receiver},
-    hex,
+    explorer::{BlockSummary, gas_price, kind, paid_fee, receiver},
+    hex, revert_reason,
 };
 use kisi_core::{
-    Action, Address, Amount, Genesis, TransactionBody,
+    Action, Address, Amount, Genesis, Rules, Transaction, TransactionBody,
     block::{BLOCK_OVERHEAD, Block, Header},
     crypto::Hash,
     evm::{Log, Outcome, keccak},
+    ledger::required_gas,
+    staking::StakeAction,
+    state::Account,
 };
 use serde_json::{Value, json};
 
@@ -79,6 +82,142 @@ pub fn own_stakes(own: &OwnStakes, genesis: &Genesis) -> Value {
         "delegated": units(own.delegated()),
         "delegations": delegations.collect::<Vec<_>>(),
         "unbonding": unbonding.collect::<Vec<_>>(),
+    })
+}
+
+/// What Ethereum has no words for: kinds of transactions, stakes, signers, and who paid
+/// for what.
+pub struct BlockDetails {
+    pub block: Block,
+    pub outcomes: Vec<Outcome>,
+    /// Empty if the block came without signatures.
+    pub signers: Vec<Address>,
+    /// Everybody who could sign, with their weights.
+    pub electorate: Vec<(Address, u64)>,
+    pub accounts: Vec<(Address, Account)>,
+}
+
+impl BlockDetails {
+    pub fn view(&self, node: &Node) -> Value {
+        let header = &self.block.header;
+        let rules = node.spec().rules_at(header.slot);
+        let summary = BlockSummary::of(&self.block, &self.outcomes, rules);
+        let electorate = self.electorate.iter().map(|(validator, weight)| {
+            json!({
+                "address": address(*validator),
+                "weight": quantity(*weight),
+                "signed": self.signers.contains(validator),
+            })
+        });
+        let accounts = self.accounts.iter().map(|(owner, account)| {
+            json!({
+                "address": address(*owner),
+                "balance": units(account.balance),
+                "nonce": quantity(account.nonce),
+            })
+        });
+        let transactions = self.block.transactions.iter().zip(&self.outcomes);
+        let transactions = transactions.map(|(tx, outcome)| native(tx, outcome, header, rules));
+        json!({
+            "height": quantity(header.height),
+            "hash": bytes(&header.id()),
+            "parent": bytes(&header.parent),
+            "slot": quantity(header.slot),
+            "time": quantity(node.genesis().slot_time(header.slot)),
+            "version": quantity(header.version),
+            "proposer": address(header.proposer),
+            "stateRoot": bytes(&header.state_root),
+            "transactionsRoot": bytes(&header.transactions_root),
+            "witnessRoot": bytes(&header.witness_root),
+            "resultsRoot": bytes(&header.results_root),
+            "validatorsRoot": bytes(&header.validators_root),
+            "gasUsed": quantity(header.gas_used),
+            "gasLimit": quantity(rules.gas_limit),
+            "baseFee": units(header.base_fee),
+            "size": quantity(summary.bytes as u64),
+            "fees": units(summary.fees),
+            "proposerFees": units(summary.earned),
+            // Whether the signatures arrived with the block. If not, `signed` tells
+            // nothing, and a later block proves this one
+            "hasSigners": !self.signers.is_empty(),
+            "electorate": electorate.collect::<Vec<_>>(),
+            "transactions": transactions.collect::<Vec<_>>(),
+            "accounts": accounts.collect::<Vec<_>>(),
+        })
+    }
+}
+
+fn native(tx: &Transaction, outcome: &Outcome, header: &Header, rules: &Rules) -> Value {
+    let body = &tx.body;
+    let len = tx.encode().len();
+    let gas_size = rules.gas_per_byte * len as u64;
+    let receipt = &outcome.receipt;
+    let input: &[u8] = match &body.action {
+        Action::Call { input, .. } => input,
+        Action::Create { init_code, .. } => init_code,
+        Action::RotateKey { .. } | Action::Stake(_) => &[],
+    };
+    let mut targets: Vec<(Address, Option<Amount>)> = Vec::new();
+    let mut commission = None;
+    if let Action::Stake(action) = &body.action {
+        match action {
+            StakeAction::Register {
+                commission: share,
+                amount,
+            } => {
+                commission = Some(*share);
+                targets.push((body.sender, Some(*amount)));
+            }
+            StakeAction::Delegate { targets: all } => {
+                targets.extend(all.iter().map(|(to, amount)| (*to, Some(*amount))));
+            }
+            StakeAction::Undelegate { validator, amount } => targets.push((*validator, *amount)),
+            StakeAction::Report(proof) => targets.push((proof.validator, None)),
+            StakeAction::Withdraw | StakeAction::CheckIn => {}
+        }
+    }
+    // Stakes answer with an amount: what came back, or what the reporter got
+    let returned = matches!(body.action, Action::Stake(_))
+        .then(|| outcome.output.as_slice().try_into().ok())
+        .flatten()
+        .map(|amount| quantity(u128::from_be_bytes(amount)));
+    let targets = targets.iter().map(|(validator, amount)| {
+        json!({ "validator": address(*validator), "amount": amount.map(units) })
+    });
+    let logs = receipt.logs.iter().map(|log| {
+        json!({
+            "address": address(log.address),
+            "topics": log.topics.iter().map(|topic| bytes(topic)).collect::<Vec<_>>(),
+            "data": bytes(&log.data),
+        })
+    });
+    json!({
+        "hash": bytes(&body.id()),
+        "kind": kind(body),
+        "from": address(body.sender),
+        "to": receiver(body).map(address),
+        "created": outcome.created.map(address),
+        "value": units(body.action.value()),
+        "input": bytes(input),
+        "targets": targets.collect::<Vec<_>>(),
+        "commissionPercent": commission,
+        "returned": returned,
+        "nonce": quantity(body.nonce),
+        "size": quantity(len as u64),
+        // The first transaction of an account brings its key
+        "hasPublicKey": tx.public_key.is_some(),
+        "gasLimit": quantity(body.gas_limit),
+        "gasUsed": quantity(receipt.gas_used),
+        "gasStart": quantity(required_gas(rules, &body.action, len).saturating_sub(gas_size)),
+        "gasSize": quantity(gas_size),
+        "gasPrice": gas_price(body, header.base_fee).map(units),
+        "maxFeePerGas": units(body.max_fee_per_gas),
+        "maxPriorityFeePerGas": units(body.max_tip_per_gas),
+        "fee": paid_fee(body, header.base_fee, receipt.gas_used).map(units),
+        "success": receipt.success,
+        "output": bytes(&outcome.output),
+        "reason": (!receipt.success).then(|| revert_reason(&outcome.output)).flatten(),
+        "logs": logs.collect::<Vec<_>>(),
     })
 }
 

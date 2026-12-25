@@ -135,6 +135,7 @@ Other commands are `kisinode stake delegate`, `withdraw` and `claim`. Without an
 |---|---|
 | `kisi_getValidators` | All candidates, the next period, rewards per day |
 | `kisi_getStaker(address)` | Delegations and withdrawals of one account |
+| `kisi_getBlock(block)` | Everything about a block: who signed it, every transaction with its kind, stakes and events, and the new balance of every account that it has touched |
 | `kisi_prepareTransaction({from, action})` | Fee and nonce. `action` is encoded with Borsh, in hex |
 
 Contracts cannot delegate stake yet.
