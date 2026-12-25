@@ -13,27 +13,27 @@ use super::wallet::{self, Api};
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Memasang kontrak baru.
+    /// Deploy a new contract.
     Deploy {
-        /// Berkas wallet yang membayar.
+        /// File of the wallet that pays.
         wallet: PathBuf,
-        /// Hasil kompilasi: JSON dari Foundry, Hardhat, atau solc, atau bytecode
-        /// dalam hex.
+        /// Compiled contract: JSON of Foundry, Hardhat or solc, or bytecode in
+        /// hex.
         code: PathBuf,
-        /// Isian constructor, berurutan. Hanya bisa jika berkasnya memuat ABI.
+        /// Arguments of the constructor in order. Only works if the file has an ABI.
         arguments: Vec<String>,
         #[command(flatten)]
         payment: Payment,
         #[command(flatten)]
         api: Api,
     },
-    /// Menjalankan fungsi kontrak lewat transaksi, yang memakai gas.
+    /// Call a function of a contract in a transaction, which costs gas.
     Call {
-        /// Berkas wallet yang membayar.
+        /// File of the wallet that pays.
         wallet: PathBuf,
-        /// Alamat kontrak, berawalan kisi1 atau 0x.
+        /// Address of the contract. Starts with kisi or 0x.
         contract: String,
-        /// Misalnya "transfer(address,uint256)".
+        /// Such as "transfer(address,uint256)".
         function: String,
         arguments: Vec<String>,
         #[command(flatten)]
@@ -41,11 +41,11 @@ pub enum Command {
         #[command(flatten)]
         api: Api,
     },
-    /// Membaca dari kontrak. Gratis, dan tidak perlu wallet.
+    /// Read from a contract. Free, and needs no wallet.
     Read {
-        /// Alamat kontrak, berawalan kisi1 atau 0x.
+        /// Address of the contract. Starts with kisi or 0x.
         contract: String,
-        /// Misalnya "balanceOf(address) returns (uint256)".
+        /// Such as "balanceOf(address) returns (uint256)".
         function: String,
         arguments: Vec<String>,
         #[command(flatten)]
@@ -55,7 +55,7 @@ pub enum Command {
 
 #[derive(clap::Args)]
 pub struct Payment {
-    /// KISI yang ikut dikirim.
+    /// KISI to send along.
     #[arg(long, default_value = "0")]
     value: String,
 }
@@ -93,7 +93,7 @@ pub fn run(command: Command) -> Result<()> {
             };
             // A call to nothing succeeds, which is almost never what was meant
             let code: String = api.rpc("eth_getCode", json!([hex_address(to), "latest"]))?;
-            ensure!(code != "0x", "tidak ada kontrak di alamat ini");
+            ensure!(code != "0x", "there is no contract at this address");
             wallet::execute(&wallet, action, &api)?;
             Ok(())
         }
@@ -113,9 +113,8 @@ fn deploy(
     payment: &Payment,
     api: &Api,
 ) -> Result<()> {
-    let text =
-        std::fs::read(code).with_context(|| format!("tidak bisa membaca {}", code.display()))?;
-    let text = String::from_utf8(text).context("berkas ini bukan teks")?;
+    let text = std::fs::read(code).with_context(|| format!("cannot read {}", code.display()))?;
+    let text = String::from_utf8(text).context("this file is not text")?;
     let mut compiled = Compiled::parse(&text)?;
     let inputs = match compiled.abi.as_ref().map(JsonAbi::constructor) {
         Some(Some(constructor)) => &constructor.inputs[..],
@@ -123,7 +122,7 @@ fn deploy(
         None => {
             ensure!(
                 arguments.is_empty(),
-                "berkas ini tidak memuat ABI, jadi isian constructor tidak bisa dibaca"
+                "this file has no ABI, so the arguments of the constructor cannot be read"
             );
             &[]
         }
@@ -136,9 +135,9 @@ fn deploy(
     };
     let receipt = wallet::execute(wallet, action, api)?;
     let created = receipt["contractAddress"].as_str();
-    let created = address(created.context("node tidak menyebut alamat kontraknya")?)?;
-    println!("Kontrak: {created}");
-    println!("         {}", hex_address(created));
+    let created = address(created.context("the node does not name the address of the contract")?)?;
+    println!("Contract: {created}");
+    println!("          {}", hex_address(created));
     Ok(())
 }
 
@@ -149,17 +148,17 @@ fn read(contract: &str, function: &str, arguments: &[String], api: &Api) -> Resu
     let call = json!({"to": hex_address(contract), "input": format!("0x{}", hex(&input))});
     let output: String = api.rpc("eth_call", json!([call, "latest"]))?;
     let bytes = output.strip_prefix("0x").and_then(unhex_vec);
-    let bytes = bytes.context("jawaban node rusak")?;
+    let bytes = bytes.context("the answer of the node is damaged")?;
     ensure!(
         !bytes.is_empty() || function.outputs.is_empty(),
-        "tidak ada jawaban. Mungkin tidak ada kontrak di alamat ini"
+        "no answer. Maybe there is no contract at this address"
     );
     if function.outputs.is_empty() {
         println!("{output}");
         return Ok(());
     }
     let decoded = alloy_dyn_abi::FunctionExt::abi_decode_output(&function, &bytes);
-    let decoded = decoded.context("jawaban kontrak tidak cocok dengan `returns`")?;
+    let decoded = decoded.context("the answer of the contract does not fit to `returns`")?;
     for value in &decoded {
         println!("{}", show(value));
     }
@@ -181,7 +180,7 @@ pub fn explain_error(data: &str) -> Option<String> {
         let named: Vec<String> = named.collect();
         Some(format!("{}({})", error.name, named.join(", ")))
     });
-    Some(known.unwrap_or_else(|| format!("kesalahan dengan kode 0x{}", hex(selector))))
+    Some(known.unwrap_or_else(|| format!("an error with the code 0x{}", hex(selector))))
 }
 
 /// Code and interface of a contract, as compilers write them.
@@ -199,7 +198,7 @@ impl Compiled {
                 abi: None,
             });
         }
-        let json: Value = serde_json::from_str(text).context("berkas ini bukan JSON yang benar")?;
+        let json: Value = serde_json::from_str(text).context("this file is not valid JSON")?;
         // Hardhat, then Foundry, then the compiler itself
         let code = [
             &json["bytecode"],
@@ -209,10 +208,12 @@ impl Compiled {
         let code = code.into_iter().find_map(Value::as_str);
         let abi = match &json["abi"] {
             Value::Null => None,
-            abi => Some(serde_json::from_value(abi.clone()).context("ABI di berkas ini salah")?),
+            abi => {
+                Some(serde_json::from_value(abi.clone()).context("the ABI in this file is wrong")?)
+            }
         };
         Ok(Self {
-            code: bytecode(code.context("berkas ini tidak memuat bytecode")?)?,
+            code: bytecode(code.context("this file has no bytecode")?)?,
             abi,
         })
     }
@@ -220,13 +221,13 @@ impl Compiled {
 
 fn bytecode(text: &str) -> Result<Vec<u8>> {
     let digits = text.strip_prefix("0x").unwrap_or(text);
-    ensure!(!digits.is_empty(), "bytecode-nya kosong");
+    ensure!(!digits.is_empty(), "the bytecode is empty");
     // Compilers leave the names of libraries where their addresses belong
     ensure!(
         !digits.contains("__"),
-        "kontrak ini memakai library yang belum dipasang alamatnya"
+        "this contract uses a library whose address is still missing"
     );
-    unhex_vec(digits).context("bytecode harus berupa hex")
+    unhex_vec(digits).context("the bytecode has to be hex")
 }
 
 fn address(text: &str) -> Result<Address> {
@@ -235,14 +236,14 @@ fn address(text: &str) -> Result<Address> {
 
 fn parse_function(text: &str) -> Result<Function> {
     let function = Function::parse(text);
-    function.map_err(|_| anyhow!("fungsi harus seperti \"transfer(address,uint256)\""))
+    function.map_err(|_| anyhow!("the function has to look like \"transfer(address,uint256)\""))
 }
 
 /// Reads what the user has typed for each parameter.
 fn values(params: &[Param], arguments: &[String]) -> Result<Vec<DynSolValue>> {
     if params.len() != arguments.len() {
         bail!(
-            "butuh {} isian, yang diketik {}",
+            "{} arguments are needed, but {} were typed",
             params.len(),
             arguments.len()
         );
@@ -255,13 +256,13 @@ fn values(params: &[Param], arguments: &[String]) -> Result<Vec<DynSolValue>> {
             DynSolType::String => Ok(DynSolValue::String(text.clone())),
             kind => kind
                 .coerce_str(&translate_addresses(&kind, text))
-                .map_err(|_| anyhow!("\"{text}\" bukan {kind}")),
+                .map_err(|_| anyhow!("\"{text}\" is not a {kind}")),
         }
     });
     values.collect()
 }
 
-/// Replaces every `kisi1…` where the function expects addresses.
+/// Replaces every `kisi…` where the function expects addresses.
 fn translate_addresses(kind: &DynSolType, text: &str) -> String {
     if !kind.sol_type_name().contains("address") {
         return text.to_owned();

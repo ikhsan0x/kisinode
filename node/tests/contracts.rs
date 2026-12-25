@@ -14,7 +14,7 @@ const PROBE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/build/Pro
 /// A network with one validator, where contracts exist from the start.
 fn start(dir: &Path) -> (Running, String) {
     let created = succeed(dir, &["wallet", "create", "a.kisi"]);
-    let address = after(&created, "Alamat:").to_owned();
+    let address = after(&created, "Address:").to_owned();
     let init = ["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"];
     succeed(dir, &init);
     let upgrades = r#"[{"slot": 1, "contracts": true}]"#;
@@ -43,12 +43,12 @@ fn deploy_call_and_read_a_token() {
     let dir = dir.path();
     let (node, alice) = start(dir);
     let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
-    let bob = after(&bob, "Alamat:").to_owned();
+    let bob = after(&bob, "Address:").to_owned();
     let run = |args: &[&str]| succeed(dir, &[args, &["--node", &node.url]].concat());
     let refuse = |args: &[&str]| fail(dir, &[args, &["--node", &node.url]].concat());
 
     let missing = refuse(&["contract", "deploy", "a.kisi", TOKEN, "Kopi"]);
-    assert!(missing.contains("butuh 3 isian"), "{missing}");
+    assert!(missing.contains("3 arguments are needed"), "{missing}");
     let deployed = run(&[
         "contract",
         "deploy",
@@ -58,7 +58,7 @@ fn deploy_call_and_read_a_token() {
         "KOPI",
         "1000",
     ]);
-    let token = after(&deployed, "Kontrak:").to_owned();
+    let token = after(&deployed, "Contract:").to_owned();
     let read = |function: &str, arguments: &[&str]| {
         let args = [&["contract", "read", &token, function], arguments].concat();
         run(&args).trim().to_owned()
@@ -74,15 +74,15 @@ fn deploy_call_and_read_a_token() {
     // Refused before anything is paid. The contract gives no text, only a code
     let refused = refuse(&call("9999"));
     let reason = format!(
-        "kontrak menolak: ERC20InsufficientBalance(sender: {alice}, balance: 750, needed: 9999)"
+        "the contract refuses: ERC20InsufficientBalance(sender: {alice}, balance: 750, needed: 9999)"
     );
     assert!(refused.contains(&reason), "{refused}");
     let nothing = refuse(&["contract", "call", "a.kisi", &bob, transfer, &bob, "1"]);
-    assert!(nothing.contains("tidak ada kontrak"), "{nothing}");
+    assert!(nothing.contains("there is no contract"), "{nothing}");
 
     // A payable function, and a plain transfer to a contract that refuses it
     let deployed = run(&["contract", "deploy", "a.kisi", PROBE]);
-    let probe = after(&deployed, "Kontrak:").to_owned();
+    let probe = after(&deployed, "Contract:").to_owned();
     let deposit = ["contract", "call", "a.kisi", &probe, "deposit()", "--value"];
     let refused = refuse(&[&deposit[..], &["2"]].concat());
     assert!(refused.contains("send exactly 1 KISI"), "{refused}");
@@ -91,9 +91,9 @@ fn deploy_call_and_read_a_token() {
     let read = ["contract", "read", &probe, deposits, &alice];
     assert_eq!(run(&read).trim(), "1000000000000000000");
     let refused = refuse(&["contract", "call", "a.kisi", &probe, "fail(uint256)", "1"]);
-    assert!(refused.contains("kesalahan dengan kode 0x"), "{refused}");
+    assert!(refused.contains("an error with the code 0x"), "{refused}");
     let refused = refuse(&["wallet", "send", "a.kisi", &probe, "1"]);
-    assert!(refused.contains("kontrak menolak"), "{refused}");
+    assert!(refused.contains("the contract refuses"), "{refused}");
 }
 
 #[test]

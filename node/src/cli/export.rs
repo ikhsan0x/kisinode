@@ -24,8 +24,9 @@ pub struct Accounts {
 impl Accounts {
     pub fn read(path: &Path) -> Result<Self> {
         let json = std::fs::read_to_string(path)
-            .with_context(|| format!("tidak bisa membaca {}", path.display()))?;
-        serde_json::from_str(&json).with_context(|| format!("isi {} salah", path.display()))
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        serde_json::from_str(&json)
+            .with_context(|| format!("the content of {} is wrong", path.display()))
     }
 
     pub fn balances(&self) -> Result<Vec<(Address, Amount)>> {
@@ -58,7 +59,7 @@ fn collect(node: &Node) -> Result<Accounts> {
     addresses.extend(genesis.nonces.iter().map(|(address, _)| *address));
     for height in 1..=node.tip().height {
         let block = node.store().block(height)?;
-        let block = block.with_context(|| format!("blok {height} tidak lengkap"))?;
+        let block = block.with_context(|| format!("block {height} is incomplete"))?;
         addresses.insert(block.header.proposer);
         for tx in &block.transactions {
             addresses.insert(tx.body.sender);
@@ -74,7 +75,7 @@ fn collect(node: &Node) -> Result<Accounts> {
         let key = ledger.public_key(address)?;
         ensure!(
             key.is_none_or(|key| Address::from_first_key(&key) == address),
-            "{address} sudah mengganti kuncinya, dan itu belum bisa dipindah"
+            "{address} has replaced its key, which cannot be moved yet"
         );
         if account.balance > Amount::ZERO {
             let balance = account.balance.to_string();
@@ -83,9 +84,7 @@ fn collect(node: &Node) -> Result<Accounts> {
         if account.nonce > 0 {
             accounts.nonces.insert(address.to_string(), account.nonce);
         }
-        total = total
-            .checked_add(account.balance)
-            .context("terlalu banyak")?;
+        total = total.checked_add(account.balance).context("too much")?;
     }
     // Nothing creates or destroys coins yet, so a difference means that an account
     // is missing
@@ -93,7 +92,7 @@ fn collect(node: &Node) -> Result<Accounts> {
     let before = before.try_fold(Amount::ZERO, |sum, amount| sum.checked_add(amount));
     ensure!(
         before == Some(total),
-        "jumlah semua saldo {total} KISI, tidak sama dengan jumlah di awal"
+        "all balances together are {total} KISI, which is not what there was at the start"
     );
     Ok(accounts)
 }

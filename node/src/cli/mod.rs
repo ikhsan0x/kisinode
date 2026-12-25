@@ -12,9 +12,9 @@ use clap::{Parser, Subcommand};
 use kisinode::network;
 use tokio_tungstenite::tungstenite::http::HeaderName;
 
-/// Node dan wallet Kisinode, blockchain post-quantum untuk edukasi.
+/// Node and wallet of Kisinode, a post-quantum blockchain for education.
 ///
-/// Belum diaudit. Jangan dipakai untuk nilai nyata.
+/// Not audited. Do not use it for anything of real value.
 #[derive(Parser)]
 #[command(name = "kisinode", version)]
 pub struct Cli {
@@ -24,67 +24,67 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Membuat jaringan uji baru.
+    /// Make a new test network.
     Init(serve::InitOptions),
-    /// Menjalankan node.
+    /// Run a node.
     Run {
-        /// Folder data node.
+        /// Folder with the data of the node.
         dir: PathBuf,
-        /// Wallet validator. Tanpa ini, node hanya mengikuti.
+        /// Wallet of the validator. Without it, the node only follows.
         #[arg(long)]
         wallet: Option<PathBuf>,
         #[command(flatten)]
         network: NetworkOptions,
     },
-    /// Ikut jaringan uji publik. Tidak perlu menyiapkan apa pun. Tanpa --peer,
-    /// menghubungi semua node publik.
+    /// Join the public test network. Needs no preparation. Without --peer, it
+    /// connects to all public nodes.
     Join {
-        /// Folder data node. Dibuat jika belum ada.
+        /// Folder with the data of the node. Made if it does not exist.
         #[arg(default_value = "kisinode-data")]
         dir: PathBuf,
-        /// Wallet validator. Tanpa ini, node hanya mengikuti.
+        /// Wallet of the validator. Without it, the node only follows.
         #[arg(long)]
         wallet: Option<PathBuf>,
         #[command(flatten)]
         network: NetworkOptions,
     },
-    /// Mencetak saldo dan nonce semua akun, untuk `init --state` di jaringan baru.
-    /// Node-nya harus sedang mati.
+    /// Print the balances and nonces of all accounts, for `init --state` of a new
+    /// network. The node must not be running.
     Export {
-        /// Folder data node.
+        /// Folder with the data of the node.
         dir: PathBuf,
     },
-    /// Mengukur jaringan: mengirim ke banyak alamat baru, lalu balik lagi.
+    /// Measure the network: send to many new addresses and back again.
     Bench(bench::Options),
-    /// Memasang, menjalankan, dan membaca smart contract.
+    /// Deploy, call and read smart contracts.
     #[command(subcommand)]
     Contract(contract::Command),
-    /// Menitipkan KISI ke validator, atau menjadi validator.
+    /// Delegate KISI to validators, or become one.
     #[command(subcommand)]
     Stake(stake::Command),
-    /// Mengelola wallet.
+    /// Manage wallets.
     #[command(subcommand)]
     Wallet(wallet::Command),
 }
 
 #[derive(clap::Args)]
 struct NetworkOptions {
-    /// Alamat API lokal.
+    /// Address of the local API.
     #[arg(long, default_value = "127.0.0.1:5474")]
     listen: SocketAddr,
-    /// Terima koneksi dari node lain di alamat ini, misalnya 0.0.0.0:5475.
+    /// Accept connections of other nodes at this address, such as 0.0.0.0:5475.
     #[arg(long)]
     p2p: Option<SocketAddr>,
-    /// Buka JSON-RPC untuk umum di alamat ini, misalnya 0.0.0.0:8545. Dengan ini,
-    /// alat Ethereum bisa membaca rantai. Sebaiknya bukan di validator.
+    /// Open JSON-RPC to everybody at this address, such as 0.0.0.0:8545. Ethereum
+    /// tools can read the chain there. Better not on a validator.
     #[arg(long)]
     rpc: Option<SocketAddr>,
-    /// Node lain yang dihubungi, misalnya ws://192.168.1.5:5475 atau
-    /// wss://node.kevincode.space. Boleh diulang.
+    /// Another node to connect to, such as ws://192.168.1.5:5475 or
+    /// wss://node.kevincode.space. Can be repeated.
     #[arg(long = "peer")]
     peers: Vec<String>,
-    /// Baca alamat pengunjung dari header ini, bawaannya X-Real-IP. Hanya aman
-    /// jika semua koneksi datang lewat proxy yang menulis header itu sendiri.
+    /// Read the address of visitors from this header, by default X-Real-IP. Only safe
+    /// if all connections come through a proxy that writes this header itself.
     #[arg(
         long,
         value_name = "HEADER",
@@ -99,7 +99,7 @@ impl NetworkOptions {
     fn config(self) -> Result<network::Config> {
         ensure!(
             self.behind_proxy.is_none() || self.p2p.is_some() || self.rpc.is_some(),
-            "--behind-proxy hanya berguna bersama --p2p atau --rpc"
+            "--behind-proxy is only useful together with --p2p or --rpc"
         );
         Ok(network::Config {
             listen: self.p2p,

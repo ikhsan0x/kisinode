@@ -1,5 +1,4 @@
-//! Error messages for users, in Indonesian. The errors themselves are written in
-//! English for developers.
+//! Error messages for users. The errors themselves are written for developers.
 
 use kisi_chain::{PoolError, SubmitError};
 use kisi_core::{
@@ -17,9 +16,9 @@ impl Explain for SubmitError {
     fn explain(&self) -> String {
         match self {
             Self::Invalid(error) => error.explain(),
-            Self::TooLargeForBlock => "Transaksi terlalu besar untuk satu blok.".into(),
+            Self::TooLargeForBlock => "The transaction is too large for one block.".into(),
             Self::Pool(error) => error.explain(),
-            Self::Storage(_) => "Node gagal membaca datanya sendiri.".into(),
+            Self::Storage(_) => "The node could not read its own data.".into(),
         }
     }
 }
@@ -29,26 +28,28 @@ impl Explain for InvalidTransaction {
         match self {
             Self::Malformed(error) => error.explain(),
             Self::NonceTooLow { expected } => {
-                format!("Nonce sudah pernah dipakai. Berikutnya: {expected}.")
+                format!("This nonce was used before. The next one is {expected}.")
             }
             Self::NonceTooHigh { expected } => {
-                format!("Ada transaksi sebelumnya yang belum masuk. Nonce berikutnya: {expected}.")
+                format!("An earlier transaction is still missing. The next nonce is {expected}.")
             }
             Self::InsufficientBalance => {
-                "Saldo tidak cukup untuk jumlah kiriman dan biaya tertinggi.".into()
+                "The balance does not cover the amount and the highest fee.".into()
             }
             Self::GasLimitTooLow { required } => {
-                format!("Batas gas terlalu rendah. Minimal {required}.")
+                format!("The gas limit is too low. At least {required} is needed.")
             }
-            Self::FeeTooLow => "Biaya di bawah biaya dasar saat ini.".into(),
-            Self::ContractsNotSupported => "Smart contract belum aktif di jaringan ini.".into(),
+            Self::FeeTooLow => "The fee is below the current base fee.".into(),
+            Self::ContractsNotSupported => {
+                "Smart contracts are not active on this network yet.".into()
+            }
             Self::GasLimitTooHigh => format!(
-                "Batas gas terlalu tinggi. Paling banyak {MAX_CALL_GAS} untuk satu transaksi."
+                "The gas limit is too high. One transaction may use {MAX_CALL_GAS} at most."
             ),
             Self::CodeTooLarge => {
-                format!("Kode kontrak terlalu besar. Paling banyak {MAX_INIT_CODE_LEN} byte.")
+                format!("The code of the contract is too large. At most {MAX_INIT_CODE_LEN} bytes.")
             }
-            Self::Rejected => "Transaksi ditolak oleh mesin kontrak.".into(),
+            Self::Rejected => "The contract engine has rejected the transaction.".into(),
             Self::Stake(error) => error.explain(),
         }
     }
@@ -57,28 +58,30 @@ impl Explain for InvalidTransaction {
 impl Explain for StakeError {
     fn explain(&self) -> String {
         match self {
-            Self::NotSupported => "Staking belum aktif di jaringan ini.".into(),
-            Self::UnknownValidator => "Tidak ada validator dengan alamat ini.".into(),
-            Self::AlreadyValidator => "Akun ini sudah terdaftar sebagai validator.".into(),
+            Self::NotSupported => "Staking is not active on this network yet.".into(),
+            Self::UnknownValidator => "There is no validator with this address.".into(),
+            Self::AlreadyValidator => "This account is a validator already.".into(),
             Self::KeyReplaced => {
-                "Akun yang pernah mengganti kunci tidak bisa menjadi validator.".into()
+                "An account that has replaced its key cannot be a validator.".into()
             }
-            Self::CommissionTooHigh => format!("Komisi paling tinggi {MAX_COMMISSION}%."),
-            Self::AmountTooSmall => format!("Jumlah paling kecil {MIN_DELEGATION} KISI."),
+            Self::CommissionTooHigh => format!("The commission is {MAX_COMMISSION}% at most."),
+            Self::AmountTooSmall => format!("The smallest amount is {MIN_DELEGATION} KISI."),
             Self::TooManyEntries => format!(
-                "Satu akun bisa menitipkan ke paling banyak {MAX_ENTRIES} validator, dan \
-                 menunggu paling banyak {MAX_ENTRIES} penarikan."
+                "One account can delegate to {MAX_ENTRIES} validators at most, and wait for \
+                 {MAX_ENTRIES} withdrawals at most."
             ),
-            Self::Banned => "Validator ini pernah curang dan dikeluarkan selamanya.".into(),
-            Self::NotDelegated => "Titipan Anda di validator ini tidak sebanyak itu.".into(),
-            Self::NothingToWithdraw => "Belum ada penarikan yang selesai menunggu.".into(),
-            Self::StakeTooLow => "Stake validator ini belum cukup.".into(),
-            Self::AlreadyCheckedIn => "Validator ini sudah absen di masa ini.".into(),
+            Self::Banned => "This validator has cheated and is excluded forever.".into(),
+            Self::NotDelegated => "You have not delegated that much to this validator.".into(),
+            Self::NothingToWithdraw => "No withdrawal has finished waiting yet.".into(),
+            Self::StakeTooLow => "The stake of this validator is not enough yet.".into(),
+            Self::AlreadyCheckedIn => {
+                "This validator has checked in for this period already.".into()
+            }
             Self::ListFull => format!(
-                "Sudah ada {MAX_CANDIDATES} validator, dan semuanya punya stake lebih besar."
+                "There are {MAX_CANDIDATES} validators already, and all of them have a larger stake."
             ),
-            Self::TooOld => "Suara itu terlalu lama untuk dihukum.".into(),
-            Self::InvalidProof => "Suara itu tidak membuktikan kecurangan.".into(),
+            Self::TooOld => "These votes are too old to be punished.".into(),
+            Self::InvalidProof => "These votes do not prove that anybody has cheated.".into(),
         }
     }
 }
@@ -86,17 +89,19 @@ impl Explain for StakeError {
 impl Explain for TransactionError {
     fn explain(&self) -> String {
         match self {
-            Self::TooLarge => "Transaksi melebihi batas ukuran.",
-            Self::Malformed => "Data yang dikirim bukan transaksi.",
-            Self::WrongChain => "Transaksi ini dibuat untuk jaringan lain.",
-            Self::TipAboveFee => "Tip lebih besar daripada biaya total.",
-            Self::CostOverflow => "Biaya totalnya terlalu besar.",
-            Self::MissingPublicKey => "Transaksi pertama sebuah akun harus menyertakan public key.",
-            Self::RedundantPublicKey => {
-                "Public key akun ini sudah tercatat dan tidak boleh disertakan lagi."
+            Self::TooLarge => "The transaction is larger than allowed.",
+            Self::Malformed => "This is not a transaction.",
+            Self::WrongChain => "This transaction was made for another network.",
+            Self::TipAboveFee => "The tip is higher than the total fee.",
+            Self::CostOverflow => "The total cost is too large.",
+            Self::MissingPublicKey => {
+                "The first transaction of an account has to include its public key."
             }
-            Self::WrongPublicKey => "Public key bukan milik pengirim.",
-            Self::Signature(_) => "Tanda tangan tidak cocok.",
+            Self::RedundantPublicKey => {
+                "The public key of this account is known already and must not be included again."
+            }
+            Self::WrongPublicKey => "The public key does not belong to the sender.",
+            Self::Signature(_) => "The signature is wrong.",
         }
         .into()
     }
@@ -105,12 +110,12 @@ impl Explain for TransactionError {
 impl Explain for PoolError {
     fn explain(&self) -> String {
         match self {
-            Self::AlreadyKnown => "Transaksi ini sudah ada di antrean.",
+            Self::AlreadyKnown => "This transaction is waiting already.",
             Self::ReplacementTooCheap => {
-                "Untuk mengganti transaksi yang menunggu, biaya dan tip harus naik minimal 10%."
+                "To replace a waiting transaction, raise the fee and the tip by at least 10%."
             }
-            Self::TooManyFromSender => "Terlalu banyak transaksi akun ini yang masih menunggu.",
-            Self::Full => "Antrean node sedang penuh. Coba lagi nanti.",
+            Self::TooManyFromSender => "Too many transactions of this account are waiting.",
+            Self::Full => "The queue of the node is full. Try again later.",
         }
         .into()
     }
@@ -119,8 +124,10 @@ impl Explain for PoolError {
 impl Explain for AddressError {
     fn explain(&self) -> String {
         match self {
-            Self::Invalid => "Alamat salah ketik atau tidak lengkap.",
-            Self::WrongPrefix => "Alamat ini milik blockchain lain. Alamat KISI berawalan kisi1.",
+            Self::Invalid => "The address is mistyped or incomplete.",
+            Self::WrongPrefix => {
+                "This address belongs to another blockchain. KISI addresses start with kisi."
+            }
         }
         .into()
     }
@@ -129,9 +136,9 @@ impl Explain for AddressError {
 impl Explain for AmountError {
     fn explain(&self) -> String {
         match self {
-            Self::NotANumber => "Tulis jumlah sebagai angka biasa dengan titik, misalnya 1.5.",
-            Self::TooPrecise => "Paling banyak 18 angka di belakang titik.",
-            Self::TooLarge => "Jumlahnya terlalu besar.",
+            Self::NotANumber => "Write the amount as a plain number with a point, such as 1.5.",
+            Self::TooPrecise => "At most 18 digits after the point.",
+            Self::TooLarge => "The amount is too large.",
         }
         .into()
     }

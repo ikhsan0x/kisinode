@@ -15,48 +15,53 @@ use super::wallet::{self, Api};
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Menampilkan semua validator, atau titipan sebuah alamat.
-    Lihat {
-        /// Berawalan kisi1 atau 0x.
+    /// Show all validators, or what an address has delegated.
+    #[command(alias = "lihat")]
+    Show {
+        /// Starts with kisi or 0x.
         address: Option<String>,
         #[command(flatten)]
         api: Api,
     },
-    /// Mendaftarkan wallet ini sebagai validator. Setelah itu, jalankan node dengan
-    /// wallet yang sama.
-    Daftar {
+    /// Register this wallet as a validator. Run a node with the same wallet
+    /// afterwards.
+    #[command(alias = "daftar")]
+    Register {
         wallet: PathBuf,
-        /// Stake sendiri dalam KISI. Pendaftarannya memakan 10 KISI lagi.
+        /// Own stake in KISI. Registering costs another 10 KISI.
         amount: String,
-        /// Bagian reward yang disimpan validator, dalam persen. Tidak bisa diubah.
-        #[arg(long, default_value_t = 5)]
-        komisi: u8,
+        /// Share of the rewards that the validator keeps, in percent. Fixed forever.
+        #[arg(long, alias = "komisi", default_value_t = 5)]
+        commission: u8,
         #[command(flatten)]
         api: Api,
     },
-    /// Menitipkan KISI ke satu atau beberapa validator, sama besar.
-    Titip {
+    /// Delegate KISI to one or several validators in equal parts.
+    #[command(alias = "titip")]
+    Delegate {
         wallet: PathBuf,
-        /// Jumlah seluruhnya dalam KISI.
+        /// Total amount in KISI.
         amount: String,
-        /// Alamat validator. Tanpa ini, dibagi ke semua yang sedang aktif.
+        /// Addresses of validators. Without any, all active ones get a part.
         validators: Vec<String>,
         #[command(flatten)]
         api: Api,
     },
-    /// Menarik titipan. KISI-nya bisa diambil setelah masa tunggu.
-    Tarik {
+    /// Take back a delegation. The KISI can be claimed after a waiting time.
+    #[command(alias = "tarik")]
+    Withdraw {
         wallet: PathBuf,
-        /// Alamat validator.
+        /// Address of the validator.
         validator: String,
-        /// Jumlah dalam KISI. Tanpa ini, semuanya.
-        #[arg(long)]
-        jumlah: Option<String>,
+        /// Amount in KISI. Without it, everything.
+        #[arg(long, alias = "jumlah")]
+        amount: Option<String>,
         #[command(flatten)]
         api: Api,
     },
-    /// Mengambil semua penarikan yang sudah selesai menunggu.
-    Ambil {
+    /// Claim everything that has finished waiting.
+    #[command(alias = "ambil")]
+    Claim {
         wallet: PathBuf,
         #[command(flatten)]
         api: Api,
@@ -65,24 +70,23 @@ pub enum Command {
 
 pub fn run(command: Command) -> Result<()> {
     let (wallet, action, api) = match command {
-        Command::Lihat { address, api } => {
+        Command::Show { address, api } => {
             return match address {
                 Some(address) => show_own(parse(&address)?, &api),
                 None => show_validators(&api),
             };
         }
-        Command::Daftar {
+        Command::Register {
             wallet,
             amount,
-            komisi,
+            commission,
             api,
         } => {
             let amount = kisi(&amount)?;
-            println!("Biaya pendaftaran: {REGISTRATION_FEE} KISI");
-            let commission = komisi;
+            println!("Fee for registering: {REGISTRATION_FEE} KISI");
             (wallet, StakeAction::Register { commission, amount }, api)
         }
-        Command::Titip {
+        Command::Delegate {
             wallet,
             amount,
             validators,
@@ -98,23 +102,23 @@ pub fn run(command: Command) -> Result<()> {
             };
             let targets = spread(kisi(&amount)?, validators)?;
             for (validator, amount) in &targets {
-                println!("{amount} KISI ke {validator}");
+                println!("{amount} KISI to {validator}");
             }
             (wallet, StakeAction::Delegate { targets }, api)
         }
-        Command::Tarik {
+        Command::Withdraw {
             wallet,
             validator,
-            jumlah,
+            amount,
             api,
         } => {
             let action = StakeAction::Undelegate {
                 validator: parse(&validator)?,
-                amount: jumlah.as_deref().map(kisi).transpose()?,
+                amount: amount.as_deref().map(kisi).transpose()?,
             };
             (wallet, action, api)
         }
-        Command::Ambil { wallet, api } => (wallet, StakeAction::Withdraw, api),
+        Command::Claim { wallet, api } => (wallet, StakeAction::Withdraw, api),
     };
     wallet::execute(&wallet, Action::Stake(action), &api)?;
     Ok(())
@@ -133,7 +137,7 @@ fn parse(text: &str) -> Result<Address> {
 fn spread(amount: Amount, mut validators: Vec<Address>) -> Result<Vec<(Address, Amount)>> {
     validators.sort();
     validators.dedup();
-    ensure!(!validators.is_empty(), "belum ada validator yang aktif");
+    ensure!(!validators.is_empty(), "no validator is active yet");
     let count = validators.len() as u128;
     let (part, rest) = (amount.units() / count, amount.units() % count);
     let parts = validators
@@ -171,13 +175,13 @@ fn validators_now(api: &Api) -> Result<Stakes> {
     let stakes: Option<Stakes> = api.rpc("kisi_getValidators", json!([]))?;
     match stakes {
         Some(stakes) => Ok(stakes),
-        None => bail!("staking belum dimulai di jaringan ini"),
+        None => bail!("staking has not begun on this network"),
     }
 }
 
 fn number(text: &str) -> Result<u128> {
     let digits = text.trim_start_matches("0x");
-    u128::from_str_radix(digits, 16).map_err(|_| anyhow!("jawaban node rusak"))
+    u128::from_str_radix(digits, 16).map_err(|_| anyhow!("the answer of the node is damaged"))
 }
 
 /// Two decimals are enough to read, and rounding down promises nothing.
@@ -190,10 +194,10 @@ fn rounded(text: &str) -> Result<Amount> {
 fn until(time: &str) -> Result<String> {
     let left = number(time)?.saturating_sub(unix_time().as_secs().into());
     Ok(match left {
-        0 => "sebentar lagi".into(),
-        1..3_600 => format!("{} menit lagi", left.div_ceil(60)),
-        3_600..172_800 => format!("{} jam lagi", left / 3_600),
-        _ => format!("{} hari lagi", left / 86_400),
+        0 => "in a moment".into(),
+        1..3_600 => format!("in {} min", left.div_ceil(60)),
+        3_600..172_800 => format!("in {} h", left / 3_600),
+        _ => format!("in {} days", left / 86_400),
     })
 }
 
@@ -201,21 +205,21 @@ fn show_validators(api: &Api) -> Result<()> {
     let stakes = validators_now(api)?;
     for validator in &stakes.validators {
         let state = match (validator.votes_percent > 0.0, validator.is_present) {
-            (true, _) => format!("{:.2}% suara", validator.votes_percent),
-            (false, true) => "masuk di masa berikutnya".into(),
-            (false, false) => "tidak aktif".into(),
+            (true, _) => format!("{:.2}% of the votes", validator.votes_percent),
+            (false, true) => "joins in the next period".into(),
+            (false, false) => "not active".into(),
         };
         let (name, stake) = (&validator.name, rounded(&validator.stake)?);
         let commission = validator.commission_percent;
-        println!("{name}  {stake} KISI  komisi {commission}%  {state}");
+        println!("{name}  {stake} KISI  commission {commission}%  {state}");
     }
-    println!("\nMasa berikutnya: {}", until(&stakes.next_period)?);
+    println!("\nNext period: {}", until(&stakes.next_period)?);
     if stakes.rewards_from.is_some() {
         let daily = rounded(&stakes.daily_rewards)?;
-        println!("Reward semua validator dan penitip: {daily} KISI per hari");
+        println!("Rewards of all validators and delegators: {daily} KISI per day");
     } else {
         let needed = rounded(&stakes.min_total_stake)?;
-        println!("Reward dimulai setelah stake mencapai {needed} KISI.");
+        println!("Rewards begin when the stake reaches {needed} KISI.");
     }
     Ok(())
 }
@@ -224,19 +228,19 @@ fn show_own(address: Address, api: &Api) -> Result<()> {
     let own: Value = api.rpc("kisi_getStaker", json!([hex_address(address)]))?;
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let entries = |name: &str| own[name].as_array().cloned().unwrap_or_default();
-    println!("Dititipkan: {} KISI", rounded(&text(&own["delegated"]))?);
+    println!("Delegated: {} KISI", rounded(&text(&own["delegated"]))?);
     for entry in entries("delegations") {
         let validator = parse(&text(&entry["validator"]))?;
         println!(
-            "  {} KISI di {validator}",
+            "  {} KISI at {validator}",
             rounded(&text(&entry["amount"]))?
         );
     }
     for entry in entries("unbonding") {
         let amount = rounded(&text(&entry["amount"]))?;
         match entry["readyAt"].as_str() {
-            Some(time) => println!("Ditarik: {amount} KISI, bisa diambil {}", until(time)?),
-            None => println!("Ditarik: {amount} KISI, sudah bisa diambil"),
+            Some(time) => println!("Withdrawn: {amount} KISI, can be claimed {}", until(time)?),
+            None => println!("Withdrawn: {amount} KISI, can be claimed now"),
         }
     }
     Ok(())

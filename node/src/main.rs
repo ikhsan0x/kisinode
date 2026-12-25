@@ -6,7 +6,7 @@ use clap::Parser;
 
 fn main() {
     if let Err(error) = cli::run(cli::Cli::parse()) {
-        eprintln!("Gagal: {error:#}");
+        eprintln!("Error: {error:#}");
         std::process::exit(1);
     }
 }

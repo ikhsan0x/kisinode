@@ -48,13 +48,13 @@ try {
 	const api = ['--node', urls.API];
 	const token = after(
 		run('contract', 'deploy', 'a.kisi', join(import.meta.dir, 'build/Token.json'), 'Kopi', 'KOPI', '5000', ...api),
-		'Kontrak:'
+		'Contract:'
 	);
 	const probeAddress = after(
 		run('contract', 'deploy', 'a.kisi', join(import.meta.dir, 'build/Probe.json'), ...api),
-		'Kontrak:'
+		'Contract:'
 	);
-	const alice = after(run('wallet', 'show', 'a.kisi', ...api), 'Alamat:');
+	const alice = after(run('wallet', 'show', 'a.kisi', ...api), 'Address:');
 	const bob = getAddress(`0x${'b0'.repeat(20)}`);
 	const paid = run('contract', 'call', 'a.kisi', token, 'transfer(address,uint256)', bob, '70', ...api);
 	const hash = `0x${paid.match(/Transaksi ([0-9a-f]{64})/)![1]}` as Hash;

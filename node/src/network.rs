@@ -99,7 +99,7 @@ pub async fn run(node: SharedNode, config: Config) -> Result<()> {
     if let Some(address) = config.listen {
         let listener = TcpListener::bind(address)
             .await
-            .with_context(|| format!("tidak bisa memakai alamat {address}"))?;
+            .with_context(|| format!("cannot use the address {address}"))?;
         println!("P2P: ws://{}", listener.local_addr()?);
         tokio::spawn(accept(listener, config.proxy_header, hub.clone()));
     }
@@ -154,7 +154,7 @@ fn decide(
             Event::Received(id, bytes) => engine.received(id, &bytes, &mut chain, now)?,
             Event::Disconnected(id) => {
                 if let Some(peer) = peers.remove(&id) {
-                    println!("Terputus dari {}.", peer.name);
+                    println!("Disconnected from {}.", peer.name);
                 }
                 engine.disconnected(id, &mut chain, now)?
             }
@@ -180,7 +180,11 @@ fn decide(
                 }
                 Output::Disconnect(id, reason) => {
                     if let Some(peer) = peers.remove(&id) {
-                        println!("Koneksi {} ditutup: {}", peer.name, explain(&reason));
+                        println!(
+                            "Closed the connection to {}: {}",
+                            peer.name,
+                            explain(&reason)
+                        );
                         if let (Some(ip), DisconnectReason::Misbehaved(_)) = (peer.ip, &reason) {
                             let mut banned = banned.lock().expect("no code panics with this lock");
                             banned.retain(|_, until| *until > Instant::now());
@@ -216,15 +220,19 @@ impl Log {
         let tip = node.tip();
         // Thousands of old blocks would only hide everything else
         if tip.height > self.height && !behind {
-            println!("Blok {} final: {}", tip.height, hex(&tip.id()));
+            println!("Block {} is final: {}", tip.height, hex(&tip.id()));
             self.height = tip.height;
         }
         // While it catches up, others are elected in every block or so
         if node.is_validator() != self.voting && !behind {
             self.voting = !self.voting;
             println!(
-                "Node ini sekarang {} validator yang aktif.",
-                if self.voting { "salah satu" } else { "bukan" }
+                "{}",
+                if self.voting {
+                    "This node is an active validator now."
+                } else {
+                    "This node is no longer an active validator."
+                }
             );
         }
         if node.is_listening() != self.listening && !behind {
@@ -232,15 +240,15 @@ impl Log {
             println!(
                 "{}",
                 if self.listening {
-                    "Folder data ini baru, jadi node mendengarkan dulu selama satu setengah jam. \
-                 Kalau mesin lain masih memakai wallet ini, keduanya bisa didenda."
+                    "This data folder is new, so the node only listens for one and a half hours. \
+                 If another machine still uses this wallet, both could be punished."
                 } else {
-                    "Selesai mendengarkan. Node ini mulai memberi suara."
+                    "Done listening. This node votes from now on."
                 }
             );
         }
         if node.is_outdated() && !self.outdated {
-            println!("PERBARUI PROGRAM INI: jaringan memakai aturan baru yang belum dikenalnya.");
+            println!("UPDATE THIS PROGRAM: the network follows new rules that it does not know.");
             self.outdated = true;
         }
         for fault in node.take_faults() {
@@ -248,15 +256,15 @@ impl Log {
                 Fault::DoubleVote {
                     validator, first, ..
                 } => println!(
-                    "CURANG: validator {validator} memilih dua blok berbeda di blok {} slot {}.",
+                    "CHEATED: validator {validator} has voted for two different blocks at height {} in slot {}.",
                     first.ballot.height, first.ballot.slot
                 ),
                 Fault::SameKey => {
                     node.stop_voting()?;
                     println!(
-                        "BERHENTI: mesin lain memberi suara dengan wallet yang sama. Node ini \
-                         tidak memberi suara lagi, supaya stake Anda tidak didenda. Matikan \
-                         salah satu, lalu nyalakan ulang node ini."
+                        "STOPPED: another machine votes with the same wallet. This node does not \
+                         vote anymore, so that you do not lose a part of your stake. Turn one \
+                         of them off, then start this node again."
                     );
                 }
                 Fault::InvalidBlock {
@@ -264,7 +272,7 @@ impl Log {
                     slot,
                     reason,
                 } => println!(
-                    "Validator {validator} mengusulkan blok yang salah di slot {slot}: {reason}."
+                    "Validator {validator} has proposed a wrong block in slot {slot}: {reason}."
                 ),
             }
         }
@@ -274,17 +282,17 @@ impl Log {
 
 fn explain(reason: &DisconnectReason) -> String {
     match reason {
-        DisconnectReason::OtherNetwork => "node itu milik jaringan lain.".into(),
-        DisconnectReason::OtherVersion => "versi protokolnya berbeda.".into(),
-        DisconnectReason::Duplicate => "sudah terhubung ke node yang sama.".into(),
-        DisconnectReason::Timeout => "tidak menjawab.".into(),
+        DisconnectReason::OtherNetwork => "that node belongs to another network.".into(),
+        DisconnectReason::OtherVersion => "the version of the protocol is different.".into(),
+        DisconnectReason::Duplicate => "already connected to the same node.".into(),
+        DisconnectReason::Timeout => "it does not answer.".into(),
         DisconnectReason::OtherBranch => {
-            "blok finalnya berbeda. Ini seharusnya tidak mungkin, laporkan.".into()
+            "its final block is different. That should be impossible, please report it.".into()
         }
         DisconnectReason::OtherRules => {
-            "memakai aturan lain. Salah satu programnya perlu diperbarui.".into()
+            "it follows other rules. One of the two programs has to be updated.".into()
         }
-        DisconnectReason::Misbehaved(detail) => format!("melanggar aturan ({detail})."),
+        DisconnectReason::Misbehaved(detail) => format!("it broke the rules ({detail})."),
     }
 }
 
@@ -357,7 +365,7 @@ async fn stay_connected(url: String, hub: Hub) {
                 }
             }
             Err(error) if !reported => {
-                println!("Belum bisa terhubung ke {url}: {error:#}. Terus dicoba.");
+                println!("Cannot connect to {url} yet: {error:#}. Trying again.");
                 reported = true;
             }
             Err(_) => {}
@@ -371,7 +379,7 @@ async fn dial(url: &str) -> Result<WebSocketStream<tokio_tungstenite::MaybeTlsSt
     let connecting = connect_async_with_config(url, Some(websocket_config()), true);
     let (socket, _) = timeout(HANDSHAKE_TIMEOUT, connecting)
         .await
-        .context("tidak menjawab")??;
+        .context("no answer")??;
     Ok(socket)
 }
 

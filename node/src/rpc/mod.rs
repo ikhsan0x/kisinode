@@ -121,7 +121,7 @@ pub async fn serve_public(
 }
 
 async fn greet() -> &'static str {
-    "Kisinode JSON-RPC. Kirim permintaan dengan POST. Petunjuk: https://github.com/ikhsan0x/kisinode\n"
+    "Kisinode JSON-RPC. Send requests with POST. Guide: https://github.com/ikhsan0x/kisinode\n"
 }
 
 async fn answer_local(State(server): State<Server>, body: Bytes) -> Response {

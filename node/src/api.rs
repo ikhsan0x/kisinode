@@ -125,7 +125,7 @@ impl ApiError {
     fn internal() -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Kesalahan di dalam node.",
+            "Something went wrong inside the node.",
         )
     }
 }
@@ -237,7 +237,7 @@ async fn block(State(node): State<SharedNode>, Path(height): Path<String>) -> Re
                 _ => None,
             },
         };
-        let header = header.ok_or_else(|| ApiError::not_found("Blok tidak ditemukan."))?;
+        let header = header.ok_or_else(|| ApiError::not_found("There is no such block."))?;
         let ids = node.store().transaction_ids(header.height)?;
         let signers = signers(node, &header)?;
         Ok(BlockInfo {
@@ -262,7 +262,7 @@ async fn transaction(
     Path(id): Path<String>,
 ) -> Reply<TransactionInfo> {
     run(node, move |node| {
-        let not_found = || ApiError::not_found("Transaksi tidak ditemukan.");
+        let not_found = || ApiError::not_found("There is no such transaction.");
         let hash: Hash = unhex(&id).ok_or_else(not_found)?;
         let (height, details) = match node.store().transaction(&hash)? {
             Some(included) => (Some(included.height), Some(details(&included.body))),

@@ -32,24 +32,24 @@ const WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Membuat wallet baru dan menampilkan 24 kata rahasianya.
+    /// Make a new wallet and show its 24 secret words.
     Create { file: PathBuf },
-    /// Memulihkan wallet dari 24 kata.
+    /// Restore a wallet from its 24 words.
     Restore { file: PathBuf },
-    /// Menampilkan alamat dan saldo.
+    /// Show the address and the balance.
     Show {
         file: PathBuf,
         #[command(flatten)]
         api: Api,
     },
-    /// Menampilkan kunci publik, untuk didaftarkan sebagai validator.
+    /// Show the public key, which makes a validator known to a new network.
     Key { file: PathBuf },
-    /// Mengirim KISI.
+    /// Send KISI.
     Send {
         file: PathBuf,
-        /// Alamat penerima, berawalan kisi1 atau 0x.
+        /// Address of the receiver. Starts with kisi or 0x.
         to: String,
-        /// Jumlah dalam KISI, misalnya 1.5.
+        /// Amount in KISI, such as 1.5.
         amount: String,
         #[command(flatten)]
         api: Api,
@@ -58,7 +58,7 @@ pub enum Command {
 
 #[derive(clap::Args)]
 pub struct Api {
-    /// Alamat API node.
+    /// Address of the API of a node.
     #[arg(long, default_value = "http://127.0.0.1:5474")]
     node: String,
 }
@@ -84,42 +84,45 @@ pub fn run(command: Command) -> Result<()> {
 fn create(file: &Path) -> Result<()> {
     let phrase = SeedPhrase::from_entropy(&Zeroizing::new(random()));
     save(file, &phrase)?;
-    println!("Tulis 24 kata ini di kertas dan simpan di tempat aman:\n");
+    println!("Write these 24 words on paper and keep them in a safe place:\n");
     let words: Vec<&str> = phrase.words().collect();
     for (row, line) in words.chunks(4).enumerate() {
         let cells = line.iter().enumerate();
         let cells = cells.map(|(i, word)| format!("{:>2}. {word:<10}", row * 4 + i + 1));
         println!("  {}", cells.collect::<Vec<_>>().join(""));
     }
-    println!("\nSiapa pun yang tahu kata-kata ini bisa mengambil semua koin Anda.");
-    println!("Jika password lupa, hanya kata-kata ini yang bisa memulihkan wallet.\n");
-    println!("Alamat: {}", Account::new(&phrase, 0, 0).address());
+    println!("\nAnybody who knows these words can take all of your coins.");
+    println!("If you forget the password, only these words can restore the wallet.\n");
+    println!("Address: {}", Account::new(&phrase, 0, 0).address());
     Ok(())
 }
 
 fn restore(file: &Path) -> Result<()> {
-    let text = Zeroizing::new(rpassword::prompt_password("Ketik 24 kata: ")?);
+    let text = Zeroizing::new(rpassword::prompt_password("Type the 24 words: ")?);
     let phrase = SeedPhrase::parse(&text).map_err(|error| {
         use kisi_core::wallet::PhraseError::*;
         match error {
-            WrongWordCount(count) => anyhow!("harus 24 kata, yang diketik {count}"),
-            UnknownWord(index) => anyhow!("kata ke-{} tidak ada di daftar", index + 1),
-            WrongChecksum => anyhow!("ada kata yang salah atau tertukar"),
+            WrongWordCount(count) => anyhow!("24 words are needed, but {count} were typed"),
+            UnknownWord(index) => anyhow!("word {} is not in the list", index + 1),
+            WrongChecksum => anyhow!("a word is wrong, or two have changed places"),
         }
     })?;
     save(file, &phrase)?;
-    println!("Alamat: {}", Account::new(&phrase, 0, 0).address());
+    println!("Address: {}", Account::new(&phrase, 0, 0).address());
     Ok(())
 }
 
 fn save(file: &Path, phrase: &SeedPhrase) -> Result<()> {
     // Checked first, so that nobody types a password for nothing
-    ensure!(!file.exists(), "{} sudah ada", file.display());
+    ensure!(!file.exists(), "{} exists already", file.display());
     let password = match password_from_environment() {
         Some(password) => password,
         None => {
-            let first = prompt("Password baru: ")?;
-            ensure!(first == prompt("Ulangi password: ")?, "password tidak sama");
+            let first = prompt("New password: ")?;
+            ensure!(
+                first == prompt("Repeat the password: ")?,
+                "the passwords are different"
+            );
             first
         }
     };
@@ -136,7 +139,7 @@ fn save(file: &Path, phrase: &SeedPhrase) -> Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut output = options
         .open(file)
-        .with_context(|| format!("tidak bisa membuat {}", file.display()))?;
+        .with_context(|| format!("cannot create {}", file.display()))?;
     output.write_all(&vault.encode())?;
     // The words are shown next, so the file must really exist by then
     output.sync_all()?;
@@ -150,8 +153,7 @@ pub fn open(file: &Path) -> Result<Account> {
 
 /// Asks for the password and returns the words that all accounts come from.
 pub fn open_phrase(file: &Path) -> Result<SeedPhrase> {
-    let bytes =
-        std::fs::read(file).with_context(|| format!("tidak bisa membaca {}", file.display()))?;
+    let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let vault = Vault::decode(&bytes).map_err(explain_vault)?;
     let password = match password_from_environment() {
         Some(password) => password,
@@ -171,20 +173,20 @@ fn prompt(text: &str) -> Result<Zeroizing<String>> {
 fn explain_vault(error: VaultError) -> anyhow::Error {
     match error {
         VaultError::PasswordTooShort => {
-            anyhow!("password minimal {MIN_PASSWORD_CHARS} karakter")
+            anyhow!("the password needs at least {MIN_PASSWORD_CHARS} characters")
         }
-        VaultError::Malformed => anyhow!("berkas ini bukan wallet Kisinode"),
-        VaultError::WrongPassword => anyhow!("password salah, atau berkas wallet rusak"),
-        VaultError::OutOfMemory => anyhow!("memori perangkat tidak cukup"),
+        VaultError::Malformed => anyhow!("this file is not a Kisinode wallet"),
+        VaultError::WrongPassword => anyhow!("the password is wrong, or the file is damaged"),
+        VaultError::OutOfMemory => anyhow!("this device does not have enough memory"),
     }
 }
 
 fn show(file: &Path, api: &Api) -> Result<()> {
     let address = open(file)?.address();
-    println!("Alamat: {address}");
-    println!("        {}", hex_address(address));
+    println!("Address: {address}");
+    println!("         {}", hex_address(address));
     let info: AccountInfo = api.get(&format!("/accounts/{address}"))?;
-    println!("Saldo:  {} KISI", info.balance);
+    println!("Balance: {} KISI", info.balance);
     Ok(())
 }
 
@@ -224,7 +226,9 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
         let number = text
             .strip_prefix("0x")
             .map(|text| u128::from_str_radix(text, 16));
-        number.and_then(Result::ok).context("jawaban node rusak")
+        number
+            .and_then(Result::ok)
+            .context("the answer of the node is damaged")
     };
     let position = Position {
         chain_id: number(&prepared.chain_id)?.try_into()?,
@@ -242,25 +246,25 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
     let tx = sign(&account, position, action, gas_limit, fee, &random());
 
     let id = api.submit(&tx)?;
-    println!("Transaksi {id}");
-    print!("Menunggu masuk blok...");
+    println!("Transaction {id}");
+    print!("Waiting for a block...");
     std::io::stdout().flush()?;
     let started = std::time::Instant::now();
     while started.elapsed() < WAIT {
         let receipt: Value = api.rpc("eth_getTransactionReceipt", json!([format!("0x{id}")]))?;
         if !receipt.is_null() {
             let of = |name: &str| number(receipt[name].as_str().unwrap_or_default());
-            println!(" masuk blok {}.", of("blockNumber")?);
+            println!(" in block {}.", of("blockNumber")?);
             ensure!(
                 of("status")? == 1,
-                "transaksinya gagal di dalam kontrak, dan hanya biaya gas yang terpakai"
+                "the transaction failed inside the contract, and only the gas was paid"
             );
             return Ok(receipt);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
     println!();
-    bail!("belum masuk blok setelah {} detik", WAIT.as_secs())
+    bail!("still not in a block after {} seconds", WAIT.as_secs())
 }
 
 impl Api {
@@ -284,9 +288,9 @@ impl Api {
         if let Some(message) = error["message"].as_str() {
             let error = error["data"].as_str().and_then(contract::explain_error);
             match (message.strip_prefix("execution reverted"), error) {
-                (Some(""), Some(error)) => bail!("kontrak menolak: {error}"),
-                (Some(reason), _) => bail!("kontrak menolak{reason}"),
-                (None, _) => bail!("node menolak: {message}"),
+                (Some(""), Some(error)) => bail!("the contract refuses: {error}"),
+                (Some(reason), _) => bail!("the contract refuses{reason}"),
+                (None, _) => bail!("the node refuses: {message}"),
             }
         }
         Ok(serde_json::from_value(response["result"].take())?)
@@ -297,7 +301,7 @@ impl Api {
         response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<T> {
         let mut response =
-            response.with_context(|| format!("node di {} tidak bisa dihubungi", self.node))?;
+            response.with_context(|| format!("cannot reach the node at {}", self.node))?;
         if response.status().is_success() {
             Ok(response.body_mut().read_json()?)
         } else {

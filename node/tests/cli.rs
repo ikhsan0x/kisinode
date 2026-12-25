@@ -18,7 +18,7 @@ fn send_money_and_survive_crashes() {
     let created = succeed(dir, &["wallet", "create", "a.kisi"]);
     assert_eq!(created.matches(". ").count(), 24, "{created}");
     let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
-    let bob = after(&bob, "Alamat:").to_owned();
+    let bob = after(&bob, "Address:").to_owned();
     succeed(
         dir,
         &["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"],
@@ -33,13 +33,13 @@ fn send_money_and_survive_crashes() {
                 "wallet", "send", "a.kisi", &bob, "1.25", "--node", &node.url,
             ],
         );
-        assert!(sent.contains(&format!("masuk blok {round}")), "{sent}");
+        assert!(sent.contains(&format!("in block {round}")), "{sent}");
     }
 
     let node = Running::start(dir);
     let show = |wallet| succeed(dir, &["wallet", "show", wallet, "--node", &node.url]);
-    assert_eq!(after(&show("b.kisi"), "Saldo:"), "3.75 KISI");
-    let alice: f64 = after(&show("a.kisi"), "Saldo:")
+    assert_eq!(after(&show("b.kisi"), "Balance:"), "3.75 KISI");
+    let alice: f64 = after(&show("a.kisi"), "Balance:")
         .trim_end_matches(" KISI")
         .parse()
         .unwrap();
@@ -52,9 +52,9 @@ fn send_money_and_survive_crashes() {
             &["wallet", "send", "b.kisi", to, amount, "--node", &node.url],
         )
     };
-    assert!(send(&bob, "3.75").contains("Saldo tidak cukup"));
-    assert!(send(&bob, "1,5").contains("titik"));
-    assert!(send(&bob[..40], "1").contains("salah ketik"));
+    assert!(send(&bob, "3.75").contains("The balance does not cover"));
+    assert!(send(&bob, "1,5").contains("with a point"));
+    assert!(send(&bob[..30], "1").contains("mistyped"));
 }
 
 /// Validator - relay - reader, each a process of its own. The reader only knows
@@ -65,7 +65,7 @@ fn three_nodes_stay_in_sync() {
     let dir = dir.path();
     succeed(dir, &["wallet", "create", "a.kisi"]);
     let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
-    let bob = after(&bob, "Alamat:").to_owned();
+    let bob = after(&bob, "Address:").to_owned();
     succeed(
         dir,
         &["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"],
@@ -93,7 +93,7 @@ fn three_nodes_stay_in_sync() {
     assert_eq!(relay.status().peers, 2);
 
     // Sent at the far end, included by the validator, and confirmed back there
-    assert!(send(&reader).contains("masuk blok 2"));
+    assert!(send(&reader).contains("in block 2"));
     assert_eq!(validator.status().height, 2);
 
     // The relay crashes, and the chain moves on without the reader
@@ -151,7 +151,7 @@ fn four_validators_go_on_without_one() {
         running.push(node);
     }
     let bob = succeed(dir, &["wallet", "create", "bob.kisi"]);
-    let bob = after(&bob, "Alamat:").to_owned();
+    let bob = after(&bob, "Address:").to_owned();
     let send = |node: &Running| {
         let send = ["wallet", "send", "v0.kisi", &bob, "1", "--node", &node.url];
         succeed(dir, &send)
@@ -161,11 +161,11 @@ fn four_validators_go_on_without_one() {
     });
     let status = running[0].status();
     assert_eq!((status.validators, status.is_validator), (4, true));
-    assert!(send(&running[1]).contains("masuk blok 1"));
+    assert!(send(&running[1]).contains("in block 1"));
 
     drop(running.pop());
     (2..=4).for_each(|height| {
-        assert!(send(&running[1]).contains(&format!("masuk blok {height}")));
+        assert!(send(&running[1]).contains(&format!("in block {height}")));
     });
     let address = addresses[3].trim_start_matches("ws://");
     running.push(start("v3", address, &addresses[..3]));
@@ -174,7 +174,7 @@ fn four_validators_go_on_without_one() {
 
     // Another one goes, so the one that came back has to help
     running.remove(1);
-    assert!(send(&running[0]).contains("masuk blok 5"));
+    assert!(send(&running[0]).contains("in block 5"));
 }
 
 /// The whole way of a validator, with nothing but the commands from the guide.
@@ -188,7 +188,7 @@ fn stake_makes_validators() {
     for name in ["v0", "v1", "v2", "v3", "v4"] {
         let wallet = format!("{name}.kisi");
         let created = succeed(dir, &["wallet", "create", &wallet]);
-        addresses.push(after(&created, "Alamat:").to_owned());
+        addresses.push(after(&created, "Address:").to_owned());
         keys.push(succeed(dir, &["wallet", "key", &wallet]).trim().to_owned());
     }
     let mut init = vec!["init", "v0", "--slot-seconds", "1", "--wallet", "v0.kisi"];
@@ -229,15 +229,15 @@ fn stake_makes_validators() {
     wait_until("the upgrade", || {
         let args = ["wallet", "send", "v0.kisi", &addresses[4], "3000"];
         succeed(dir, &[&args[..], &["--node", &url]].concat());
-        let args = ["stake", "lihat", "--node", &url];
+        let args = ["stake", "show", "--node", &url];
         kisinode(dir, &args).output().unwrap().status.success()
     });
-    assert!(stake(&["lihat"]).contains("setelah stake mencapai 100000 KISI"));
+    assert!(stake(&["show"]).contains("when the stake reaches 100000 KISI"));
 
-    let mut delegate = vec!["titip", "v0.kisi", "400000"];
+    let mut delegate = vec!["delegate", "v0.kisi", "400000"];
     delegate.extend(addresses[..4].iter().map(String::as_str));
-    assert!(stake(&delegate).contains("100000 KISI ke"));
-    let active = |count: usize| stake(&["lihat"]).matches("% suara").count() == count;
+    assert!(stake(&delegate).contains("100000 KISI to"));
+    let active = |count: usize| stake(&["show"]).matches("% of the votes").count() == count;
     let every = Duration::from_millis(300);
     let patiently = |what: &str, done: &dyn Fn() -> bool| {
         let start = std::time::Instant::now();
@@ -247,33 +247,34 @@ fn stake_makes_validators() {
         }
     };
     patiently("the first election", &|| {
-        stake(&["lihat"]).contains("KISI per hari")
+        stake(&["show"]).contains("KISI per day")
     });
     assert!(active(4));
 
     // Somebody else joins, with a share of the rewards for the others
     let refused = |args: &[&str]| fail(dir, &[&["stake"], args, &["--node", &url]].concat());
-    assert!(refused(&["daftar", "v4.kisi", "9999"]).contains("Saldo tidak cukup"));
-    let registered = stake(&["daftar", "v4.kisi", "2000", "--komisi", "7"]);
-    assert!(registered.contains("Biaya pendaftaran: 10 KISI"));
+    assert!(refused(&["register", "v4.kisi", "9999"]).contains("The balance does not cover"));
+    let registered = stake(&["register", "v4.kisi", "2000", "--commission", "7"]);
+    assert!(registered.contains("Fee for registering: 10 KISI"));
     let fifth = start("v4", &peers);
     patiently("the second election", &|| active(5));
-    assert!(stake(&["lihat"]).contains("komisi 7%"));
+    assert!(stake(&["show"]).contains("commission 7%"));
     wait_until("it votes", || fifth.status().is_validator);
 
     // Rewards arrive, and money can come back
-    let own = || stake(&["lihat", &addresses[4]]);
+    let own = || stake(&["show", &addresses[4]]);
     patiently("a reward", &|| {
         let shown = own();
-        let amount = after(&shown, "Dititipkan:").trim_end_matches(" KISI");
+        let amount = after(&shown, "Delegated:").trim_end_matches(" KISI");
         amount.parse::<f64>().unwrap() > 2000.0
     });
-    stake(&["tarik", "v4.kisi", &addresses[4], "--jumlah", "500"]);
-    assert!(own().contains("Ditarik: "));
-    assert!(refused(&["ambil", "v4.kisi"]).contains("Belum ada penarikan"));
-    patiently("the withdrawal", &|| own().contains("sudah bisa diambil"));
+    stake(&["withdraw", "v4.kisi", &addresses[4], "--amount", "500"]);
+    assert!(own().contains("Withdrawn: "));
+    assert!(refused(&["claim", "v4.kisi"]).contains("No withdrawal has finished"));
+    patiently("the withdrawal", &|| own().contains("can be claimed now"));
+    // The name of this command until December 2026
     stake(&["ambil", "v4.kisi"]);
-    assert!(!own().contains("Ditarik"));
+    assert!(!own().contains("Withdrawn"));
 }
 
 #[test]
@@ -282,7 +283,7 @@ fn accounts_move_to_a_new_network() {
     let dir = dir.path();
     succeed(dir, &["wallet", "create", "a.kisi"]);
     let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
-    let bob = after(&bob, "Alamat:").to_owned();
+    let bob = after(&bob, "Address:").to_owned();
     let init = ["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"];
     succeed(dir, &init);
     let node = Running::start(dir);
@@ -294,7 +295,7 @@ fn accounts_move_to_a_new_network() {
     send(&node, "1");
     let show = |node: &Running, wallet: &str| {
         let shown = succeed(dir, &["wallet", "show", wallet, "--node", &node.url]);
-        after(&shown, "Saldo:").to_owned()
+        after(&shown, "Balance:").to_owned()
     };
     let before = [show(&node, "a.kisi"), show(&node, "b.kisi")];
     assert_eq!(before[1], "3.5 KISI");
@@ -307,7 +308,7 @@ fn accounts_move_to_a_new_network() {
     let node = Running::start(dir);
     assert_eq!([show(&node, "a.kisi"), show(&node, "b.kisi")], before);
     // Continues with the third transaction, but the key has to be sent again
-    assert!(send(&node, "1").contains("masuk blok 1"));
+    assert!(send(&node, "1").contains("in block 1"));
     assert_eq!(show(&node, "b.kisi"), "4.5 KISI");
     drop(node);
     // Also works for a network that began this way
@@ -339,7 +340,7 @@ fn wallets_are_protected() {
     let dir = dir.path();
     succeed(dir, &["wallet", "create", "a.kisi"]);
     let before = std::fs::read(dir.join("a.kisi")).unwrap();
-    assert!(fail(dir, &["wallet", "create", "a.kisi"]).contains("sudah ada"));
+    assert!(fail(dir, &["wallet", "create", "a.kisi"]).contains("exists already"));
     assert_eq!(std::fs::read(dir.join("a.kisi")).unwrap(), before);
 
     #[cfg(unix)]
@@ -354,11 +355,11 @@ fn wallets_are_protected() {
         .output()
         .unwrap();
     assert!(!wrong.status.success());
-    assert!(String::from_utf8_lossy(&wrong.stderr).contains("password salah"));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("the password is wrong"));
     assert!(!dir.join("net").exists());
 
     let offline = ["wallet", "show", "a.kisi", "--node", "http://127.0.0.1:1"];
-    assert!(fail(dir, &offline).contains("tidak bisa dihubungi"));
+    assert!(fail(dir, &offline).contains("cannot reach"));
 }
 
 /// Connects as a proxy would for a visitor with this address, says something, and
@@ -419,15 +420,15 @@ fn someone_else_can_hold_the_initial_balance() {
     let dir = dir.path();
     succeed(dir, &["wallet", "create", "a.kisi"]);
     let owner = succeed(dir, &["wallet", "create", "b.kisi"]);
-    let owner = after(&owner, "Alamat:").to_owned();
+    let owner = after(&owner, "Address:").to_owned();
     let init = |owner| ["init", "net", "--wallet", "a.kisi", "--owner", owner];
-    assert!(fail(dir, &init("kisi1salah")).contains("salah ketik"));
+    assert!(fail(dir, &init("kisi1wrong")).contains("mistyped"));
     succeed(dir, &init(&owner));
 
     let node = Running::start(dir);
     let show = |wallet| succeed(dir, &["wallet", "show", wallet, "--node", &node.url]);
-    assert_eq!(after(&show("a.kisi"), "Saldo:"), "0 KISI");
-    assert_eq!(after(&show("b.kisi"), "Saldo:"), "1000000 KISI");
+    assert_eq!(after(&show("a.kisi"), "Balance:"), "0 KISI");
+    assert_eq!(after(&show("b.kisi"), "Balance:"), "1000000 KISI");
 }
 
 #[test]
@@ -453,7 +454,7 @@ fn the_benchmark_returns_the_coins_even_after_an_interruption() {
     let dir = dir.path();
     succeed(dir, &["wallet", "create", "a.kisi"]);
     let source = succeed(dir, &["wallet", "create", "b.kisi"]);
-    let source = after(&source, "Alamat:").to_owned();
+    let source = after(&source, "Address:").to_owned();
     let init = ["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"];
     succeed(dir, &[&init[..], &["--owner", &source]].concat());
     std::fs::create_dir(dir.join("pc")).unwrap();
@@ -468,11 +469,13 @@ fn the_benchmark_returns_the_coins_even_after_an_interruption() {
     let run = |extra: &[&str]| succeed(dir, &[&bench[..], extra].concat());
     let balance = || {
         let shown = succeed(dir, &["wallet", "show", "b.kisi", "--node", &node.url]);
-        let shown = after(&shown, "Saldo:").trim_end_matches(" KISI").to_owned();
+        let shown = after(&shown, "Balance:")
+            .trim_end_matches(" KISI")
+            .to_owned();
         shown.parse::<f64>().unwrap()
     };
     let output = run(&["--accounts", "45", "--rounds", "2"]);
-    assert!(output.contains("180 transaksi"), "{output}");
+    assert!(output.contains("180 transactions"), "{output}");
     assert!(balance() > 999_998.0, "{output}");
 
     // Stops while the new addresses hold the coins
@@ -487,7 +490,7 @@ fn the_benchmark_returns_the_coins_even_after_an_interruption() {
     run(&["--collect"]);
     assert!(balance() > 999_990.0);
     let refused = fail(dir, &[&bench[..], &["--amount", "50000"]].concat());
-    assert!(refused.contains("saldo tidak cukup"), "{refused}");
+    assert!(refused.contains("the balance does not cover"), "{refused}");
 }
 
 #[test]
@@ -498,12 +501,12 @@ fn joins_the_public_network_without_preparation() {
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap().to_string();
     let join = ["join", "data", "--listen", &address];
-    assert!(fail(dir, &join).contains("tidak bisa memakai alamat"));
+    assert!(fail(dir, &join).contains("cannot use the address"));
     let genesis = std::fs::read_to_string(dir.join("data/genesis.json")).unwrap();
     assert!(genesis.contains("\"chain_id\": 5474"));
 
     succeed(dir, &["wallet", "create", "a.kisi"]);
     succeed(dir, &["init", "other", "--wallet", "a.kisi"]);
     let other = fail(dir, &["join", "other", "--listen", &address]);
-    assert!(other.contains("jaringan lain"), "{other}");
+    assert!(other.contains("another network"), "{other}");
 }

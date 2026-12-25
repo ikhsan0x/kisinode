@@ -36,24 +36,24 @@ const BURST: usize = 25;
 const POLL: Duration = Duration::from_millis(200);
 /// Slots without any progress after which something must be wrong.
 const PATIENCE: u32 = 20;
-const NO_BLOCKS: &str = "transaksi tidak kunjung masuk blok. Pastikan node ini terhubung ke \
-                         jaringan, lalu ambil koinnya kembali dengan --collect";
+const NO_BLOCKS: &str = "the transactions do not get into any block. Make sure that this node is \
+                         connected, then take the coins back with --collect";
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Wallet alamat sumber. Jangan dipakai mengirim selama pengujian.
+    /// Wallet that pays. Do not send from it during the test.
     #[arg(long)]
     wallet: PathBuf,
-    /// Jumlah alamat baru.
+    /// Number of new addresses.
     #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=1000))]
     accounts: u32,
-    /// KISI untuk setiap alamat. Hampir semuanya kembali.
+    /// KISI for every address. Almost all of it comes back.
     #[arg(long, default_value = "1")]
     amount: String,
-    /// Berapa kali bolak-balik.
+    /// How many times to send there and back.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=1000))]
     rounds: u32,
-    /// Hanya mengembalikan koin yang tertinggal dari pengujian yang terputus.
+    /// Only take back the coins that an interrupted test has left behind.
     #[arg(long)]
     collect: bool,
     #[command(flatten)]
@@ -99,7 +99,7 @@ pub fn run(options: &Options) -> Result<()> {
     let status: Status = api.get("/status")?;
     ensure!(
         !status.syncing,
-        "node ini masih menyusul jaringan. Coba lagi setelah selesai"
+        "this node is still catching up. Try again when it is done"
     );
     let mut bench = Bench {
         api,
@@ -112,35 +112,32 @@ pub fn run(options: &Options) -> Result<()> {
     let mut source = [bench.sender(Account::new(&phrase, 0, 0))?];
     let home = source[0].account.address();
     let before = bench.balance(home)?;
-    println!("Alamat sumber: {home}");
-    println!("Saldo:         {before} KISI");
+    println!("Address: {home}");
+    println!("Balance: {before} KISI");
 
     let (next, mut left) = bench.used_accounts(&phrase)?;
     if !left.is_empty() {
-        println!(
-            "Mengembalikan koin yang tertinggal di {} alamat...",
-            left.len()
-        );
+        println!("Taking back the coins of {} addresses...", left.len());
         bench.send_back(&mut left, home)?;
     }
     if options.collect {
-        println!("Saldo sekarang: {} KISI", bench.balance(home)?);
+        println!("Balance now: {} KISI", bench.balance(home)?);
         return Ok(());
     }
 
     let total = amount.checked_mul(options.accounts.into());
     ensure!(
         total.is_some_and(|total| total < before),
-        "saldo tidak cukup untuk {} alamat x {amount} KISI",
+        "the balance does not cover {} addresses x {amount} KISI",
         options.accounts
     );
     println!(
-        "\n{} alamat baru x {amount} KISI, {} kali bolak-balik: {} transaksi",
+        "\n{} new addresses x {amount} KISI, {} times there and back: {} transactions",
         options.accounts,
         options.rounds,
         2 * options.accounts * options.rounds
     );
-    println!("Aman dihentikan dengan Ctrl+C. Ambil sisanya dengan --collect.\n");
+    println!("You can stop with Ctrl+C at any time. Take the rest back with --collect.\n");
 
     let accounts = (next..).take(options.accounts as usize);
     let accounts = accounts.map(|index| bench.sender(Account::new(&phrase, index, 0)));
@@ -148,7 +145,7 @@ pub fn run(options: &Options) -> Result<()> {
     let mut phases = Vec::new();
     for round in 1..=options.rounds {
         if options.rounds > 1 {
-            println!("Putaran {round} dari {}", options.rounds);
+            println!("Round {round} of {}", options.rounds);
         }
         phases.push(bench.send_out(&mut source, &accounts, amount)?);
         phases.push(bench.send_back(&mut accounts, home)?);
@@ -156,12 +153,12 @@ pub fn run(options: &Options) -> Result<()> {
     bench.summary(&phases);
     let left = accounts.iter().map(|a| bench.balance(a.account.address()));
     let left = left.collect::<Result<Vec<_>>>()?;
-    println!("\nSaldo sekarang: {} KISI", bench.balance(home)?);
+    println!("\nBalance now: {} KISI", bench.balance(home)?);
     println!(
-        "Tertinggal:     {} KISI di alamat uji, dari cadangan biaya yang tidak terpakai",
+        "Left behind: {} KISI at the test addresses, kept for fees and not needed",
         sum(left)
     );
-    println!("Ambil lagi beberapa menit kemudian dengan --collect, saat biaya sudah turun.");
+    println!("Take it back with --collect in a few minutes, when fees are lower.");
     Ok(())
 }
 
@@ -227,7 +224,7 @@ impl Bench<'_> {
                 left.push(sender);
             }
         }
-        Err(anyhow!("semua alamat uji sudah terpakai"))
+        Err(anyhow!("all test addresses are used up"))
     }
 
     fn send_out(
@@ -240,7 +237,7 @@ impl Bench<'_> {
         let jobs = accounts
             .iter()
             .map(|receiver| (0, receiver.account.address(), amount));
-        self.send_all("Kirim ke alamat baru", source, jobs.collect(), fee)
+        self.send_all("To new addresses", source, jobs.collect(), fee)
     }
 
     /// Returns everything except for the highest possible fee.
@@ -255,11 +252,11 @@ impl Bench<'_> {
             let gas = transfer_gas(&self.rules(), account.first);
             let reserve = fee.max.checked_mul(gas);
             let value = reserve.and_then(|reserve| balance.checked_sub(reserve));
-            let value = value.context("jumlah per alamat terlalu kecil untuk biaya jaringan")?;
+            let value = value.context("the amount per address does not cover the fees")?;
             Ok((index, home, value))
         });
         let jobs = jobs.collect::<Result<Vec<_>>>()?;
-        self.send_all("Kirim balik", accounts, jobs, fee)
+        self.send_all("Back again", accounts, jobs, fee)
     }
 
     /// A price that is still enough after this phase has filled all its blocks,
@@ -278,7 +275,7 @@ impl Bench<'_> {
         }
         ensure!(
             max > base.units(),
-            "biaya jaringan sedang terlalu tinggi. Tunggu beberapa menit atau naikkan --amount"
+            "fees are too high right now. Wait a few minutes or raise --amount"
         );
         Ok(Fee {
             max: Amount::from_units(max),
@@ -365,7 +362,7 @@ impl Bench<'_> {
                     phase.blocks.push((block.slot, ours));
                     phase.highest_base_fee = phase.highest_base_fee.max(base);
                     println!(
-                        "  {name}: blok {} memuat {ours}, sudah {} dari {}",
+                        "  {name}: block {} has {ours}, {} of {} done",
                         block.height,
                         phase.delays.len(),
                         phase.transactions
@@ -388,7 +385,7 @@ impl Bench<'_> {
     }
 
     fn summary(&self, phases: &[Phase]) {
-        println!("\nHasil");
+        println!("\nResults");
         let slot_seconds = self.status.slot_seconds;
         for phase in phases {
             println!("  {:<21} {}", phase.name, phase.describe(slot_seconds));
@@ -401,23 +398,23 @@ impl Bench<'_> {
         let base_fees = phases.iter().map(|phase| phase.highest_base_fee);
         let rate = |count: usize, time: Duration| count as f64 / time.as_secs_f64().max(1e-9);
         println!(
-            "\n  Rata-rata      {:.2} TPS ({transactions} transaksi dalam {seconds} detik)",
+            "\n  Average        {:.2} TPS ({transactions} transactions in {seconds} seconds)",
             transactions as f64 / seconds.max(1) as f64
         );
         println!(
-            "  Blok terpadat  {fullest} transaksi, setara {:.2} TPS",
+            "  Fullest block  {fullest} transactions, or {:.2} TPS",
             fullest as f64 / slot_seconds as f64
         );
         println!(
-            "  Biaya          {fees} KISI, biaya dasar naik sampai {} per gas",
+            "  Fees           {fees} KISI, the base fee rose to {} per gas",
             base_fees.max().unwrap_or_default()
         );
         println!(
-            "  Komputer ini   menandatangani {:.0}/detik, node menerima {:.0}/detik",
+            "  This computer  signs {:.0} per second, the node accepts {:.0} per second",
             rate(transactions, self.signing),
             rate(transactions, self.submitting)
         );
-        println!("  Blok terakhir  {}", self.height);
+        println!("  Last block     {}", self.height);
     }
 }
 
@@ -442,7 +439,7 @@ impl Phase {
             self.delays[index].as_secs_f64()
         };
         format!(
-            "{} transaksi, {} blok, {seconds} detik, {:.2} TPS, konfirmasi {:.1} detik (95%: {:.1})",
+            "{} transactions, {} blocks, {seconds} seconds, {:.2} TPS, confirmed in {:.1} seconds (95%: {:.1})",
             self.transactions,
             self.blocks.len(),
             self.transactions as f64 / seconds.max(1) as f64,
