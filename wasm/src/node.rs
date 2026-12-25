@@ -104,6 +104,8 @@ struct ValidatorStatus {
     free_from: Option<u64>,
     /// Unix time at which the next validators are elected.
     next_period: u64,
+    /// The same for the first election that can make this device vote.
+    votes_from: u64,
     ended: Option<Ended>,
 }
 
@@ -1104,6 +1106,8 @@ impl WebNode {
         let stake = validator.stake.money;
         let duty = self.node.duty()?;
         let leaving = duty.filter(|duty| duty.leaving);
+        let elsewhere = duty.is_some_and(|duty| duty.elsewhere);
+        let wait = if elsewhere { stakes.period_slots } else { 0 };
         let genesis = self.node.genesis();
         Ok(Some(ValidatorStatus {
             stake: stake.to_string(),
@@ -1128,6 +1132,7 @@ impl WebNode {
                 genesis.slot_time(stakes.next_period + more)
             }),
             next_period: genesis.slot_time(stakes.next_period),
+            votes_from: genesis.slot_time(stakes.next_period + wait),
             ended: self.ended,
         }))
     }

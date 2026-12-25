@@ -86,6 +86,9 @@ pub struct Duty {
     pub votes: bool,
     /// Whether it has checked in, and so belongs to the validators of the next period.
     pub checked_in: bool,
+    /// Whether another device has done that, so this one has to wait for one more
+    /// election.
+    pub elsewhere: bool,
     /// Whether it does not check in anymore, see [`Node::leave`].
     pub leaving: bool,
 }
@@ -138,10 +141,14 @@ impl<S: Storage> Node<S> {
         let waiting = self
             .mempool
             .contains(me, &Action::Stake(StakeAction::CheckIn));
+        let present = self.is_present(me)?;
+        let period = self.ledger().staking()?.map(|overview| overview.period);
+        let own = self.claim.as_ref().and_then(|claim| claim.accepted);
         Ok(Some(Duty {
             elected: self.is_validator(),
             votes: self.is_validator() && self.may_vote(self.validators()),
-            checked_in: waiting || self.is_present(me)?,
+            checked_in: waiting || present,
+            elsewhere: present && signer.guard == Guard::Claim && own != period,
             leaving: signer.leaving,
         }))
     }

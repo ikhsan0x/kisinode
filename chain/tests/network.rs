@@ -1283,6 +1283,12 @@ fn only_one_of_two_browsers_votes() {
 
     // The first one is gone, so the other one takes over
     let (first, second) = if votes[0] { (4, 5) } else { (5, 4) };
+    while !duty(&network, second).checked_in {
+        network.run(100);
+    }
+    network.run(6_000);
+    assert!(duty(&network, second).elsewhere);
+    assert!(!duty(&network, first).elsewhere);
     network.crash(first);
     let start = network.now;
     while !duty(&network, second).votes {

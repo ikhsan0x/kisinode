@@ -73,6 +73,8 @@ export interface ValidatorStatus {
 	freeFrom: number | null;
 	/** The next validators are elected then. */
 	nextPeriod: number;
+	/** The first election that can make this device vote. */
+	votesFrom: number;
 	/** Why it stopped, if it did since the page was loaded. */
 	ended: 'safely' | 'early' | 'other_device' | 'storage' | null;
 }

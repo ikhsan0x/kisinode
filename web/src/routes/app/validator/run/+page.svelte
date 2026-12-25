@@ -85,8 +85,8 @@
 		if (!online) return text.connectingText;
 		if (own.state === 'leaving') return text.leavingText(around(own.freeFrom ?? own.nextPeriod));
 		if (own.state === 'votes') return text.votesText;
-		if (own.elected) return text.takesOver(around(own.nextPeriod));
-		return text.waitsText(around(own.nextPeriod));
+		if (own.elected) return text.takesOver(around(own.votesFrom));
+		return text.waitsText(around(own.votesFrom));
 	});
 
 	async function start(key: Key) {
