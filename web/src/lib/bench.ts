@@ -26,15 +26,6 @@ export type BenchEvent =
 	| { type: 'done' }
 	| { type: 'error'; message: string };
 
-export const CASE_LABELS: Record<BenchCase, string> = {
-	keygen: 'Buat kunci',
-	sign: 'Tanda tangan',
-	verify_new_key: 'Verifikasi, kunci baru',
-	verify_cached_key: 'Verifikasi, kunci tersimpan',
-	verify_block: 'Verifikasi 1 blok penuh (39 transaksi)',
-	verify_certificate: 'Verifikasi bukti final (22 suara)'
-};
-
 export interface DeviceInfo {
 	userAgent: string;
 	model?: string;

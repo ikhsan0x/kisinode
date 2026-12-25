@@ -279,6 +279,14 @@ export const en: Messages = {
 		failed: (reason) => `Failed: ${reason}`,
 		operation: 'Operation',
 		median: 'Median',
+		cases: {
+			keygen: 'Make a key',
+			sign: 'Sign',
+			verify_new_key: 'Verify, new key',
+			verify_cached_key: 'Verify, known key',
+			verify_block: 'Check 1 full block (39 transactions)',
+			verify_certificate: 'Check a proof of finality (22 votes)'
+		},
 		note: 'The results stay on this page and are not sent anywhere.',
 		copy: 'Copy results',
 		cannotCopy: 'Cannot copy, select the text below'

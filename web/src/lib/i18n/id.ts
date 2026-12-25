@@ -276,6 +276,14 @@ export const id = {
 		failed: (reason: string) => `Gagal: ${reason}`,
 		operation: 'Operasi',
 		median: 'Median',
+		cases: {
+			keygen: 'Buat kunci',
+			sign: 'Tanda tangan',
+			verify_new_key: 'Verifikasi, kunci baru',
+			verify_cached_key: 'Verifikasi, kunci tersimpan',
+			verify_block: 'Verifikasi 1 blok penuh (39 transaksi)',
+			verify_certificate: 'Verifikasi bukti final (22 suara)'
+		},
 		note: 'Hasilnya hanya ada di halaman ini dan tidak dikirim ke mana pun.',
 		copy: 'Salin hasil',
 		cannotCopy: 'Tidak bisa menyalin, pilih teks di bawah'

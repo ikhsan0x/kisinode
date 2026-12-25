@@ -2,7 +2,6 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import {
-		CASE_LABELS,
 		readDeviceInfo,
 		type BenchEvent,
 		type BenchRequest,
@@ -117,7 +116,7 @@
 			<tbody>
 				{#each results as result (result.case)}
 					<tr>
-						<th scope="row">{CASE_LABELS[result.case]}</th>
+						<th scope="row">{t().bench.cases[result.case]}</th>
 						<td>{formatter.format(result.median_ms)} ms</td>
 						<td>{formatter.format(result.p95_ms)} ms</td>
 					</tr>
