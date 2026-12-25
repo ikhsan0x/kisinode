@@ -142,6 +142,7 @@ export const id = {
 		offline: 'Belum terhubung ke node lain. Kiriman menunggu sampai terhubung.'
 	},
 	contracts: {
+		verified: 'KisiScan sudah memverifikasi kode kontrak ini, jadi inilah fungsi aslinya.',
 		title: 'Smart contract',
 		contract: 'Kontrak',
 		intro: 'Program yang berjalan di jaringan, ditulis dengan Solidity seperti di Ethereum.',
@@ -261,7 +262,8 @@ export const id = {
 		raw: 'Mentah',
 		selector: 'Fungsi',
 		noArguments: 'Tanpa isian',
-		known: 'Namanya diambil dari ABI kontrak ini.',
+		saved: 'Namanya diambil dari ABI yang Anda simpan untuk kontrak ini.',
+		verified: 'Namanya diambil dari kode kontrak ini, yang sudah diverifikasi KisiScan.',
 		guessed: 'Namanya hanya dugaan, karena banyak kontrak punya fungsi ini. Di kontrak ini artinya bisa berbeda.',
 		unknown: 'Perangkat ini belum tahu nama fungsinya. Simpan ABI kontraknya supaya terbaca.'
 	},
@@ -337,6 +339,7 @@ export const id = {
 		note: 'Node ini memeriksa setiap blok sendiri dan meneruskannya ke node lain. Ia hanya jalan selama tab ini terbuka.'
 	},
 	explore: {
+		kisiscan: 'Lihat di KisiScan',
 		title: 'Jelajah',
 		search: 'Nomor blok, ID, atau alamat',
 		searchLabel: 'Cari blok, transaksi, atau alamat',

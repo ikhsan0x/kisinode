@@ -438,10 +438,19 @@ async function checkContracts(browser, site) {
 	writeFileSync(join(dir, 'evm.kisi'), readFileSync(join(dir, 'v0.kisi')));
 	const { api, url } = await startNode('evm', []);
 	const genesis = JSON.parse(readFileSync(join(dir, 'evm/genesis.json'), 'utf8'));
-	const network = { genesis, upgrades, nodes: [url], iceServers: [] };
+	const explorer = 'https://kisiscan.kevincode.space';
+	const network = { genesis, upgrades, nodes: [url], iceServers: [], explorer };
 	const [fani, gita] = await Promise.all(
 		['Fani', 'Gita'].map((name) => Person.open(browser, site, name, network))
 	);
+	/** Addresses of contracts that KisiScan has verified, with their interfaces. */
+	const verified = new Map();
+	const answer = (route) => {
+		const abi = verified.get(new URL(route.request().url()).searchParams.get('address'));
+		const json = abi ? { status: '1', result: JSON.stringify(abi) } : { status: '0', result: '' };
+		return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } });
+	};
+	for (const person of [fani, gita]) await person.page.route(`${explorer}/**`, answer);
 	// Not at the same time, because they share a clipboard
 	await fani.createWallet();
 	await gita.createWallet();
@@ -561,6 +570,22 @@ async function checkContracts(browser, site) {
 	const probe = new URL(await link.getAttribute('href'), page.url()).searchParams.get('a');
 	const token = page.getByRole('link', { name: /^Kopi Susu/ });
 	const kopi = new URL(await token.getAttribute('href'), page.url()).searchParams.get('a');
+
+	// Gita has no interface of this contract, but KisiScan knows its source code. The link
+	// is one from there, with a function that is filled in already
+	verified.set(probe, JSON.parse(readFileSync(PROBE, 'utf8')).abi);
+	const guest = gita.page;
+	await gita.open(`contracts/use?a=${probe}&f=0x6ed28ed0&v=${encodeURIComponent('["7", "43"]')}`);
+	await guest.getByText('KisiScan has verified the source code').waitFor();
+	const opened = guest.locator('details[open]');
+	await opened.getByText('store', { exact: true }).waitFor();
+	assert.deepEqual(await opened.locator('input').evaluateAll((all) => all.map(({ value }) => value)), ['7', '43']);
+	await gita.picture('contracts-from-kisiscan');
+	await gita.open(`transaction?id=${id}`);
+	await guest.getByText('which KisiScan has verified').waitFor();
+	const more = guest.getByRole('link', { name: 'View on KisiScan' });
+	assert.equal(await more.getAttribute('href'), `${explorer}/tx/${id}`);
+
 	const pages = ['contracts/token', 'contracts/deploy', '', 'history', 'explore', 'explore/transactions', `transaction?id=${id}`, `address?a=${kopi}`];
 	await fani.checkLayout([...pages, `contracts/use?a=${probe}`, `token?a=${kopi}`, 'contracts'], 'contracts');
 	await Promise.all([fani, gita].map((person) => person.page.context().close()));

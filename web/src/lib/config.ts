@@ -8,6 +8,8 @@ export interface NetworkConfig {
 	nodes: string[];
 	/** Site that gives a few KISI to new users. Missing while there is none. */
 	faucet?: string;
+	/** KisiScan, which knows the names of verified contracts. */
+	explorer?: string;
 	/** Tell a browser its public address, so that others can reach it. */
 	iceServers: RTCIceServer[];
 }

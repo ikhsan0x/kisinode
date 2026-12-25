@@ -1,14 +1,24 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { abiFor, functionsOf, isRead, readAbi, signatureOf, TOKEN } from '#lib/abi.ts';
+	import {
+		abiFor,
+		functionsOf,
+		isRead,
+		readAbi,
+		selectorOf,
+		signatureOf,
+		TOKEN
+	} from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatAmount, formatInteger, shortAddress } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { kisiscan } from '#lib/kisiscan.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import ContractFunction from '#lib/ui/ContractFunction.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
+	import ExplorerLink from '#lib/ui/ExplorerLink.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Note from '#lib/ui/Note.svelte';
@@ -19,7 +29,20 @@
 	/** Its creator sees it before the block is there. */
 	const arriving = $derived(app.history.some(({ height }) => height === null));
 
-	/** What the user told, or how all tokens work. */
+	$effect(() => void kisiscan.ask(address));
+	const saved = $derived(settings.stored.contracts.some((contract) => contract.address === address));
+	/** A function that KisiScan or another site has filled in already. */
+	const wanted = $derived(page.url.searchParams.get('f'));
+	const filled = $derived.by(() => {
+		try {
+			const values: unknown = JSON.parse(page.url.searchParams.get('v') ?? '[]');
+			return Array.isArray(values) ? values.map(String) : [];
+		} catch {
+			return [];
+		}
+	});
+
+	/** What the user told, the verified source code, or how all tokens work. */
 	const abi = $derived(abiFor(address) ?? (account.value?.token ? TOKEN.abi : undefined));
 	const groups = $derived.by(() => {
 		const functions = functionsOf(abi ?? []);
@@ -68,7 +91,8 @@
 		{#each groups as { title, items } (title)}
 			<Group {title}>
 				{#each items as item (signatureOf(item))}
-					<ContractFunction {address} {item} abi={abi!} />
+					{const isWanted = $derived(selectorOf(item) === wanted)}
+					<ContractFunction {address} {item} abi={abi!} filled={isWanted ? filled : undefined} />
 				{/each}
 			</Group>
 		{/each}
@@ -92,7 +116,8 @@
 			<button class="button quiet" type="button" onclick={() => (editing = true)}>
 				{t().contracts.changeAbi}
 			</button>
-			<Note>{t().contracts.trust}</Note>
+			<Note>{!saved && kisiscan.abiOf(address) ? t().contracts.verified : t().contracts.trust}</Note>
+			<ExplorerLink path="/address/{address}" />
 		{/if}
 	{/if}
 </Page>

@@ -18,6 +18,7 @@ import token from '../../../contracts/build/Token.json';
 import { app } from './app.svelte';
 import { t } from './i18n/index.svelte';
 import type { Answer, LogView, TransactionView } from './node/types';
+import { kisiscan } from './kisiscan.svelte';
 import { settings } from './settings.svelte';
 
 export type { Abi, AbiFunction, AbiParameter, Hex };
@@ -209,13 +210,17 @@ export async function explainRefusal(
 	return t().contracts.refusedSilently;
 }
 
-/** What the user has told this site about a contract, or what it can guess. */
+const savedAbi = (address: string | null | undefined): Abi | undefined =>
+	settings.stored.contracts.find((contract) => contract.address === address)?.abi;
+
+/** What the user has told this site about a contract, or else its verified source code. */
 export function abiFor(address: string | null | undefined): Abi | undefined {
-	return settings.stored.contracts.find((contract) => contract.address === address)?.abi;
+	return savedAbi(address) ?? (address ? kisiscan.abiOf(address) : undefined);
 }
 
 /** Name and arguments of an event. `null` if the interface does not tell. */
 export async function explainLog(log: LogView): Promise<{ name: string; args: Shown } | null> {
+	if (!savedAbi(log.address)) await kisiscan.ask(log.address);
 	for (const abi of [abiFor(log.address), TOKEN.abi]) {
 		if (!abi) continue;
 		try {
@@ -272,19 +277,25 @@ const bySelector = (abi: Abi) =>
 	new Map(functionsOf(abi).map((item) => [toFunctionSelector(item).slice(2), item]));
 const common = bySelector(COMMON);
 
-/** The function with this selector, and whether the interface of this contract tells it.
- * Otherwise it is only a function that others usually call like that. */
+/** Who tells the name of a function: the interface that the user has saved, the verified
+ * source code, or only other contracts that usually call it like that. */
+type NamedBy = 'saved' | 'verified' | 'guessed';
+
+/** The function with this selector. */
 function findFunction(
 	to: string | null,
 	selector: string | null
-): { item: AbiFunction; known: boolean } | undefined {
+): { item: AbiFunction; namedBy: NamedBy } | undefined {
 	if (!selector) return undefined;
 	const abi = abiFor(to);
 	const known = abi && bySelector(abi).get(selector);
-	if (known) return { item: known, known: true };
+	if (known) return { item: known, namedBy: savedAbi(to) ? 'saved' : 'verified' };
 	const item = common.get(selector);
-	return item && { item, known: false };
+	return item && { item, namedBy: 'guessed' };
 }
+
+/** Such as `0xa9059cbb`. */
+export const selectorOf = (item: AbiFunction): string => toFunctionSelector(item);
 
 /** Name of the function that a transaction calls, or its selector. */
 export function functionName({ to, selector }: TransactionView): string | null {
@@ -295,18 +306,18 @@ export function functionName({ to, selector }: TransactionView): string | null {
 export interface Call {
 	item: AbiFunction;
 	args: Shown;
-	/** See `findFunction`. */
-	known: boolean;
+	namedBy: NamedBy;
 }
 
 /** Function and arguments of a call. `null` if nobody knows them. */
 export async function explainCall(to: string | null, input: string): Promise<Call | null> {
+	if (to && !savedAbi(to)) await kisiscan.ask(to);
 	const found = findFunction(to, input.slice(0, 8));
 	if (!found) return null;
-	const { item, known } = found;
+	const { item, namedBy } = found;
 	try {
 		const { args } = decodeFunctionData({ abi: [item], data: withPrefix(input) });
-		return { item, known, args: await showAll(item.inputs, (args ?? []) as unknown[]) };
+		return { item, namedBy, args: await showAll(item.inputs, (args ?? []) as unknown[]) };
 	} catch {
 		// Another function with the same selector
 		return null;

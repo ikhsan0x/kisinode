@@ -101,7 +101,7 @@ const en = {
 		steps: [
 			['Create a wallet', 'With a passkey or 24 words, right in your browser.', 'Open the wallet'],
 			['Get free KISI', 'The faucet gives 10 KISI per day to everybody.', 'Open the faucet'],
-			['Look inside', 'All of the code is public, from the node to this page.', 'See the code']
+			['Look inside', 'KisiScan shows every block, payment and contract of the network.', 'Open KisiScan']
 		]
 	},
 	limits: {
@@ -229,7 +229,7 @@ const id: LandingTexts = {
 		steps: [
 			['Buat wallet', 'Dengan passkey atau 24 kata, langsung di browser Anda.', 'Buka wallet'],
 			['Ambil KISI gratis', 'Faucet memberi 10 KISI per hari untuk siapa pun.', 'Buka faucet'],
-			['Lihat isinya', 'Semua kodenya terbuka, dari node sampai halaman ini.', 'Lihat kodenya']
+			['Lihat isinya', 'KisiScan menampilkan setiap blok, kiriman, dan kontrak di jaringan.', 'Buka KisiScan']
 		]
 	},
 	limits: {

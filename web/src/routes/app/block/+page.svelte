@@ -17,6 +17,7 @@
 	import type { BlockDetails } from '#lib/node/types.ts';
 	import AddressLink from '#lib/ui/AddressLink.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
+	import ExplorerLink from '#lib/ui/ExplorerLink.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -157,8 +158,10 @@
 			<Fact label={t().block.signedWith}>ML-DSA-44</Fact>
 		</Group>
 		<p class="small muted">{t().block.proofNote}</p>
+		<ExplorerLink path="/block/{height}" />
 	{:else if block === null}
 		<p class="muted">{t().block.gone}</p>
+		<ExplorerLink path="/block/{height}" />
 	{/if}
 </Page>
 

@@ -8,6 +8,7 @@
 	import { settings } from '#lib/settings.svelte.ts';
 	import AddressText from '#lib/ui/AddressText.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
+	import ExplorerLink from '#lib/ui/ExplorerLink.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Page from '#lib/ui/Page.svelte';
@@ -79,6 +80,7 @@
 		{:else if transactions.value}
 			<p class="small muted">{t().address.none}</p>
 		{/if}
+		<ExplorerLink path="/address/{address}" />
 	{:else if account.value === null}
 		<p class="muted">{t().errors.address_invalid}</p>
 	{/if}

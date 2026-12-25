@@ -71,7 +71,7 @@
 			{/if}
 		</div>
 		<p class="small muted note">
-			{!call ? t().call.unknown : call.known ? t().call.known : t().call.guessed}
+			{t().call[call?.namedBy ?? 'unknown']}
 		</p>
 	</section>
 {/await}

@@ -18,13 +18,23 @@
 	import Arguments from './Arguments.svelte';
 	import Execute from './Execute.svelte';
 
-	let { address, item, abi }: { address: string; item: AbiFunction; abi: Abi } = $props();
+	interface Props {
+		address: string;
+		item: AbiFunction;
+		abi: Abi;
+		/** Opens the function with these values. */
+		filled?: string[];
+	}
+
+	let { address, item, abi, filled }: Props = $props();
 
 	const reads = $derived(isRead(item));
 	/** Shown at once, since there is nothing to fill in. */
 	const simple = $derived(reads && item.inputs.length === 0);
 
-	let texts = $state<string[]>([]);
+	// Only what it starts with. Afterwards, the user decides
+	// svelte-ignore state_referenced_locally
+	let texts = $state<string[]>(filled ? item.inputs.map((_, i) => filled[i] ?? '') : []);
 	let amount = $state('');
 	let failure = $state('');
 	let result = $state.raw<Shown>();
@@ -90,7 +100,7 @@
 		{/if}
 	</div>
 {:else}
-	<details>
+	<details open={!!filled} {@attach (element) => filled && element.scrollIntoView({ block: 'center' })}>
 		<summary title={signatureOf(item)}>{item.name}</summary>
 		<form class="stack" onsubmit={run}>
 			<Arguments params={item.inputs} bind:texts />

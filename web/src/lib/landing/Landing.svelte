@@ -19,8 +19,9 @@
 
 	const SITE = 'https://kisinode.kevincode.space';
 	const CODE = 'https://github.com/ikhsan0x/kisinode';
+	const EXPLORER = 'https://kisiscan.kevincode.space';
 	const FAUCET = 'https://faucet.kevincode.space';
-	const targets = $derived([resolve('/app'), `${FAUCET}?l=${language}`, CODE]);
+	const targets = $derived([resolve('/app'), `${FAUCET}?l=${language}`, EXPLORER]);
 
 	onMount(() => {
 		settings.applyTheme();

@@ -2,6 +2,7 @@
 import { loadConfig, type NetworkConfig } from './config';
 import { movedBy, nameOf } from './format';
 import { t } from './i18n/index.svelte';
+import { kisiscan } from './kisiscan.svelte';
 import { Links, type LinkInfo } from './net/links';
 import type { WalletPasskey } from './node/storage';
 import type {
@@ -82,6 +83,7 @@ class App {
 		try {
 			this.config = await loadConfig();
 			this.faucet = this.config.faucet;
+			kisiscan.site = this.config.explorer;
 			if (!this.config.genesis) {
 				this.phase = 'no-network';
 				return;

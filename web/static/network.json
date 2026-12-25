@@ -55,6 +55,7 @@
 		"wss://node4.kevincode.space"
 	],
 	"faucet": "https://faucet.kevincode.space",
+	"explorer": "https://kisiscan.kevincode.space",
 	"iceServers": [
 		{
 			"urls": "stun:stun.cloudflare.com:3478"

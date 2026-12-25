@@ -23,6 +23,7 @@
 	import AddressLink from '#lib/ui/AddressLink.svelte';
 	import Countdown from '#lib/ui/Countdown.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
+	import ExplorerLink from '#lib/ui/ExplorerLink.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import FunctionCall from '#lib/ui/FunctionCall.svelte';
 	import GasParts from '#lib/ui/GasParts.svelte';
@@ -258,7 +259,10 @@
 				{details.publicKey ? t().transaction.keyNote : t().transaction.signatureNote}
 			</p>
 		{/if}
-		{#if tx.height !== null}<Note icon="check">{t().transaction.finality}</Note>{/if}
+		{#if tx.height !== null}
+			<Note icon="check">{t().transaction.finality}</Note>
+			<ExplorerLink path="/tx/{tx.id}" />
+		{/if}
 	{:else if tx === null}
 		<p class="muted">{t().transaction.notFound}</p>
 	{/if}

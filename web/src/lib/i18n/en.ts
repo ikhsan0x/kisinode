@@ -146,6 +146,7 @@ export const en: Messages = {
 	},
 	contracts: {
 		title: 'Smart contracts',
+		verified: 'KisiScan has verified the source code of this contract, so these are its real functions.',
 		contract: 'Contract',
 		intro: 'Programs that run on the network, written in Solidity like on Ethereum.',
 		soon: (day, clock) => `Smart contracts start on ${day} at ${clock}.`,
@@ -264,7 +265,8 @@ export const en: Messages = {
 		raw: 'Raw',
 		selector: 'Function',
 		noArguments: 'No arguments',
-		known: 'The names come from the ABI of this contract.',
+		saved: 'The names come from the ABI that you have saved for this contract.',
+		verified: 'The names come from the source code of this contract, which KisiScan has verified.',
 		guessed: 'The names are a guess, because many contracts have this function. This one could mean something else by it.',
 		unknown: 'Nobody has told this device what the function is called. Save the ABI of the contract to read it.'
 	},
@@ -340,6 +342,7 @@ export const en: Messages = {
 		note: 'This node checks every block itself and passes it on. It only runs while this tab is open.'
 	},
 	explore: {
+		kisiscan: 'View on KisiScan',
 		title: 'Explore',
 		search: 'Block number, ID or address',
 		searchLabel: 'Search for a block, transaction or address',
