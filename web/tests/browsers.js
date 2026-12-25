@@ -761,7 +761,6 @@ const errors = [];
 let countdowns = 0;
 
 async function main() {
-	const web = await freePort();
 	const created = cli('wallet', 'create', 'v0.kisi');
 	const rich = /kisi1\w+/.exec(created)[0];
 	const others = [1, 2, 3].flatMap((n) => {
@@ -777,6 +776,8 @@ async function main() {
 		writeFileSync(join(dir, `v${n}/genesis.json`), json);
 		validators.push(await startNode(`v${n}`, validators.map(({ url }) => url)));
 	}
+	// Only now, or a connection between the validators might take it
+	const web = await freePort();
 	stopSite = await serve(web);
 	log('four validators and signaling are running');
 

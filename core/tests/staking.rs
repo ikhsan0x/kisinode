@@ -826,7 +826,10 @@ fn no_order_of_events_creates_or_destroys_money() {
         for step in 0..blocks {
             if (seed, step) == (0, CHECKED - 1) {
                 let root = chain.tip.state_root.map(|byte| format!("{byte:02x}"));
-                assert_eq!(root.concat(), "419b54164c1cc0c7b1c4a240612819ce5abe6ace05d01ac82f9af08994a2ab05");
+                assert_eq!(
+                    root.concat(),
+                    "419b54164c1cc0c7b1c4a240612819ce5abe6ace05d01ac82f9af08994a2ab05"
+                );
             }
             let slot = chain.tip.slot + 1 + random(4) + random(20) / 19 * 25;
             let mut actions = Vec::new();
