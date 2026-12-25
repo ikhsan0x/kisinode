@@ -54,6 +54,10 @@
 		"wss://node3.kevincode.space",
 		"wss://node4.kevincode.space"
 	],
+	"checkpoint": {
+		"block": "167:e2ca9ecad8ac96b46ef757351088b795542cbace98a7a230ab4a8460cd715e74",
+		"seen": 1798195907
+	},
 	"faucet": "https://faucet.kevincode.space",
 	"explorer": "https://kisiscan.kevincode.space",
 	"iceServers": [
