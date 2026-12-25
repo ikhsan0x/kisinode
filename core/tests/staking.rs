@@ -23,6 +23,9 @@ use kisi_core::{
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
+/// A browser gives up after 20 seconds, and only has to show that nothing depends on
+/// the target.
+const IN_BROWSER: bool = cfg!(target_arch = "wasm32");
 const CHAIN_ID: u64 = 5_474;
 const POOL: Address = Address::from_bytes([0xcc; 20]);
 const FAUCET: Address = Address::from_bytes([0xfa; 20]);
@@ -780,7 +783,7 @@ fn a_full_list_makes_room_for_more_stake() {
 #[test]
 fn forty_years_end_with_exactly_the_total_supply() {
     // A month, to keep this short
-    let month = 30 * 14_400;
+    let month = if IN_BROWSER { 360 } else { 30 } * 14_400;
     let mut slow = rules();
     slow.period_slots = month;
     let mut chain = Chain::with_rules(slow);
@@ -803,20 +806,28 @@ fn forty_years_end_with_exactly_the_total_supply() {
     assert_eq!(chain.overview().emitted, before);
 }
 
+/// After this many blocks, every target has to come to the same state.
+const CHECKED: u32 = 60;
+
 /// Thousands of random steps. [`Chain::add`] counts the money after each block.
 #[test]
 fn no_order_of_events_creates_or_destroys_money() {
-    for seed in 0..4u8 {
+    let (seeds, blocks) = if IN_BROWSER { (1, CHECKED) } else { (4, 150) };
+    for seed in 0..seeds {
         let mut chain = Chain::new();
         let mut counter = 0u64;
         let mut random = |limit: u64| {
             counter += 1;
-            let hash = sha3_256(&[&[seed], &counter.to_le_bytes()]);
+            let hash = sha3_256(&[&[seed as u8], &counter.to_le_bytes()]);
             u64::from_le_bytes(*hash.first_chunk().unwrap()) % limit
         };
         chain.delegate_to_all("50000");
         let mut accepted = BTreeMap::new();
-        for _ in 0..150 {
+        for step in 0..blocks {
+            if (seed, step) == (0, CHECKED - 1) {
+                let root = chain.tip.state_root.map(|byte| format!("{byte:02x}"));
+                assert_eq!(root.concat(), "419b54164c1cc0c7b1c4a240612819ce5abe6ace05d01ac82f9af08994a2ab05");
+            }
             let slot = chain.tip.slot + 1 + random(4) + random(20) / 19 * 25;
             let mut actions = Vec::new();
             for _ in 0..=random(4) {
