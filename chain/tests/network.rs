@@ -1687,7 +1687,14 @@ fn a_block_with_other_transactions_is_not_accepted() {
     let mut attack = Attack::new().introduce();
     attack.send(&Message::NewBlock(new));
     let nothing = answer(&attack, &[]);
-    assert!(misbehaved(&attack.send(&nothing)));
+    // Could be the answer to an earlier request, which is no reason to blame anybody
+    let transactions = attack.next_block().0.transactions;
+    let twice = answer(&attack, &[&transactions[..], &transactions[..]].concat());
+    assert_eq!(attack.send(&nothing), []);
+    assert_eq!(attack.send(&twice), []);
+    let right = answer(&attack, &transactions);
+    assert!(!is_disconnected(&attack.send(&right)));
+    assert_eq!(attack.network.heights(), [4]);
 }
 
 /// Blocks that were asked for need the proof first.

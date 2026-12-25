@@ -301,19 +301,21 @@ impl<T: Announcement> Assembly<T> {
         }
     }
 
-    /// Fills the gaps with an answer from the peer.
-    fn fill(&mut self, answer: Vec<Transaction>) -> Result<(), Failure> {
-        let mut gaps = self.transactions.iter_mut().filter(|tx| tx.is_none());
-        for tx in answer {
-            let gap = gaps
-                .next()
-                .ok_or_else(|| misbehaved("more transactions than requested"))?;
-            *gap = Some(tx);
+    /// Fills the gaps with an answer from the peer. Returns whether it fits.
+    ///
+    /// It may belong to an earlier request, since the same block can come as a
+    /// proposal, again as the proposal of a later slot, and as a final block. So an
+    /// answer that does not fit is nobody's fault. If the right one never comes, the
+    /// deadline takes care of it.
+    fn fill(&mut self, answer: Vec<Transaction>) -> bool {
+        let gaps = self.transactions.iter_mut().filter(|tx| tx.is_none());
+        let gaps: Vec<_> = gaps.collect();
+        let fits = gaps.len() == answer.len();
+        if fits {
+            let filled = gaps.into_iter().zip(answer);
+            filled.for_each(|(gap, tx)| *gap = Some(tx));
         }
-        match gaps.next() {
-            Some(_) => Err(misbehaved("fewer transactions than requested")),
-            None => Ok(()),
-        }
+        fits
     }
 
     /// The finished block, or the positions of the transactions to ask for.
@@ -1002,13 +1004,15 @@ impl Engine {
         chain: &mut impl Chain,
     ) -> Result<(), Failure> {
         let new_block = self.new_block.as_mut();
-        if let Some(assembly) = new_block.filter(|a| a.peer == id && a.id == block) {
-            assembly.fill(transactions)?;
+        if let Some(assembly) = new_block.filter(|a| a.peer == id && a.id == block)
+            && assembly.fill(transactions.clone())
+        {
             return self.continue_new_block(chain);
         }
         let proposal = self.proposal.as_mut();
-        if let Some(assembly) = proposal.filter(|a| a.peer == id && a.id == block) {
-            assembly.fill(transactions)?;
+        if let Some(assembly) = proposal.filter(|a| a.peer == id && a.id == block)
+            && assembly.fill(transactions)
+        {
             return self.continue_proposal(chain);
         }
         Ok(())
