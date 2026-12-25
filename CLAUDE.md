@@ -15,6 +15,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
 - `core/` never writes to storage. It returns a `StateUpdate`, which must be stored in the same database transaction as its block.
 - `consensus/`, `net/` and `chain/` open no sockets and read no clock or random numbers. Test protocol changes with the simulations in `chain/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.
+- Rules about money are in `docs/STAKING.md` and `core/src/staking/`. Every test there counts all money after each block. Break a new rule on purpose to see that a test notices.
+- The encoding of upgrades without stakes must never change (`ChainSpec::fingerprint`), or nodes of different versions refuse each other during an update.
 - The voting rules are in `docs/CONSENSUS.md` and `consensus/src/lib.rs`. After changing them, also run the ignored tests of `kisi-consensus`, and break the new rule on purpose to see that `exhaustive.rs` notices.
 - A vote must be on the disk before it leaves the machine. `Node::decide` saves it, and the engine sends the outbox only afterwards.
 - A block is stored only if it is final. There are no branches, and nothing is ever undone.

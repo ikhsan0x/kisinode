@@ -51,10 +51,15 @@
 	const functionName = $derived(
 		details && tx?.kind === 'call' ? explainInput(tx.to, details.input) : null
 	);
+	const isStake = (kind: string) =>
+		!['transfer', 'call', 'create', 'rotate_key'].includes(kind);
+	/** What a stake has moved, in any direction. */
+	const staked = $derived(tx?.returned ?? (tx && tx.value !== '0' ? tx.value : null));
 	const heading = $derived.by(() => {
 		if (!tx) return '';
 		const { transaction } = t();
 		if (tx.kind === 'create') return transaction.kinds.create;
+		if (isStake(tx.kind)) return tx.from === app.address ? '' : nameOf(tx.from);
 		if (tx.kind === 'rotate_key' || !tx.to) return transaction.rotated;
 		if (tx.kind === 'call') return transaction.called(nameOf(tx.to));
 		if (sent && received) return transaction.self;
@@ -68,7 +73,10 @@
 	{#if tx}
 		<section>
 			<p class="muted">{heading}</p>
-			{#if tx.kind === 'transfer' || tx.value !== '0'}
+			{#if isStake(tx.kind)}
+				<p class="amount">{t().transaction.kinds[tx.kind]}</p>
+				{#if staked}<p class="numeric"><b>{formatAmount(staked, 18)} KISI</b></p>{/if}
+			{:else if tx.kind === 'transfer' || tx.value !== '0'}
 				<p class="amount numeric">
 					{sent && !received ? '−' : received && !sent ? '+' : ''}{formatAmount(tx.value, 18)} KISI
 				</p>
@@ -128,6 +136,16 @@
 				{/each}
 			</Group>
 		{/if}
+		{#if tx.targets.length > 1}
+			<Group title={t().stake.validators}>
+				{#each tx.targets as [validator, amount] (validator)}
+					<div class="payment numeric">
+						<AddressLink address={validator} />
+						<b>{formatAmount(amount)} KISI</b>
+					</div>
+				{/each}
+			</Group>
+		{/if}
 		<Group title={t().transaction.details}>
 			<Fact label={t().transaction.status}>
 				{#if tx.failed}
@@ -155,7 +173,13 @@
 			<Fact label={t().transaction.kind}>{t().transaction.kinds[tx.kind]}</Fact>
 			<Fact label={t().transaction.from}><AddressLink address={tx.from} copy /></Fact>
 			{#if tx.to}
-				<Fact label={tx.kind === 'transfer' ? t().transaction.to : t().contracts.contract}><AddressLink address={tx.to} copy /></Fact>
+				<Fact
+					label={tx.kind === 'transfer'
+						? t().transaction.to
+						: isStake(tx.kind)
+							? t().stake.validator
+							: t().contracts.contract}><AddressLink address={tx.to} copy /></Fact
+				>
 			{/if}
 			<Fact label={t().transaction.id}><CopyButton text={tx.id} label={shortId(tx.id)} /></Fact>
 		</Group>

@@ -1,17 +1,32 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
-	import { formatAgo, formatAmount, formatInteger, formatPercent } from '#lib/format.ts';
+	import { formatAgo, formatAmount, formatDecimal, formatInteger, formatPercent } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import AddressLink from '#lib/ui/AddressLink.svelte';
+	import Group from '#lib/ui/Group.svelte';
 	import Hexagon from '#lib/ui/Hexagon.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
+	import StakingSoon from '#lib/ui/StakingSoon.svelte';
 	import Tiles from '#lib/ui/Tiles.svelte';
 
 	const status = $derived(app.status);
 	const validators = latest(() => app.call('validators'));
+	const stakes = latest(() => app.call('stakes'), { timed: false });
+	const staked = $derived(new Map(stakes.value?.validators.map((v) => [v.address, v])));
+	/** Those with the most votes first, once these differ. */
+	const sorted = $derived(
+		(validators.value ?? []).toSorted((a, b) => votesOf(b.address) - votesOf(a.address))
+	);
+	/** Validators that do not decide now, but want to. */
+	const others = $derived(
+		(stakes.value?.validators ?? []).filter(
+			({ address }) => !validators.value?.some((other) => other.address === address)
+		)
+	);
+	const votesOf = (address: string) => staked.get(address)?.votes ?? 0;
 	const blocks = $derived((validators.value ?? []).reduce((sum, { blocks }) => sum + blocks, 0));
 </script>
 
@@ -23,7 +38,7 @@
 				{
 					label: t().validator.active,
 					value: formatInteger(validators.value.length),
-					note: t().validator.quorum(Math.floor((validators.value.length * 2) / 3) + 1)
+					note: t().validator.quorum
 				},
 				{ label: t().validator.slot, value: t().common.seconds(status.slotSeconds) },
 				{ label: t().validator.counted, value: formatInteger(blocks) },
@@ -34,7 +49,12 @@
 				}
 			]}
 		/>
-		{#each validators.value as validator, i (validator.address)}
+		<StakingSoon stakes={stakes.value} />
+		{#if stakes.value?.rewardsFrom && votesOf(sorted[0].address) > 100 / 3}
+			<Note>{t().validator.tooStrong}</Note>
+		{/if}
+		{#each sorted as validator, i (validator.address)}
+			{const stake = $derived(staked.get(validator.address))}
 			<section class="card">
 				<div class="head">
 					<Hexagon kind="b" size={22} />
@@ -47,6 +67,20 @@
 				</div>
 				<p class="address"><AddressLink address={validator.address} copy /></p>
 				<dl class="numeric">
+					{#if stake}
+						<div>
+							<dt class="small muted">{t().stake.title}</dt>
+							<dd>{formatAmount(stake.stake, 0)} KISI</dd>
+						</div>
+						<div>
+							<dt class="small muted">{t().validator.votes}</dt>
+							<dd>{formatDecimal(stake.votes, 2)}%</dd>
+						</div>
+						<div>
+							<dt class="small muted">{t().validator.commission}</dt>
+							<dd>{stake.commission}%</dd>
+						</div>
+					{/if}
 					<div>
 						<dt class="small muted">{t().validator.proposed}</dt>
 						<dd>
@@ -78,8 +112,27 @@
 						</dd>
 					</div>
 				</dl>
+				{#if stake && status.staking}
+					<a class="delegate" href="{resolve('/app/stake/titip')}?v={validator.address}">
+						{t().stake.delegate}
+					</a>
+				{/if}
 			</section>
 		{/each}
+		{#if others.length > 0}
+			<Group title={t().validator.others}>
+				{#each others as validator (validator.address)}
+					<div class="other numeric">
+						<AddressLink address={validator.address} />
+						<span class="muted">
+							{validator.present
+								? t().validator.next
+								: `${formatAmount(validator.stake, 0)} KISI`}
+						</span>
+					</div>
+				{/each}
+			</Group>
+		{/if}
 		<section class="card stack">
 			<h2>{t().validator.howTitle}</h2>
 			<ul class="stack">
@@ -116,6 +169,23 @@
 
 	.address {
 		margin: 2px 0 6px;
+	}
+
+	.delegate {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		margin-bottom: -10px;
+		font-weight: 600;
+		text-decoration: none;
+	}
+
+	.other {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		min-height: 46px;
 	}
 
 	dl {

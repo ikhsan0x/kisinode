@@ -129,13 +129,13 @@ Aturan lengkapnya ada di **[CONSENSUS.md](CONSENSUS.md)**. Ringkasnya:
 
 - **Setiap blok disetujui lebih dari 2/3 validator sebelum dicatat**, jadi blok yang tercatat langsung final. Rantai tidak pernah bercabang dan tidak ada blok yang dibatalkan.
 - Satu slot adalah satu ronde: usul, *prevote*, *precommit*. Aturannya mengikuti Tendermint.
-- Kalau 1/3 validator atau lebih mati, rantai berhenti sampai mereka kembali. Ini pilihan yang disengaja: berhenti, bukan bercabang.
+- Suara mengikuti stake. Kalau pemilik 1/3 suara atau lebih mati, rantai berhenti sampai mereka kembali. Ini pilihan yang disengaja: berhenti, bukan bercabang.
 - Tanpa transaksi tidak ada usulan dan tidak ada suara.
 - Aturan dan daftar validator bisa diganti di slot tertentu tanpa mengulang jaringan.
 
 Rancangan sebelumnya memisahkan produksi blok dari finalisasi tiap 10 blok (mirip GRANDPA). Itu diganti pada 24 Desember 2026, karena memaksa setiap node, termasuk browser dan nanti EVM, bisa membatalkan blok yang sudah dijalankan.
 
-**Sekarang.** 4 validator berizin dengan bobot sama. Perpindahan ke stake terbuka dilakukan di Tahap 6: set berganti per epoch, urutan pengusul diacak menurut bobot, tanda tangan ganda dihukum, dan validator yang lama mati dikeluarkan dari set.
+**Validator.** Dipilih setiap jam menurut stake, paling banyak 16. Yang curang didenda 5% dan dikeluarkan, yang mati keluar dari daftar sampai kembali. Aturannya ada di [STAKING.md](STAKING.md). Sebelum pemilihan pertama, 4 validator dari genesis yang memutuskan.
 
 **Penyebaran blok.** Blok dan usulan dikirim sebagai header dan daftar hash transaksi (*compact block*), lalu penerima meminta transaksi yang belum dimiliki. Mengirim blok utuh memakan 1-2,5 detik per lompatan di jaringan seluler yang buruk.
 
@@ -149,7 +149,7 @@ Kode: `net/`. Crate ini hanya memutuskan apa yang dikirim, tanpa membuka koneksi
 - **Mengejar ketinggalan:** paling banyak 16 blok per permintaan dari satu node, didahului header dan satu sertifikat yang mengesahkan semuanya. Perkenalan juga memuat blok tertua yang masih disimpan, karena browser dan HP melupakan blok lama. Node baru hanya meminta dari node yang masih punya semuanya. Node yang diam lebih dari 10 detik diputus, lalu dicoba node lain.
 - **Transaksi:** ditawarkan lewat ID, dan hanya diminta dari satu node sekaligus.
 - **Pelanggaran** (tanda tangan palsu, pesan rusak, blok dari masa depan) memutus koneksi dan memblokir IP-nya 10 menit.
-- **Usulan dan suara** hanya dikirim ke node server. Browser menerima blok yang sudah final beserta sertifikatnya.
+- **Usulan dan suara** hanya dikirim ke node server. Yang milik orang lain ditawarkan lewat hash dulu. Browser menerima blok yang sudah final beserta sertifikatnya.
 - **Suara yang datang terlalu awal** (untuk blok sesudah berikutnya) ditahan sebentar sampai blok sebelumnya selesai.
 
 ### Node di browser
@@ -240,7 +240,7 @@ Passkey memberi 32 byte rahasia lewat ekstensi PRF dari WebAuthn, dan hanya sete
 - Total: 1.000.000.000 KISI, habis dalam 40 tahun
 - `reward(n) = 101.500.000 x 0,9^(n-1)`, n = 1..40
 - Porsi 70% untuk staker, 30% untuk **kas komunitas** (faucet dan misi edukasi). Fee dibagi sama
-- Di testnet, 1 "tahun" bisa diatur menjadi 1 hari
+- Satu tahun adalah 365 hari sungguhan, dihitung dari slot sejak pemilihan pertama
 
 | Tahun | Reward (juta) | Total keluar |
 |---|---|---|
@@ -248,12 +248,12 @@ Passkey memberi 32 byte rahasia lewat ekstensi PRF dari WebAuthn, dan hanya sete
 | 5 | 66,59 | 41,6% |
 | 10 | 39,32 | 66,1% |
 | 20 | 13,71 | 89,2% |
-| 40 | 1,67 | 100% |
+| 40 | 0,67 | 100% |
 
 **Cara menghitung.** Rumus langsung meluap dari `u128` di hitungan antara. Maka:
 
-- Reward 40 tahun menjadi tabel konstanta. Sisa pembulatan (±2.596 KISI) masuk tahun ke-40.
-- Fungsi emisi kumulatif `E(slot)` dihitung dari tabel itu. Reward satu rentang adalah `E(akhir) - E(awal)`.
+- Tahun ke-40 membayar semua yang tersisa. Karena genesis sudah berisi 1 juta KISI, tahun itu lebih kecil dari rumusnya (0,67 juta, bukan 1,67).
+- Fungsi emisi kumulatif `E(slot)` dihitung dari jadwal itu. Reward satu rentang adalah `E(akhir) - E(awal)`.
 - Karena berbasis slot, slot kosong tidak memperpanjang jadwal dan total selalu tepat 1 miliar.
 - Reward yang tidak terambil validator offline masuk kas komunitas.
 
@@ -318,12 +318,13 @@ Tahap 0b ditarik ke depan karena kegagalannya mengubah arsitektur, bukan sekadar
 
 ## 11. Keputusan yang masih terbuka
 
-Diputuskan paling lambat di Tahap 6:
+Diputuskan di Tahap 6 (25 Desember 2026):
 
-- Stake minimum dan besar deposit akun
-- Angka final unbonding dan masa checkpoint
-- Bentuk eksperimen hadiah untuk node non-staker
-- Validator di HP: lihat biaya suara di bagian 8
+- Stake minimum validator 1.000 KISI, penarikan menunggu 7 hari
+- Validator hanya di PC dan server. HP dan browser memeriksa semua blok dan bisa menitipkan stake
+- Deposit akun dan hadiah untuk node tanpa stake ditunda, karena belum ada cara yang mencegah node palsu
+
+Masih terbuka: masa checkpoint (Tahap 7), yang harus lebih pendek dari 7 hari.
 
 Harus diputuskan sebelum wallet dirilis ke publik: domain tetap (bagian 15).
 
@@ -438,6 +439,8 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 - Satu transaksi menulis 3-4 baris di D1 (tabel dan indeks), jadi paket gratis cukup untuk ±25-33 ribu transaksi per hari. Di atas itu perlu Workers Paid ($5/bulan).
 
 ### Memindahkan validator ke VPS
+
+**Dengan stake, langkah 2 menjadi lebih penting:** dua mesin dengan wallet yang sama bisa kehilangan 5% stake dan tempatnya selamanya. Program mencoba mencegahnya (lihat [STAKING.md](STAKING.md#hukuman)), tetapi jangan mengandalkannya.
 
 Semua yang membedakan sebuah validator ada di volumenya, di `/data/v2`: wallet (`validator.kisi`), password-nya (`password`), genesis, seluruh blok, dan catatan suaranya.
 

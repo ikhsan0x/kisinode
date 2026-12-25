@@ -54,6 +54,9 @@ class App {
 	now = $state(Date.now() / 1000);
 	startedAt = 0;
 
+	/** See `NetworkConfig`. */
+	faucet = $state<string>();
+
 	private config?: NetworkConfig;
 	private worker?: Worker;
 	private network?: Links;
@@ -78,6 +81,7 @@ class App {
 		this.phase = 'loading';
 		try {
 			this.config = await loadConfig();
+			this.faucet = this.config.faucet;
 			if (!this.config.genesis) {
 				this.phase = 'no-network';
 				return;

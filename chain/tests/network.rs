@@ -608,7 +608,7 @@ fn votes_come_from_somebody_else_if_a_peer_does_not_answer() {
     hello.genesis = spec(4).hash();
     hello.rules = spec(4).fingerprint(0);
     hello.votes = true;
-    let mut say = |network: &mut Network, message: &Message| {
+    let say = |network: &mut Network, message: &Message| {
         network.with(0, |engine, chain, now| {
             engine.received(EVIL, &message.encode(), chain, now)
         })

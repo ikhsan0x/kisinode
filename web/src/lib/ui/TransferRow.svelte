@@ -11,6 +11,7 @@
 
 	const amount = $derived.by(() => {
 		if (tx.failed) return t().transaction.failed;
+		if (tx.returned) return `${formatAmount(tx.returned)} KISI`;
 		if (tx.kind === 'transfer' || tx.value !== '0') return `${formatAmount(tx.value)} KISI`;
 		// A new token belongs to its creator, which is not a payment
 		if (tx.kind === 'call' && tx.tokens.length > 0) return formatToken(tx.tokens[0]);
@@ -31,7 +32,7 @@
 		{#if tx.to}
 			<span class="muted">{t().transaction.to}</span> <AddressLink address={tx.to} />
 		{:else}
-			{t().transaction.rotated}
+			{t().transaction.kinds[tx.kind]}
 		{/if}
 	{/snippet}
 </ExplorerRow>

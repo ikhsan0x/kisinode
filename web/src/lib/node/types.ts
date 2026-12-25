@@ -27,6 +27,14 @@ export interface Status {
 	/** Whether contracts can be used, or the Unix time from which they can. */
 	contracts: boolean;
 	contractsFrom: number | null;
+	/** The same for stakes. */
+	staking: boolean;
+	stakingFrom: number | null;
+	/** What the user has delegated, and what is on its way back. */
+	delegated: string;
+	unbonding: string;
+	/** Most that can be delegated, with something left for later fees. */
+	maxStake: string;
 	waiting: number;
 	/** Changes whenever the history does. */
 	historyVersion: number;
@@ -106,11 +114,25 @@ export interface TransactionView {
 	/** Missing while the transaction waits for a block. */
 	height: number | null;
 	time: number | null;
-	kind: 'transfer' | 'call' | 'create' | 'rotate_key';
+	kind:
+		| 'transfer'
+		| 'call'
+		| 'create'
+		| 'rotate_key'
+		| 'register'
+		| 'delegate'
+		| 'undelegate'
+		| 'withdraw'
+		| 'check_in'
+		| 'report';
 	from: string;
 	/** The new contract, if this created one. */
 	to: string | null;
 	value: string;
+	/** Validators of a stake, and what each of them gets. */
+	targets: [validator: string, amount: string][];
+	/** What the sender got or took back from a stake, if that is known already. */
+	returned: string | null;
 	nonce: number;
 	/** Whether a contract has refused the transaction. */
 	failed: boolean;
@@ -188,8 +210,9 @@ export interface AccountView {
 	token: TokenView | null;
 	balance: string;
 	nonce: number;
-	/** `community` is the pool that gets a share of all fees. */
-	role: 'validator' | 'community' | null;
+	/** `community` is the pool that gets a share of all fees, and `faucet` gives some of
+	 * it to new users. */
+	role: 'validator' | 'community' | 'faucet' | null;
 }
 
 /** How busy the network is. */
@@ -222,6 +245,49 @@ export interface ValidatorView {
 	turn: boolean;
 }
 
+/** Times are Unix times in seconds. */
+export interface StakesView {
+	/** The next period can start then. */
+	nextPeriod: number;
+	periodSeconds: number;
+	unbondingSeconds: number;
+	/** Missing as long as there is too little stake for elections and rewards. */
+	rewardsFrom: number | null;
+	emitted: string;
+	/** What all validators and their delegators get together on the next day. */
+	dailyRewards: string;
+	minStake: string;
+	minTotalStake: string;
+	/** The ones with the most stake first. */
+	validators: StakedView[];
+	own: {
+		delegations: [validator: string, amount: string][];
+		unbonding: {
+			validator: string;
+			amount: string;
+			/** It can be withdrawn from then on, or already. */
+			ready: number | null;
+		}[];
+	};
+}
+
+export interface StakedView {
+	address: string;
+	stake: string;
+	/** Percent of the rewards that the validator keeps. */
+	commission: number;
+	/** Percent of all votes. Zero if it does not vote now. */
+	votes: number;
+	/** Whether it has checked in since the period began. */
+	present: boolean;
+}
+
+/** What to do about stakes. Undelegates everything without an amount. */
+export type StakeRequest =
+	| { delegate: [validator: string, amount: string][] }
+	| { undelegate: [validator: string, amount: string | null] }
+	| 'withdraw';
+
 /** What the page can ask the worker to do. Every call may fail with a code. */
 export interface NodeApi {
 	/** Opens the storage. Resolves to the wallet, if there is one. */
@@ -248,6 +314,11 @@ export interface NodeApi {
 	/** Without a recipient, the input is the code of a new contract. */
 	send(key: Key, to: string | undefined, amount: string, input: string): string;
 	quote(to: string | undefined, amount: string, input: string): Quote;
+	stake(key: Key, request: StakeRequest): string;
+	/** The fee. Fails if it is not possible. */
+	quoteStake(request: StakeRequest): string;
+	/** `null` before the first block with stakes. */
+	stakes(): StakesView | null;
 	/** Asks a contract something, for free. */
 	read(to: string, input: string): Answer;
 	/** Tokens of the user, the newest first. */

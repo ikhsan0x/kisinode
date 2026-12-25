@@ -196,6 +196,14 @@ async function create(...args: Parameters<typeof store>): Promise<WalletInfo> {
 	return info;
 }
 
+/** Puts a new transaction on the disk before the user is told, or closing the tab
+ * would lose it. */
+async function sent(id: string): Promise<string> {
+	tick();
+	await writing;
+	return id;
+}
+
 const plain = (hex: string) => hex.replace(/^0x/, '');
 
 type Handlers = {
@@ -247,13 +255,12 @@ const handlers: Handlers = {
 	read: (to, input) => JSON.parse(running().read(to, plain(input))),
 	tokens: () => JSON.parse(running().tokens()),
 
-	async send(key, to, amount, input) {
-		const id = running().send(vault(), passwordOf(key), to, amount, plain(input), random(32));
-		// On the disk before the user is told, or closing the tab would lose it
-		tick();
-		await writing;
-		return id;
-	},
+	send: (key, to, amount, input) =>
+		sent(running().send(vault(), passwordOf(key), to, amount, plain(input), random(32))),
+	stake: (key, request) =>
+		sent(running().stake(vault(), passwordOf(key), JSON.stringify(request), random(32))),
+	quoteStake: (request) => JSON.parse(running().quoteStake(JSON.stringify(request))),
+	stakes: () => JSON.parse(running().stakes()),
 
 	blocks: (before, limit) => JSON.parse(running().blocks(before, limit)),
 	block: (height) => JSON.parse(running().block(height)),

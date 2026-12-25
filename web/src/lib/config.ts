@@ -6,6 +6,8 @@ export interface NetworkConfig {
 	upgrades: object[];
 	/** Servers that are always tried, such as `wss://node.example.com`. */
 	nodes: string[];
+	/** Site that gives a few KISI to new users. Missing while there is none. */
+	faucet?: string;
 	/** Tell a browser its public address, so that others can reach it. */
 	iceServers: RTCIceServer[];
 }

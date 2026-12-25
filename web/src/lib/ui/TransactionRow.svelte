@@ -16,7 +16,7 @@
 		tx.tokens.find(({ from, to }) => (sent ? from : to) === app.address && from !== to)
 	);
 	const name = $derived.by(() => {
-		if (tx.kind === 'rotate_key') return t().transaction.rotated;
+		if (!['transfer', 'call', 'create'].includes(tx.kind)) return t().transaction.kinds[tx.kind];
 		if (tx.kind === 'create') return tx.to ? nameOf(tx.to) : t().transaction.kinds.create;
 		if (token) return nameOf(sent ? token.to : token.from);
 		return nameOf((sent ? tx.to : tx.from) ?? tx.from);

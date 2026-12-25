@@ -26,6 +26,9 @@ export function formatToken({ units, decimals, symbol }: TokenBalance, shown = 4
 /** What a transaction has moved: tokens, or else KISI. Nothing if it only did
  * something in a contract. */
 export function movedBy(tx: TransactionView, address: string): { text: string; incoming: boolean } {
+	if (tx.kind === 'withdraw' || tx.kind === 'report') {
+		return { text: tx.returned ? `${formatAmount(tx.returned)} KISI` : '', incoming: true };
+	}
 	const token = tx.tokens.find(({ from, to }) => from === address || to === address);
 	if (token && tx.value === '0') {
 		return { text: formatToken(token), incoming: token.from !== address };
@@ -66,6 +69,15 @@ export function formatPercent(share: number): string {
 /** A price per gas. In KISI it would be nothing but zeros. */
 export function formatGwei(price: string): string {
 	return `${formatDecimal(Number(toUnits(price) / 10_000_000n) / 100, 2)} Gwei`;
+}
+
+/** Keeps digits and one separator, so that nobody can type nonsense. */
+export function cleanAmount(text: string): string {
+	const { decimal } = settings.stored;
+	const [whole, ...rest] = text.replace(/[.,]/g, decimal).split(decimal);
+	const digits = (part: string) => part.replace(/\D/g, '');
+	const start = digits(whole).slice(0, 10).replace(/^0+(?=\d)/, '');
+	return rest.length ? `${start || '0'}${decimal}${digits(rest.join('')).slice(0, 18)}` : start;
 }
 
 /** What the user typed as a plain amount, or `null` if it is not complete. */

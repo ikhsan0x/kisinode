@@ -334,8 +334,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             self.transfer(tx, sender, price, gas)?
         };
         if let Some((book, payout)) = staked {
-            // Tells explorers how much the sender got back
-            if let Some((_, amount)) = payout.accounts.first() {
+            if let Some(amount) = payout.told {
                 outcome.output = amount.units().to_be_bytes().to_vec();
             }
             self.stakes = Some(book);

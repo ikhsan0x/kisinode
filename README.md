@@ -10,6 +10,7 @@ Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang b
 
 - [Rencana proyek](docs/PLAN.md)
 - [Cara validator menyepakati blok](docs/CONSENSUS.md)
+- [Staking, reward, dan hukuman](docs/STAKING.md)
 - [Smart contract dan RPC](docs/CONTRACTS.md)
 - [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
 - [Hasil uji risiko](docs/PHASE-0B.md)
@@ -34,6 +35,26 @@ kisinode join
 ```
 
 Node ini menyimpan semua blok di folder `kisinode-data`, tetapi tidak ikut memberi suara. Kalau folder itu berisi jaringan lama, pakai folder lain: `kisinode join folder-baru`. Dengan Docker: `docker build -f deploy/Dockerfile -t kisinode .`, lalu `docker run kisinode join-network`.
+
+### Menitipkan stake, atau menjadi validator
+
+Menitipkan bisa dari halaman **Stake** di web, atau:
+
+```bash
+kisinode stake lihat                        # semua validator
+kisinode stake titip saya.kisi 100          # dibagi rata ke yang sedang aktif
+kisinode stake tarik saya.kisi kisi1...     # bisa diambil setelah 7 hari
+kisinode stake ambil saya.kisi
+```
+
+Validator butuh PC atau server yang selalu menyala, dan stake 1.000 KISI:
+
+```bash
+kisinode join --wallet validator.kisi       # biarkan berjalan
+kisinode stake daftar validator.kisi 1000 --komisi 5
+```
+
+**Jangan pernah menyalakan wallet validator yang sama di dua mesin.** Itu bisa menghasilkan dua suara berbeda, yang dendanya 5% stake. Selengkapnya di [STAKING.md](docs/STAKING.md).
 
 ### Smart contract
 

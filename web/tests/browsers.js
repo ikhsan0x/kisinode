@@ -1,6 +1,6 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes]
 // The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -316,7 +316,7 @@ class Person {
 		await tile('Validator').click();
 		await page.getByText('Gilirannya sekarang').waitFor();
 		const text = await page.locator('main').innerText();
-		assert.ok(text.includes('3 suara mengesahkan blok'), text);
+		assert.ok(text.includes('Lebih dari 2/3 suara mengesahkan blok'), text);
 		const made = [...text.matchAll(/Blok dibuat\s*(\d+)/g)].map(([, count]) => Number(count));
 		assert.equal(made.length, 4);
 		assert.equal(made.reduce((sum, count) => sum + count, 0), 5);
@@ -507,6 +507,110 @@ async function checkContracts(browser, site) {
 	await Promise.all([fani, gita].map((person) => person.page.context().close()));
 }
 
+/** Delegates to two validators, earns something, and takes a part back. A period only
+ * takes 8 seconds. */
+async function checkStakes(browser, site) {
+	cli('init', 'stake', '--wallet', 'v0.kisi', '--slot-seconds', '1');
+	const staking = {
+		period_slots: 8,
+		max_validators: 4,
+		min_stake: '100',
+		unbonding_periods: 1,
+		min_total_stake: '1000',
+		min_validators: 2,
+		faucet: null
+	};
+	const upgrades = [{ slot: 3, staking }];
+	const json = readFileSync(join(dir, 'stake/genesis.json'), 'utf8');
+	writeFileSync(join(dir, 'stake.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const operator = /kisi1\w+/.exec(cli('wallet', 'create', 'stake2.kisi'))[0];
+	mkdirSync(join(dir, 'stake2'));
+	writeFileSync(join(dir, 'stake2/genesis.json'), json);
+	for (const name of ['stake', 'stake2']) {
+		writeFileSync(join(dir, name, 'upgrades.json'), JSON.stringify(upgrades));
+	}
+	const { api, url } = await startNode('stake', []);
+	await startNode('stake2', [url]);
+	const network = {
+		genesis: JSON.parse(json),
+		upgrades,
+		nodes: [url],
+		iceServers: [],
+		faucet: 'https://faucet.example.com'
+	};
+	const hana = await Person.open(browser, site, 'Hana', network);
+	const { page } = hana;
+	await hana.createWallet();
+	const free = page.getByRole('link', { name: 'Dapatkan KISI gratis' });
+	assert.equal(await free.getAttribute('href'), `https://faucet.example.com?a=${hana.address}`);
+	await hana.picture('stake-kosong');
+	const pay = (to, amount) => cli('wallet', 'send', 'v0.kisi', to, amount, '--node', api);
+	pay(operator, '1000');
+	pay(hana.address, '5000');
+	cli('stake', 'daftar', 'stake2.kisi', '100', '--komisi', '10', '--node', api);
+	await hana.balance('5.000');
+
+	const dialog = page.getByRole('dialog');
+	const main = page.locator('main');
+	const confirm = async (text) => {
+		await dialog.getByLabel('Password').fill(PASSWORD);
+		await dialog.getByRole('button', { name: text, exact: true }).click();
+		await page.locator('[data-included=true]').waitFor();
+	};
+	await page.getByRole('link', { name: /Titipkan KISI dan ikut/ }).click();
+	await page.getByText('Reward dimulai setelah minimal 4 validator').waitFor();
+	await hana.picture('stake-awal');
+	await page.getByRole('link', { name: 'Titipkan', exact: true }).click();
+	const amount = page.getByLabel('Jumlah', { exact: true });
+	await amount.fill('1');
+	await page.getByText('Setiap validator harus mendapat minimal 1 KISI.').waitFor();
+	await amount.fill('9000');
+	await page.getByText(/^Paling banyak 4\.999,\d+ KISI/).waitFor();
+	assert.ok(await hana.button('Tinjau').isDisabled());
+	await amount.fill('3000,5');
+	assert.equal(await main.getByText('1.500,25').count(), 2);
+	await hana.picture('stake-titip');
+	await hana.button('Tinjau').click();
+	await dialog.getByText('2 validator, sama besar').waitFor();
+	await hana.picture('stake-tinjau');
+	await confirm('Titipkan sekarang');
+	assert.match(await main.innerText(), /Titipkan stake\s+3\.000,5 KISI/);
+	await hana.picture('stake-transaksi');
+	const id = new URL(page.url()).searchParams.get('id');
+
+	// Everybody checks in, the validators are elected, and the first rewards come
+	await hana.home();
+	await hana.balance(/^1\.999,498\d$/);
+	await page.getByRole('link', { name: /^Stake/ }).click();
+	await page.getByText(/^Sekitar .* KISI per hari saat ini$/).waitFor({ timeout: 40_000 });
+	await page.waitForFunction(() => {
+		const text = document.querySelector('[data-testid=delegated]').textContent;
+		return Number(text.replace(/[^\d,]/g, '').replace(',', '.')) > 3001;
+	}, null, { timeout: 40_000 });
+	await hana.picture('stake-reward');
+
+	// A part comes back after the next period
+	await main.getByRole('button', { name: /KISI/ }).first().click();
+	await dialog.getByLabel(/^Jumlah/).fill('200');
+	await hana.picture('stake-tarik');
+	await confirm('Tarik');
+	await page.getByText('Tarik stake').first().waitFor();
+	await hana.open('stake');
+	await page.getByText('Sedang ditarik').waitFor();
+	await hana.picture('stake-menunggu');
+	await hana.button('Ambil 200 KISI').click({ timeout: 40_000 });
+	await confirm('Ambil sekarang');
+	assert.match(await main.innerText(), /Ambil stake\s+200 KISI/);
+	await hana.home();
+	await hana.balance(/^2\.199,49\d+$/);
+
+	await hana.open('validator');
+	await page.getByText('Lebih dari 2/3 suara mengesahkan blok').waitFor();
+	assert.match(await main.innerText(), /Suara\s+\d+(,\d+)?%[^]*Komisi\s+(0|10)%/);
+	await hana.checkLayout(['stake', 'stake/titip', 'validator', 'riwayat', 'jelajah/transaksi', `transaksi?id=${id}`, `alamat?a=${operator}`, ''], 'stake');
+	await page.context().close();
+}
+
 /** A wallet that lives in a passkey, and one that is only locked with it. */
 async function checkPasskeys(browser, site, network, pay) {
 	const citra = await Person.open(browser, site, 'Citra', network);
@@ -688,6 +792,7 @@ async function main() {
 	const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 	try {
 		if (process.argv[4] === 'contracts') return await checkContracts(browser, site);
+		if (process.argv[4] === 'stakes') return await checkStakes(browser, site);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
 		await ani.button('Buat dengan 24 kata').waitFor();
 		await ani.picture('mulai');
@@ -769,6 +874,9 @@ async function main() {
 		await checkContracts(browser, site);
 		log('people create tokens and use contracts');
 
+		await checkStakes(browser, site);
+		log('people delegate stake, earn rewards, and get their money back');
+
 		await checkUpgrade(browser, site, genesis);
 		log('a page that missed an upgrade asks to be loaded again');
 
@@ -782,7 +890,7 @@ async function main() {
 const timer = setTimeout(() => {
 	console.error('timed out');
 	stop(1);
-}, 150_000);
+}, 240_000);
 
 function stop(code) {
 	clearTimeout(timer);

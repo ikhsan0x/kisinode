@@ -5,6 +5,7 @@
 	import { abiFor, explainRefusal } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import {
+		cleanAmount,
 		formatAmount,
 		formatCost,
 		fromUnits,
@@ -49,16 +50,8 @@
 		to !== '' && !addressError && units > 0n && missing <= 0n && !!status && !status.syncing
 	);
 
-	/** Keeps digits and one separator, so that nobody can type nonsense. */
-	function clean(text: string): string {
-		const [whole, ...rest] = text.replace(/[.,]/g, decimal).split(decimal);
-		const digits = (part: string) => part.replace(/\D/g, '');
-		const start = digits(whole).slice(0, 10).replace(/^0+(?=\d)/, '');
-		return rest.length ? `${start || '0'}${decimal}${digits(rest.join('')).slice(0, 18)}` : start;
-	}
-
 	function press(key: string) {
-		typed = key === 'erase' ? typed.slice(0, -1) : clean(typed + key);
+		typed = key === 'erase' ? typed.slice(0, -1) : cleanAmount(typed + key);
 	}
 
 	function use(value: string) {
@@ -180,7 +173,7 @@
 				style:width="{Math.max(1, typed.length) + 0.3}ch"
 				value={typed}
 				oninput={(event) => {
-					typed = clean(event.currentTarget.value);
+					typed = cleanAmount(event.currentTarget.value);
 					event.currentTarget.value = typed;
 				}}
 			/>

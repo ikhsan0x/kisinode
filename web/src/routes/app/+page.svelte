@@ -13,6 +13,7 @@
 	import Lattice from '#lib/ui/Lattice.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
+	import Row from '#lib/ui/Row.svelte';
 	import TokenRow from '#lib/ui/TokenRow.svelte';
 	import TransactionRow from '#lib/ui/TransactionRow.svelte';
 
@@ -116,6 +117,22 @@
 		{/if}
 	</section>
 
+	{#if status?.staking || status?.stakingFrom}
+		<Group>
+			<Row
+				icon="coin"
+				label={t().stake.title}
+				note={status.delegated === '0' ? t().stake.invite : t().stake.delegated}
+				value={status.delegated === '0'
+					? undefined
+					: hidden
+						? '••••••'
+						: `${formatAmount(status.delegated)} KISI`}
+				href={resolve('/app/stake')}
+			/>
+		</Group>
+	{/if}
+
 	{#if tokens.value?.length}
 		<Group title={t().token.mine}>
 			{#each tokens.value as token (token.address)}<TokenRow {token} {hidden} />{/each}
@@ -142,9 +159,15 @@
 		<section class="card stack">
 			<div>
 				<h2>{t().home.empty}</h2>
-				<p class="muted">{t().home.emptyText}</p>
+				<p class="muted">{app.faucet ? t().home.emptyFaucet : t().home.emptyText}</p>
 			</div>
-			<a class="button" href={resolve('/app/terima')}>{t().home.emptyAction}</a>
+			{#if app.faucet}
+				<a class="button" href="{app.faucet}?a={app.address}" target="_blank" rel="noreferrer">
+					{t().home.freeCoins}
+				</a>
+			{:else}
+				<a class="button" href={resolve('/app/terima')}>{t().home.emptyAction}</a>
+			{/if}
 		</section>
 	{/if}
 </Page>

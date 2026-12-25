@@ -14,11 +14,12 @@ use kisi_core::{
     block::Block,
     crypto::{Hash, PublicKey, Signature},
     evm::{CallError, Log, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
-    ledger::{InvalidTransaction, Simulation, intrinsic_gas, split_fees},
+    ledger::{InvalidTransaction, Simulation, check_stake, intrinsic_gas, split_fees},
+    staking::{MAX_ENTRIES, StakeAction, StakeError},
     wallet::{Account, SeedPhrase},
 };
 use kisi_net::{BATCH, DisconnectReason, Engine, Output, PeerId};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use crate::{exactly, fail, wallet};
@@ -27,6 +28,12 @@ use crate::{exactly, fail, wallet};
 /// offline. One of four that works misses them all in one of 300 cases, even if
 /// its signatures always come too late.
 const MISSING_AFTER: u64 = 20;
+
+/// Without this, somebody who has delegated everything could not even pay for taking
+/// it back.
+const KEPT_FOR_FEES: Amount = Amount::from_units(Amount::ONE_KISI.units() / 10);
+/// Encoded size of a delegation to as many validators as possible.
+const MAX_TARGET_BYTES: u64 = (MAX_ENTRIES * (Address::LEN + 16)) as u64;
 
 /// Tokens to show at most, since anybody can send some to anybody.
 const MAX_TOKENS: usize = 30;
@@ -82,6 +89,14 @@ struct Status {
     /// Whether contracts can be used, or the Unix time from which they can.
     contracts: bool,
     contracts_from: Option<u64>,
+    /// The same for stakes.
+    staking: bool,
+    staking_from: Option<u64>,
+    /// What the user has delegated, and what is on its way back.
+    delegated: String,
+    unbonding: String,
+    /// Most that can be delegated, with something left for later fees.
+    max_stake: String,
     waiting: usize,
     /// Changes whenever `history` does.
     history_version: u64,
@@ -159,12 +174,16 @@ struct TransactionView {
     /// Missing while the transaction waits for a block.
     height: Option<u64>,
     time: Option<u64>,
-    /// `transfer`, `call`, `create` or `rotate_key`.
+    /// See `kisi_chain::explorer::kind`.
     kind: &'static str,
     from: String,
     /// The new contract, if this created one.
     to: Option<String>,
     value: String,
+    /// Validators of a stake, and what each of them gets.
+    targets: Vec<(String, String)>,
+    /// What the sender got or took back from a stake, if that is known already.
+    returned: Option<String>,
     nonce: u64,
     /// Whether a contract has refused the transaction.
     failed: bool,
@@ -270,8 +289,8 @@ struct AccountView {
     token: Option<TokenView>,
     balance: String,
     nonce: u64,
-    /// `validator`, `community` for the pool that gets a share of all fees, or
-    /// nothing.
+    /// `validator`, `community` for the pool that gets a share of all fees, `faucet`
+    /// for the account that gives some of it to new users, or nothing.
     role: Option<&'static str>,
 }
 
@@ -302,6 +321,61 @@ struct ValidatorView {
     missing: bool,
     /// Whether the current slot is its turn.
     turn: bool,
+}
+
+/// See `kisi_chain::Stakes`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StakesView {
+    /// Unix time at which the next period can start, and the length of one.
+    next_period: u64,
+    period_seconds: u64,
+    unbonding_seconds: u64,
+    /// Unix time of the first election. Missing as long as there is too little stake.
+    rewards_from: Option<u64>,
+    emitted: String,
+    /// What all validators and their delegators get together on the next day.
+    daily_rewards: String,
+    min_stake: String,
+    min_total_stake: String,
+    validators: Vec<StakedView>,
+    own: OwnStakesView,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StakedView {
+    address: String,
+    stake: String,
+    commission: u8,
+    /// Percent of all votes on the next block.
+    votes: f64,
+    present: bool,
+}
+
+#[derive(Serialize)]
+struct OwnStakesView {
+    delegations: Vec<(String, String)>,
+    unbonding: Vec<UnbondingView>,
+}
+
+#[derive(Serialize)]
+struct UnbondingView {
+    validator: String,
+    amount: String,
+    /// Unix time from which on it can be withdrawn. Missing if it can be already.
+    ready: Option<u64>,
+}
+
+/// What the page can do about stakes.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum StakeRequest {
+    /// Validators and amounts.
+    Delegate(Vec<(String, String)>),
+    /// Everything without an amount.
+    Undelegate(String, Option<String>),
+    Withdraw,
 }
 
 /// Where a transaction was included, and what it did there.
@@ -421,24 +495,89 @@ impl WebNode {
         input: &str,
         random: &[u8],
     ) -> Result<String, JsError> {
-        let action = read_action(to, amount, input)?;
-        let random = exactly(random)?;
-        // Before the slow part, so that a hopeless attempt fails at once
-        let pending = self.pending()?;
-        let first = pending.key.is_none();
-        let gas = self.node.gas_limit_for(self.address, &action, first);
-        let gas_limit = gas.map_err(call_error)?.map_err(|_| fail("refused"))?;
-        let phrase = wallet::open(vault, password)?;
-        let account = self.account_with(&phrase, pending.key.as_ref())?;
-        let position = Position {
-            chain_id: self.node.genesis().chain_id,
-            nonce: pending.next_nonce,
-            first,
+        self.sign_and_queue(vault, password, read_action(to, amount, input)?, random)
+    }
+
+    /// The same for stakes. `request` is a `StakeRequest` as JSON.
+    pub fn stake(
+        &mut self,
+        vault: &[u8],
+        password: String,
+        request: &str,
+        random: &[u8],
+    ) -> Result<String, JsError> {
+        self.sign_and_queue(vault, password, read_stake(request)?, random)
+    }
+
+    /// What `stake` would cost, or why it is not possible.
+    #[wasm_bindgen(js_name = quoteStake)]
+    pub fn quote_stake(&self, request: &str) -> Result<String, JsError> {
+        let action = read_stake(request)?;
+        let Action::Stake(stake) = &action else {
+            return Err(fail("bad_input"));
         };
-        let tx = sign(&account, position, action, gas_limit, self.fee()?, &random);
-        let id = self.node.submit(tx.clone()).map_err(submit_error)?;
-        self.node.store_mut().keep_waiting(&tx);
-        Ok(hex(&id))
+        self.check_balance(&action)?;
+        let (node, pending) = (&self.node, self.pending()?);
+        let sender = (self.address, pending.key.as_ref());
+        check_stake(
+            node.spec(),
+            node.tip(),
+            node.store(),
+            node.next_slot(),
+            sender,
+            stake,
+        )
+        .map_err(|error| submit_error(error.into()))?;
+        let gas = node.gas_for(self.address, &action, pending.key.is_none());
+        let gas = gas.map_err(call_error)?.map_err(|_| fail("refused"))?;
+        json(
+            &self
+                .price()?
+                .checked_mul(gas)
+                .unwrap_or_default()
+                .to_string(),
+        )
+    }
+
+    /// `null` before the first block with stakes.
+    pub fn stakes(&self) -> Result<String, JsError> {
+        let Some(stakes) = self.node.stakes().map_err(storage_error)? else {
+            return json(&None::<StakesView>);
+        };
+        let own = self.node.stakes_of(self.address).map_err(storage_error)?;
+        let genesis = self.node.genesis();
+        let time = |slot| genesis.slot_time(slot);
+        let period_seconds = stakes.period_slots * genesis.rules.slot_seconds;
+        let validators = stakes.validators.iter().map(|validator| StakedView {
+            address: validator.address.to_string(),
+            stake: validator.stake.to_string(),
+            commission: validator.commission,
+            votes: f64::from(validator.votes) / 100.0,
+            present: validator.is_present,
+        });
+        let delegations = own.delegations.iter();
+        let unbonding = own.unbonding.iter().map(|entry| UnbondingView {
+            validator: entry.validator.to_string(),
+            amount: entry.amount.to_string(),
+            ready: entry.ready.map(time),
+        });
+        json(&StakesView {
+            next_period: time(stakes.next_period),
+            period_seconds,
+            unbonding_seconds: stakes.unbonding_periods * period_seconds,
+            rewards_from: stakes.rewards_from.map(time),
+            emitted: stakes.emitted.to_string(),
+            daily_rewards: stakes.daily_rewards.to_string(),
+            min_stake: stakes.min_stake.to_string(),
+            min_total_stake: stakes.min_total_stake.to_string(),
+            validators: validators.collect(),
+            own: OwnStakesView {
+                delegations: delegations
+                    .map(|(to, amount)| (to.to_string(), amount.to_string()))
+                    .collect(),
+                unbonding: unbonding.collect(),
+            },
+        })
     }
 
     /// What `send` would cost with the same parameters, or why a contract would
@@ -452,15 +591,9 @@ impl WebNode {
         {
             return Err(fail("code_too_large"));
         }
-        let pending = self.pending()?;
-        let balance = self.node.account(self.address).map_err(storage_error)?;
-        let available = balance.balance.checked_sub(pending.reserved);
-        if available.unwrap_or_default() < action.value() {
-            return Err(fail("insufficient_balance"));
-        }
-        let first = pending.key.is_none();
-        let Fee { max, tip } = self.fee()?;
-        let price = self.node.base_fee().checked_add(tip).unwrap_or(max);
+        self.check_balance(&action)?;
+        let first = self.pending()?.key.is_none();
+        let price = self.price()?;
         let gas = self.node.gas_for(self.address, &action, first);
         json(&match gas.map_err(call_error)? {
             Ok(gas) => {
@@ -534,6 +667,13 @@ impl WebNode {
         let Fee { max, tip: extra } = self.fee()?;
         let price = node.base_fee().checked_add(extra).unwrap_or(max);
         let highest_fee = max.checked_mul(gas).unwrap_or(Amount::TOTAL_SUPPLY);
+        let own = node.stakes_of(self.address).map_err(storage_error)?;
+        let unbonding = own.unbonding.iter().map(|entry| entry.amount.units());
+        let stake_gas = gas + rules.gas_per_byte * MAX_TARGET_BYTES;
+        let max_stake = max
+            .checked_mul(stake_gas)
+            .and_then(|fee| fee.checked_add(KEPT_FOR_FEES))
+            .and_then(|kept| available.checked_sub(kept));
         json(&Status {
             network: hex(&node.spec().hash()),
             chain_id: genesis.chain_id,
@@ -547,6 +687,11 @@ impl WebNode {
             outdated: node.is_outdated(),
             contracts: node.has_contracts(),
             contracts_from: node.spec().contracts_from().map(|s| genesis.slot_time(s)),
+            staking: node.has_stakes(),
+            staking_from: node.spec().staking_from().map(|s| genesis.slot_time(s)),
+            delegated: own.delegated().to_string(),
+            unbonding: Amount::from_units(unbonding.sum()).to_string(),
+            max_stake: max_stake.unwrap_or_default().to_string(),
             waiting: node.waiting(),
             history_version: node.store().own_version(),
             start_time: genesis.start_time,
@@ -762,7 +907,14 @@ impl WebNode {
         let address = wallet::parse_address(address)?;
         let account = self.node.account(address).map_err(storage_error)?;
         let genesis = self.node.genesis();
-        let mut validators = self.node.validators().addresses();
+        let ledger = self.node.ledger();
+        let validator = ledger.validator(address).map_err(storage_error)?;
+        let is_validator = validator.is_some_and(|validator| !validator.banned)
+            || self.node.validators().addresses().any(|v| v == address);
+        let rules = self.node.spec().staking_at(self.node.next_slot());
+        let faucet = rules
+            .and_then(|rules| rules.faucet)
+            .map(|(faucet, _)| faucet);
         let code = self.node.ledger().code(address).map_err(storage_error)?;
         json(&AccountView {
             address: address.to_string(),
@@ -774,8 +926,10 @@ impl WebNode {
             code_bytes: code.map(|code| code.len()),
             balance: account.balance.to_string(),
             nonce: account.nonce,
-            role: if validators.any(|validator| validator == address) {
+            role: if is_validator {
                 Some("validator")
+            } else if faucet == Some(address) {
+                Some("faucet")
             } else {
                 (address == genesis.community_pool).then_some("community")
             },
@@ -823,6 +977,48 @@ impl WebNode {
 
     fn is_syncing(&self) -> bool {
         self.engine.best_height() > self.node.tip().height
+    }
+
+    fn sign_and_queue(
+        &mut self,
+        vault: &[u8],
+        password: String,
+        action: Action,
+        random: &[u8],
+    ) -> Result<String, JsError> {
+        let random = exactly(random)?;
+        // Before the slow part, so that a hopeless attempt fails at once
+        let pending = self.pending()?;
+        let first = pending.key.is_none();
+        let gas = self.node.gas_limit_for(self.address, &action, first);
+        let gas_limit = gas.map_err(call_error)?.map_err(|_| fail("refused"))?;
+        let phrase = wallet::open(vault, password)?;
+        let account = self.account_with(&phrase, pending.key.as_ref())?;
+        let position = Position {
+            chain_id: self.node.genesis().chain_id,
+            nonce: pending.next_nonce,
+            first,
+        };
+        let tx = sign(&account, position, action, gas_limit, self.fee()?, &random);
+        let id = self.node.submit(tx.clone()).map_err(submit_error)?;
+        self.node.store_mut().keep_waiting(&tx);
+        Ok(hex(&id))
+    }
+
+    /// Whether the user has what this takes, apart from the fee.
+    fn check_balance(&self, action: &Action) -> Result<(), JsError> {
+        let account = self.node.account(self.address).map_err(storage_error)?;
+        let available = account.balance.checked_sub(self.pending()?.reserved);
+        if available.unwrap_or_default() < action.value() {
+            return Err(fail("insufficient_balance"));
+        }
+        Ok(())
+    }
+
+    /// Expected price per gas right now.
+    fn price(&self) -> Result<Amount, JsError> {
+        let Fee { max, tip } = self.fee()?;
+        Ok(self.node.base_fee().checked_add(tip).unwrap_or(max))
     }
 
     fn pending(&self) -> Result<kisi_chain::Pending, JsError> {
@@ -905,6 +1101,22 @@ impl WebNode {
             from: body.sender.to_string(),
             to: to.map(|to| to.to_string()),
             value: body.action.value().to_string(),
+            targets: match &body.action {
+                Action::Stake(StakeAction::Delegate { targets }) => targets
+                    .iter()
+                    .map(|(to, amount)| (to.to_string(), amount.to_string()))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            returned: match &body.action {
+                Action::Stake(StakeAction::Undelegate { amount, .. }) if place.is_none() => *amount,
+                Action::Stake(_) => place.and_then(|at| {
+                    let units = at.outcome.output.as_slice().try_into().ok()?;
+                    Some(Amount::from_units(u128::from_be_bytes(units)))
+                }),
+                _ => None,
+            }
+            .map(|amount| amount.to_string()),
             nonce: body.nonce,
             failed: receipt.is_some_and(|receipt| !receipt.success),
             tokens: receipt.map_or(Ok(Vec::new()), |receipt| self.payments_in(&receipt.logs))?,
@@ -1051,6 +1263,26 @@ fn read_action(to: Option<String>, amount: &str, input: &str) -> Result<Action, 
     })
 }
 
+fn read_stake(request: &str) -> Result<Action, JsError> {
+    let request = serde_json::from_str(request).map_err(|_| fail("bad_input"))?;
+    let amount = |text: String| text.parse::<Amount>().map_err(|_| fail("bad_amount"));
+    Ok(Action::Stake(match request {
+        StakeRequest::Delegate(targets) => {
+            let targets = targets
+                .into_iter()
+                .map(|(validator, value)| Ok((wallet::parse_address(&validator)?, amount(value)?)));
+            let mut targets = targets.collect::<Result<Vec<_>, JsError>>()?;
+            targets.sort();
+            StakeAction::Delegate { targets }
+        }
+        StakeRequest::Undelegate(validator, value) => StakeAction::Undelegate {
+            validator: wallet::parse_address(&validator)?,
+            amount: value.map(amount).transpose()?,
+        },
+        StakeRequest::Withdraw => StakeAction::Withdraw,
+    }))
+}
+
 fn units_text(units: &Hash) -> String {
     format!("0x{}", hex(units))
 }
@@ -1109,6 +1341,16 @@ fn submit_error(error: SubmitError) -> JsError {
     fail(match error {
         SubmitError::Invalid(Invalid::InsufficientBalance) => "insufficient_balance",
         SubmitError::Invalid(Invalid::FeeTooLow) => "fee_too_low",
+        SubmitError::Invalid(Invalid::Stake(error)) => match error {
+            StakeError::NotSupported => "no_stakes",
+            StakeError::AmountTooSmall => "stake_too_small",
+            StakeError::TooManyEntries => "too_many_stakes",
+            StakeError::Banned => "validator_banned",
+            StakeError::UnknownValidator => "unknown_validator",
+            StakeError::NotDelegated => "not_delegated",
+            StakeError::NothingToWithdraw => "nothing_to_withdraw",
+            _ => "rejected",
+        },
         SubmitError::Pool(PoolError::TooManyFromSender) => "too_many_waiting",
         SubmitError::Pool(PoolError::Full) => "pool_full",
         SubmitError::Storage(error) => return storage_error(error),

@@ -54,6 +54,8 @@ type Changes = Vec<(StateKey, Option<Vec<u8>>)>;
 pub(crate) struct Payout {
     pub community: Amount,
     pub accounts: Vec<(Address, Amount)>,
+    /// How much the sender got or took back, for those who look at it later.
+    pub told: Option<Amount>,
 }
 
 /// Who wants something, and when.
@@ -147,7 +149,7 @@ impl<'a, S: StateStore> Book<'a, S> {
         let total = current.weights().total();
         let mut payout = Payout {
             community: reward,
-            accounts: Vec::new(),
+            ..Payout::default()
         };
         for (address, weight) in current.members() {
             let Some(mut validator) = self.validator(address)? else {
@@ -238,14 +240,19 @@ impl<'a, S: StateStore> Book<'a, S> {
                 }
             }
             StakeAction::Undelegate { validator, amount } => {
-                self.undelegate(sender, *validator, *amount)?;
+                payout.told = Some(self.undelegate(sender, *validator, *amount)?);
             }
-            StakeAction::Withdraw => payout.accounts.push((sender, self.withdraw(sender)?)),
+            StakeAction::Withdraw => {
+                let money = self.withdraw(sender)?;
+                payout.told = Some(money);
+                payout.accounts.push((sender, money));
+            }
             StakeAction::CheckIn => self.check_in(sender)?,
             StakeAction::Report(proof) => {
                 let penalty = self.punish(request, proof)?;
                 let reward = percent_of(REPORTER_PERCENT, penalty);
                 payout.community = penalty.checked_sub(reward).context(CORRUPT)?;
+                payout.told = Some(reward);
                 payout.accounts.push((sender, reward));
             }
         }
@@ -350,7 +357,7 @@ impl<'a, S: StateStore> Book<'a, S> {
         owner: Address,
         address: Address,
         amount: Option<Amount>,
-    ) -> Result<(), ApplyError> {
+    ) -> Result<Amount, ApplyError> {
         let mut staker = self.staker(owner)?;
         let position = staker.delegations.iter().position(|(v, _)| *v == address);
         let position = position.ok_or(StakeError::NotDelegated)?;
@@ -402,7 +409,7 @@ impl<'a, S: StateStore> Book<'a, S> {
         self.validators.insert(address, validator);
         self.stakers.insert(owner, staker);
         self.unbonding.insert((address, period), pot);
-        Ok(())
+        Ok(money)
     }
 
     fn withdraw(&mut self, owner: Address) -> Result<Amount, ApplyError> {

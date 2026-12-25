@@ -57,6 +57,8 @@
 				<Fact label={t().node.role}>
 					<a href={resolve('/app/validator')}>{t().validator.title}</a>
 				</Fact>
+			{:else if account.value.role === 'faucet'}
+				<Fact label={t().node.role}>{t().address.faucet}</Fact>
 			{:else if account.value.role === 'community'}
 				<Fact label={t().node.role}>{t().address.community}</Fact>
 			{/if}
