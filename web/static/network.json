@@ -30,7 +30,24 @@
 			"kisi1n466qtuxlw4ctxj7tj33v4hr5qksv3cvzyf6qx": 1
 		}
 	},
-	"upgrades": [{ "slot": 2498, "contracts": true }],
+	"upgrades": [
+		{ "slot": 2498, "contracts": true },
+		{
+			"slot": 4800,
+			"staking": {
+				"period_slots": 600,
+				"max_validators": 16,
+				"min_stake": "1000",
+				"unbonding_periods": 168,
+				"min_total_stake": "100000",
+				"min_validators": 4,
+				"faucet": {
+					"address": "kisi1d3ut7un98z34ep7pggu34xvmnywm6f35g7v300",
+					"balance": "5000"
+				}
+			}
+		}
+	],
 	"nodes": [
 		"wss://node.kevincode.space",
 		"wss://node2.kevincode.space",

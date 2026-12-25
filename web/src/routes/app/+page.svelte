@@ -162,7 +162,7 @@
 				<p class="muted">{app.faucet ? t().home.emptyFaucet : t().home.emptyText}</p>
 			</div>
 			{#if app.faucet}
-				<a class="button" href="{app.faucet}?a={app.address}" target="_blank" rel="noreferrer">
+				<a class="button" href="{app.faucet}?a={app.address}&l={settings.language}" target="_blank" rel="noreferrer">
 					{t().home.freeCoins}
 				</a>
 			{:else}

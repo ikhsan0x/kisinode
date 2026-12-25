@@ -542,7 +542,7 @@ async function checkStakes(browser, site) {
 	const { page } = hana;
 	await hana.createWallet();
 	const free = page.getByRole('link', { name: 'Dapatkan KISI gratis' });
-	assert.equal(await free.getAttribute('href'), `https://faucet.example.com?a=${hana.address}`);
+	assert.equal(await free.getAttribute('href'), `https://faucet.example.com?a=${hana.address}&l=id`);
 	await hana.picture('stake-kosong');
 	const pay = (to, amount) => cli('wallet', 'send', 'v0.kisi', to, amount, '--node', api);
 	pay(operator, '1000');
