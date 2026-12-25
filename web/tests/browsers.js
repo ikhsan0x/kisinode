@@ -770,17 +770,21 @@ async function checkStakes(browser, site) {
 	await hana.picture('stake-reward');
 
 	// A part comes back after the next period
-	await main.getByRole('button', { name: /KISI/ }).first().click();
+	assert.match(await main.innerText(), /APR\s+[\d,]+%[^]*Next reward/);
+	await main.getByText('What the APR means').click();
+	await main.getByText(/^Now, with [\d,]+ KISI$/).waitFor();
+	await hana.picture('stake-apr');
+	await main.getByRole('button', { name: /^Withdraw from/ }).first().click();
 	await dialog.getByLabel(/^Amount/).fill('200');
-	await hana.picture('stake-take-back');
-	await confirm('Take back');
-	await page.getByText('Take stake back').first().waitFor();
+	await hana.picture('stake-withdraw');
+	await confirm('Withdraw');
+	await page.getByText('Withdraw stake').first().waitFor();
 	await hana.open('stake');
 	await page.getByText('On the way back').waitFor();
 	await hana.picture('stake-waiting');
-	await hana.button('Withdraw 200 KISI').click({ timeout: 40_000 });
-	await confirm('Withdraw now');
-	assert.match(await main.innerText(), /Withdraw stake\s+200 KISI/);
+	await hana.button('Claim 200 KISI').click({ timeout: 40_000 });
+	await confirm('Claim now');
+	assert.match(await main.innerText(), /Claim stake\s+200 KISI/);
 	await hana.home();
 	await hana.balance(/^2,199\.49\d+$/);
 

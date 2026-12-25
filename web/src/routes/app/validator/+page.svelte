@@ -1,10 +1,19 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
-	import { formatAgo, formatAmount, formatDecimal, formatInteger, formatPercent } from '#lib/format.ts';
+	import {
+		formatAgo,
+		formatAmount,
+		formatDecimal,
+		formatInteger,
+		formatPercent,
+		formatYearly
+	} from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
+	import { yearlyPercent } from '#lib/stakes.ts';
 	import AddressLink from '#lib/ui/AddressLink.svelte';
+	import Disclosure from '#lib/ui/Disclosure.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Hexagon from '#lib/ui/Hexagon.svelte';
 	import Note from '#lib/ui/Note.svelte';
@@ -81,6 +90,12 @@
 				<p class="address"><AddressLink address={validator.address} copy /></p>
 				<dl class="numeric">
 					{#if stake}
+						{#if stakes.value?.rewardsFrom}
+							<div>
+								<dt class="small muted">{t().stake.apr}</dt>
+								<dd>{formatYearly(yearlyPercent(stakes.value, stake))}</dd>
+							</div>
+						{/if}
 						<div>
 							<dt class="small muted">{t().stake.title}</dt>
 							<dd>{formatAmount(stake.stake, 0)} KISI</dd>
@@ -146,12 +161,13 @@
 				{/each}
 			</Group>
 		{/if}
-		<section class="card stack">
-			<h2>{t().validator.howTitle}</h2>
-			<ul class="stack">
-				{#each t().validator.how as text (text)}<li>{text}</li>{/each}
-			</ul>
-		</section>
+		<Group>
+			<Disclosure label={t().validator.howTitle}>
+				<ul class="stack">
+					{#each t().validator.how as text (text)}<li>{text}</li>{/each}
+				</ul>
+			</Disclosure>
+		</Group>
 		<Note>{t().explore.onlyRecent}</Note>
 	{/if}
 </Page>

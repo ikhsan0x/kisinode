@@ -12,6 +12,7 @@ Kisinode (KISI) is a post-quantum blockchain for education, with nodes that run 
 - [How validators agree on blocks](docs/CONSENSUS.md)
 - [Staking, rewards and penalties](docs/STAKING.md)
 - [Smart contracts and RPC](docs/CONTRACTS.md)
+- [Proposals for changes (KIPs)](kips/README.md)
 - [Benchmarks](docs/BENCHMARK.md), which you can repeat at [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
 - [Early tests of the largest risks](docs/PHASE-0B.md)
 
@@ -190,3 +191,11 @@ cargo test -p kisi-core --target wasm32-unknown-unknown
 ```
 
 The tests of the cryptography use the official vectors of NIST and Wycheproof, compare the results with `fips204`, a second and independent implementation of ML-DSA, and run in exactly the same way on this computer and in WASM.
+
+## License
+
+- Everything here is under the [GNU Affero General Public License, version 3](LICENSE), except for the folders below. Whoever shares a changed version, or lets others use one over a network, has to publish its source code under the same license. Commercial use is allowed.
+- [`contracts/`](contracts/LICENSE) is under the MIT license, so that anybody can build on it freely.
+- [`kips/`](kips/README.md) belongs to nobody ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)).
+
+The license is about the code. It gives no right to the name Kisinode or its logo: call a changed version something else.

@@ -34,6 +34,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - Pages of the web app and addresses had other forms until December 2026. Old links go through `web/static/_redirects`, and `kisi1...` is still read everywhere. Never remove either one.
 - `web/static/network.json` holds the genesis of the live test network. Changing the genesis wipes the balance of everybody.
 - The four validators run one pinned commit each and keep their wallets and blocks in volumes at `/data`. Never run two validators with the same wallet, and never delete a volume. Update one at a time, because the chain stops while two are down.
+- Every change of the rules of the chain, of RPC or of how websites talk to the wallet needs a KIP in `kips/`, see `kips/kip-1.md`.
+- Links to the source code go through `web/src/lib/source.ts`, because the license asks for the exact version. `main` may be behind.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 

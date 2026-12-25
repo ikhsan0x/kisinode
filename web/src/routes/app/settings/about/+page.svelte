@@ -4,14 +4,13 @@
 	import logo from '#lib/assets/logo.svg';
 	import { shortId } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { LICENSE, SOURCE } from '#lib/source.ts';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import Row from '#lib/ui/Row.svelte';
-
-	const repository = 'https://github.com/ikhsan0x/kisinode';
 </script>
 
 <Page title={t().about.title} back={resolve('/app/settings')}>
@@ -21,8 +20,13 @@
 		<p class="muted" lang="en">Post-quantum blockchain in your hand</p>
 	</section>
 	<Group>
-		<Row icon="link" label={t().about.source} value="GitHub" href={repository} />
-		<Row icon="file" label={t().about.license} value={t().about.licenseValue} />
+		<Row icon="link" label={t().about.source} value="GitHub" href={SOURCE} />
+		<Row
+			icon="file"
+			label={t().about.license}
+			value={t().about.licenseValue}
+			href={LICENSE}
+		/>
 	</Group>
 	{#if app.status}
 		<Group title={t().about.technical}>

@@ -95,7 +95,7 @@ Nodes in browsers still **check every block completely**, from the first one on,
 
 ### How light nodes stay light
 
-Planned for the Android app (step 9). Browsers do not need it as long as there are few blocks. With 32 validators, one certificate has 22 votes, about 53 KB. If every slot had a block, taking all of them would use about 760 MB per day. Therefore:
+Planned for the Android app (step 10). Browsers do not need it as long as there are few blocks. With 32 validators, one certificate has 22 votes, about 53 KB. If every slot had a block, taking all of them would use about 760 MB per day. Therefore:
 
 1. Headers are followed **without certificates**. Every header contains the hash of the one before, so one certificate proves all headers behind it.
 2. A certificate is fetched every 10 minutes, or right away while the user waits for a transaction.
@@ -228,7 +228,7 @@ Code: `core/src/evm/`. How to use them, and every difference from Ethereum, is i
 - **Passkeys (web).** A wallet can be made without a password. Its 24 words come from a secret of 32 bytes inside the passkey: `SHA3-256(tag, output of the PRF)`. See [below](#passkeys).
 - Keys are derived as `SHA3-256(tag, BIP-39 seed, sig_type, account number, rotation number)`. Nothing can be derived from public keys as in BIP-32, because ML-DSA does not support that safely. So the same words do **not** open an account in the wallet of another blockchain, and the other way round.
 - Vault (web and exported files): Argon2id with 64 MiB and 3 passes, then XChaCha20-Poly1305. Passwords have at least 8 characters. The cost of Argon2 is stored in the vault, so it can be raised later without breaking old ones.
-- Android: the key is wrapped with the Keystore (step 9).
+- Android: the key is wrapped with the Keystore (step 10).
 
 `core/` never reads a clock or random numbers. Callers pass such values in, so that the result is the same on every target.
 
@@ -327,9 +327,15 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 7c | KisiScan, a public explorer with verified contracts and an API | **Done**: [kisiscan.kevincode.space](https://kisiscan.kevincode.space) shows the whole history, every balance equals the one of a node, and Hardhat and Foundry verify contracts there |
 | 7d | Validators in browsers | Start and stop work in a real browser, and no crash leads to two votes: **passed** in Chromium, on the public network, and in simulations. Real phones are missing |
 | 7e | Snapshots and checkpoints | **Done**: new nodes start without checking every block, and old validators cannot fool them ([rules](CONSENSUS.md#new-nodes)) |
-| 7f | Chainlist, TURN, 30 days | The network has run for 30 days, and its traffic is known |
-| 8 | Audit and evaluation | Critical findings are fixed |
-| 9 | Android app, light nodes | 2 browsers and 1 phone are in sync |
+| 8a | License, KIPs, clearer stake page | **Done**: AGPL-3.0, [KIP-1](../kips/kip-1.md), and a stake page with the APR |
+| 8b | How much gas fits into a block | Measured on servers, in browsers and on a phone ([results](BENCHMARK.md)) |
+| 8c | Design of the website for computers | The owner has agreed to it |
+| 8d | Sessions, batches, sponsors, randomness, system contracts, gas | A simulation passes the upgrade, and a test notices every rule that is broken on purpose |
+| 8e | Complete RPC, and a way for other websites to use the wallet | `viem`, `ethers`, Foundry and Hardhat work, and a sample dApp runs without ever seeing a key |
+| 8f | Website for computers at `/desktop` | It uses the same node and wallet as the mobile one |
+| 8g | The upgrade on the public network, Chainlist, TURN, 30 days | The network has run for 30 days with the new rules, and its traffic is known |
+| 9 | Audit and evaluation | Critical findings are fixed |
+| 10 | Android app, light nodes | 2 browsers and 1 phone are in sync |
 
 ## 11. Decisions
 
@@ -348,6 +354,13 @@ Decided for step 7 (December 25, 2026):
 - No empty blocks ([why](CONSENSUS.md#why-blocks-are-only-made-when-there-are-transactions))
 - Checkpoints are good for 5 days, and come from the website or the program. Snapshots every 6 hours. Servers keep checking all blocks by default
 - Light nodes come with the Android app
+
+Decided for step 8 (December 25, 2026):
+
+- AGPL-3.0 for the node and the website, so that changed versions stay open. MIT for `sdk/` and `contracts/`, so that anybody can build on them. Versions before this one named MIT or Apache-2.0
+- Every change of the rules needs a [KIP](../kips/README.md)
+- The gas limit may only rise as far as a phone of the middle class still follows the chain in its browser
+- Two websites at one address: `/app` for phones, `/desktop` for computers. They share the wallet and the node
 
 To be decided before the wallet is released to the public: the final domain (section 15).
 
@@ -521,8 +534,9 @@ wasm/       Rust: browser bindings
 web/        SvelteKit site and wallet, and the signaling Worker in web/worker
 contracts/  Solidity: the token of the website, and a contract for tests
 docs/       Plan and measurements
+kips/       Proposals for changes of the rules
 spikes/     Step 0b risk checks, removed once the real code covers them
-android/    Kotlin app                         (step 9)
+android/    Kotlin app                         (step 10)
 ```
 
 ## 19. Brand

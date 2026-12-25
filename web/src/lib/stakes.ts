@@ -33,6 +33,30 @@ export function dailyReward(
 	return fromUnits(sum);
 }
 
+/** What stake earns in one year, in percent, if nothing changes and without counting the
+ * rewards on rewards. For everybody together, or at one validator. Another `total` tells
+ * what it would be with that much stake. */
+export function yearlyPercent(
+	stakes: StakesView,
+	validator?: StakedView,
+	total = sumOf(active(stakes))
+): number {
+	const units = toUnits(total);
+	if (stakes.rewardsFrom === null || units === 0n) return 0;
+	// Whoever does not vote gets nothing
+	if (validator && validator.votes === 0) return 0;
+	const kept = validator ? BigInt(100 - validator.commission) * 100n : averageKept(stakes);
+	return Number((toUnits(stakes.dailyRewards) * 365n * kept) / units) / 100;
+}
+
+/** Share of the rewards that delegators get on average, in hundredths of a percent. */
+function averageKept(stakes: StakesView): bigint {
+	const voting = active(stakes);
+	const total = toUnits(sumOf(voting));
+	const kept = voting.map(({ stake, commission }) => toUnits(stake) * BigInt(100 - commission));
+	return total === 0n ? 0n : (kept.reduce((sum, part) => sum + part, 0n) * 100n) / total;
+}
+
 /** Equal parts for everybody. What cannot be divided goes to the first one. */
 export function spread(amount: string, validators: string[]): [validator: string, amount: string][] {
 	const count = BigInt(validators.length);
@@ -46,5 +70,9 @@ export function spread(amount: string, validators: string[]): [validator: string
 
 /** Everything that is delegated to anybody. */
 export function totalStake({ validators }: StakesView): string {
+	return sumOf(validators);
+}
+
+function sumOf(validators: StakedView[]): string {
 	return fromUnits(validators.reduce((sum, { stake }) => sum + toUnits(stake), 0n));
 }

@@ -5,6 +5,8 @@
 		cleanAmount,
 		formatAmount,
 		formatDuration,
+		formatInteger,
+		formatYearly,
 		fromUnits,
 		nameOf,
 		parseAmount,
@@ -14,13 +16,15 @@
 	import { latest } from '#lib/latest.svelte.ts';
 	import type { StakeRequest } from '#lib/node/types.ts';
 	import { settings } from '#lib/settings.svelte.ts';
-	import { dailyReward } from '#lib/stakes.ts';
+	import { active, dailyReward, totalStake, yearlyPercent } from '#lib/stakes.ts';
+	import Disclosure from '#lib/ui/Disclosure.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import Row from '#lib/ui/Row.svelte';
 	import StakeDialog from '#lib/ui/StakeDialog.svelte';
 	import StakingSoon from '#lib/ui/StakingSoon.svelte';
+	import Tiles from '#lib/ui/Tiles.svelte';
 
 	const stakes = latest(() => app.call('stakes'), { timed: false });
 	const own = $derived(stakes.value?.own);
@@ -28,6 +32,15 @@
 	const daily = $derived(
 		stakes.value?.rewardsFrom ? dailyReward(stakes.value, stakes.value.own.delegations) : null
 	);
+	const paying = $derived(stakes.value?.rewardsFrom ? stakes.value : null);
+	const byAddress = $derived(new Map(stakes.value?.validators.map((v) => [v.address, v])));
+	const nextIn = $derived((stakes.value?.nextPeriod ?? 0) - app.now);
+	/** Round amounts of stake that are far enough from the one of today. */
+	const examples = $derived.by(() => {
+		if (!paying) return [];
+		const digits = (toUnits(totalStake(paying)) * 2n / toUnits('1')).toString().length;
+		return [`1${'0'.repeat(digits)}`, `1${'0'.repeat(digits + 1)}`];
+	});
 	const waitDays = $derived(Math.max(1, Math.round((stakes.value?.unbondingSeconds ?? 604_800) / 86_400)));
 	const ready = $derived(own?.unbonding.filter((entry) => entry.ready === null) ?? []);
 	const readySum = $derived(
@@ -35,13 +48,13 @@
 	);
 
 	/** The stake that is being taken back, and how much of it. */
-	let taking = $state.raw<[validator: string, amount: string]>();
+	let withdrawing = $state.raw<[validator: string, amount: string]>();
 	let typed = $state('');
-	let withdrawing = $state(false);
+	let claiming = $state(false);
 	const part = $derived(parseAmount(typed));
-	const tooMuch = $derived(!!taking && part !== null && toUnits(part) > toUnits(taking[1]));
+	const tooMuch = $derived(!!withdrawing && part !== null && toUnits(part) > toUnits(withdrawing[1]));
 	const request = $derived<StakeRequest>({
-		undelegate: [taking?.[0] ?? '', tooMuch ? null : part]
+		undelegate: [withdrawing?.[0] ?? '', tooMuch ? null : part]
 	});
 	const shown = (amount: string) => (hidden ? '••••••' : `${formatAmount(amount)} KISI`);
 </script>
@@ -59,27 +72,73 @@
 
 	<StakingSoon stakes={stakes.value} />
 
+	{#if paying}
+		<Tiles
+			columns={2}
+			tiles={[
+				{
+					label: t().stake.apr,
+					value: formatYearly(yearlyPercent(paying)),
+					note: t().stake.aprNote
+				},
+				{
+					label: t().stake.next,
+					value: nextIn > 0 ? t().stake.nextIn(formatDuration(nextIn)) : t().stake.nextSoon,
+					note: t().stake.nextNote
+				},
+				{
+					label: t().stake.rewards,
+					value: formatAmount(paying.dailyRewards, 0),
+					note: t().stake.rewardsNote
+				},
+				{
+					label: t().stake.total,
+					value: formatAmount(totalStake(paying), 0),
+					note: t().stake.totalNote(formatInteger(active(paying).length))
+				}
+			]}
+		/>
+	{/if}
+
 	{#if app.status?.staking && !app.status.syncing}
 		<a class="button" href={resolve('/app/stake/delegate')}>{t().stake.delegate}</a>
 	{/if}
 
 	{#if ready.length > 0}
-		<button class="button quiet" type="button" onclick={() => (withdrawing = true)}>
-			{t().stake.withdraw(formatAmount(readySum))}
+		<button class="button quiet" type="button" onclick={() => (claiming = true)}>
+			{t().stake.claim(formatAmount(readySum))}
 		</button>
 	{/if}
 
 	{#if own?.delegations.length}
 		<Group title={t().stake.mine}>
 			{#each own.delegations as [validator, amount] (validator)}
-				<Row
-					label={nameOf(validator)}
-					value={shown(amount)}
-					onclick={() => {
-						typed = '';
-						taking = [validator, amount];
-					}}
-				/>
+				{const at = $derived(byAddress.get(validator))}
+				<div class="own numeric">
+					<div>
+						<p class="who">{nameOf(validator)}</p>
+						<p>{shown(amount)}</p>
+						{#if paying && at}
+							{#if at.votes > 0}
+								<p class="small muted">
+									{t().stake.apr}
+									{formatYearly(yearlyPercent(paying, at))} · {t().stake.commission(at.commission)}
+								</p>
+							{:else}
+								<p class="small error">{t().stake.idle}</p>
+							{/if}
+						{/if}
+					</div>
+					<button
+						class="withdraw"
+						type="button"
+						aria-label={t().stake.withdrawFrom(nameOf(validator))}
+						onclick={() => {
+							typed = '';
+							withdrawing = [validator, amount];
+						}}>{t().stake.withdraw}</button
+					>
+				</div>
 			{/each}
 		</Group>
 	{/if}
@@ -100,21 +159,39 @@
 		<Row label={t().stake.validators} icon="shield" href={resolve('/app/validator')} />
 	</Group>
 
-	<section class="card stack">
-		<h2>{t().stake.howTitle}</h2>
-		<ul class="stack">
-			{#each t().stake.how(waitDays) as text (text)}<li>{text}</li>{/each}
-		</ul>
-	</section>
+	<Group>
+		<Disclosure label={t().stake.howTitle}>
+			<ul class="stack">
+				{#each t().stake.how(waitDays) as text (text)}<li>{text}</li>{/each}
+			</ul>
+		</Disclosure>
+		{#if paying}
+			<Disclosure label={t().stake.aprTitle}>
+				<ul class="stack">
+					{#each t().stake.aprHow as text (text)}<li>{text}</li>{/each}
+				</ul>
+				<div class="examples">
+					<Fact label={t().stake.aprNow(formatAmount(totalStake(paying), 0))}>
+						{formatYearly(yearlyPercent(paying))}
+					</Fact>
+					{#each examples as total (total)}
+						<Fact label={t().stake.aprAt(formatInteger(total))}>
+							{formatYearly(yearlyPercent(paying, undefined, total))}
+						</Fact>
+					{/each}
+				</div>
+			</Disclosure>
+		{/if}
+	</Group>
 </Page>
 
-{#if taking}
-	{const [validator, amount] = $derived(taking)}
+{#if withdrawing}
+	{const [validator, amount] = $derived(withdrawing)}
 	<StakeDialog
-		title={t().stake.takeBack}
-		submit={t().stake.takeBackNow}
+		title={t().stake.withdrawTitle}
+		submit={t().stake.withdraw}
 		{request}
-		onclose={() => (taking = undefined)}
+		onclose={() => (withdrawing = undefined)}
 	>
 		{#snippet facts()}
 			<Fact label={t().stake.validator}>{nameOf(validator)}</Fact>
@@ -143,19 +220,39 @@
 	</StakeDialog>
 {/if}
 
-{#if withdrawing}
+{#if claiming}
 	<StakeDialog
-		title={t().stake.withdraw(formatAmount(readySum))}
-		submit={t().stake.withdrawNow}
+		title={t().stake.claim(formatAmount(readySum))}
+		submit={t().stake.claimNow}
 		request="withdraw"
-		onclose={() => (withdrawing = false)}
+		onclose={() => (claiming = false)}
 	/>
 {/if}
 
 <style>
-	h2 {
-		font-size: 16px;
+	.own {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 10px 0;
+	}
+
+	.who {
 		font-weight: 600;
+	}
+
+	.withdraw {
+		flex: none;
+		min-height: 40px;
+		padding: 0 16px;
+		border-radius: 10px;
+		background: var(--cell);
+		font-weight: 600;
+	}
+
+	.examples {
+		margin-top: 6px;
 	}
 
 	.total {

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { REPOSITORY } from '#lib/source.ts';
+	import Disclosure from '#lib/ui/Disclosure.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
@@ -10,10 +12,9 @@
 <Page title={t().help.title} back={resolve('/app/settings')}>
 	<Group title={t().help.frequent}>
 		{#each t().help.questions as [question, answer], i (i)}
-			<details name="help">
-				<summary>{question}</summary>
+			<Disclosure label={question} name="help">
 				<p class="muted">{answer}</p>
-			</details>
+			</Disclosure>
 		{/each}
 	</Group>
 	<Group>
@@ -21,40 +22,8 @@
 			icon="bug"
 			label={t().help.report}
 			value="GitHub"
-			href="https://github.com/ikhsan0x/kisinode/issues"
+			href="{REPOSITORY}/issues"
 		/>
 	</Group>
 	<Note icon="shield">{t().help.scam}</Note>
 </Page>
-
-<style>
-	summary {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		min-height: 48px;
-		font-weight: 500;
-		cursor: pointer;
-	}
-
-	summary::marker {
-		content: '';
-	}
-
-	summary::after {
-		content: '+';
-		color: var(--muted);
-		font-size: 20px;
-		font-weight: 400;
-	}
-
-	[open] summary::after {
-		content: '−';
-	}
-
-	p {
-		padding: 0 24px 14px 0;
-		font-size: 14px;
-	}
-</style>

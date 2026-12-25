@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { SOURCE } from '#lib/source.ts';
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import logo from '../assets/logo.svg';
@@ -18,7 +19,6 @@
 	const texts = $derived(landing[language]);
 
 	const SITE = 'https://kisinode.kevincode.space';
-	const CODE = 'https://github.com/ikhsan0x/kisinode';
 	const EXPLORER = 'https://kisiscan.kevincode.space';
 	const FAUCET = 'https://faucet.kevincode.space';
 	const targets = $derived([resolve('/app'), `${FAUCET}?l=${language}`, EXPLORER]);
@@ -128,7 +128,7 @@
 			<div class="wrap">
 				{@render head(texts.contracts.title, texts.contracts.text)}
 				<Contract {texts} {language} />
-				<p class="more"><a href="{CODE}/blob/main/docs/CONTRACTS.md">{texts.contracts.guide}</a></p>
+				<p class="more"><a href="{SOURCE}/docs/CONTRACTS.md">{texts.contracts.guide}</a></p>
 			</div>
 		</section>
 
@@ -183,8 +183,8 @@
 			<h2>{texts.end.title}</h2>
 			<a class="press" href={resolve('/app')}>{texts.open}</a>
 			<ul>
-				<li><a href={CODE}>{texts.end.code}</a></li>
-				<li><a href="{CODE}/tree/main/docs">{texts.end.docs}</a></li>
+				<li><a href={SOURCE}>{texts.end.code}</a></li>
+				<li><a href="{SOURCE}/docs">{texts.end.docs}</a></li>
 				<li><a href={targets[1]}>{texts.end.faucet}</a></li>
 				<li><a href={resolve('/bench')}>{texts.end.speed}</a></li>
 			</ul>

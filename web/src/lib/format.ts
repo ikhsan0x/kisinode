@@ -41,8 +41,8 @@ export function movedBy(tx: TransactionView, address: string): { text: string; i
 export function formatAmount(amount: string, decimals = 4): string {
 	const [whole, fraction = ''] = amount.split('.');
 	// A tiny amount must not look like nothing
-	const leading = whole === '0' ? /^0*/.exec(fraction)![0].length : 0;
-	const shown = fraction.slice(0, Math.max(decimals, leading + 1)).replace(/0+$/, '');
+	const least = whole === '0' ? /^0*/.exec(fraction)![0].length + 1 : 0;
+	const shown = fraction.slice(0, Math.max(decimals, least)).replace(/0+$/, '');
 	return formatInteger(whole) + (shown && settings.stored.decimal + shown);
 }
 
@@ -64,6 +64,11 @@ export function formatDecimal(value: number, digits = 1): string {
 
 export function formatPercent(share: number): string {
 	return `${Math.round(share * 100)}%`;
+}
+
+/** What something earns in a year, in percent. Can be in the thousands. */
+export function formatYearly(percent: number): string {
+	return percent < 100 ? `${formatDecimal(percent)}%` : `${formatInteger(Math.round(percent))}%`;
 }
 
 /** A price per gas. In KISI it would be nothing but zeros. */
