@@ -131,7 +131,7 @@ December 25, 2026, after the upgrade in slot 2498. The four validators were upda
 | 6 heavy calls in a row (14 million gas) | 6 blocks in 6 consecutive slots, and no turn was missed |
 | 100 endless calls to the RPC at once | 25 ran, 75 were refused by the rate limit within 3.8 seconds |
 
-The validator at Northflank (0.1 vCPU) proposed and accepted these blocks of 14 million gas too. Blocks that are really full (30 million) were not tested there yet.
+The validator at Northflank (0.1 vCPU) proposed and accepted these blocks of 14 million gas too. What full blocks would take there is [below](#full-blocks-of-everything).
 
 ## Full blocks of contracts
 
@@ -154,11 +154,43 @@ Time for one block with 30 million gas that only calls one function, December 24
 - A slot has 6 seconds. With the prices of Ethereum, one cheap block could make browsers fall behind and small validators vote too late.
 - WASM grew from 458 KB to 907 KB (gzip) because of `revm`.
 
+## Full blocks of everything
+
+December 25, 2026. `kisinode speed` and the page `/bench` run the same 31 kinds of blocks (`bench/src/blocks.rs`), each doing as much of one thing as its gas allows. This is the time to check and store one block with 30 million gas, for the slowest kinds. The rest is faster.
+
+| What the block does | Server | Server, 0.1 vCPU | Chromium | Chromium, 0.25 CPU for the whole browser |
+|---|---|---|---|---|
+| Changing storage slots | 0.18 s | 1.8 s | **0.97 s**, of which 0.71 s for the disk | **5.1 s**, of which 4.1 s for the disk |
+| Clearing storage slots | 0.19 s | 2.3 s | 0.84 s | 4.5 s |
+| Keccak-256 of long texts | 0.25 s | **2.4 s** | 0.34 s | 1.5 s |
+| BLAKE2 | **0.27 s** | about 3 s | 0.29 s | 1.2 s |
+| Exponentiation with short numbers | 0.10 s | 1.0 s | 0.29 s | 1.0 s |
+| Contracts that only create others | 0.11 s | 1.0 s | 0.25 s | 1.5 s |
+| New storage slots | 0.02 s | 0.4 s | 0.17 s | 0.9 s |
+| 38 transfers | 0.01 s | 0.1 s | 0.01 s | 0.01 s |
+
+- Server: Intel Xeon 2.30 GHz with SHA extensions, SQLite. The slow ones got a fixed share of its time (`cpu.cfs_quota_us`). Chromium 159 ran on the same machine.
+- **The validator at Northflank** has 0.1 vCPU. Two of these blocks were tried there through `eth_call`: Keccak-256 takes 2.8 seconds and BLAKE2 3.2. So it already votes too late for the worst blocks of today. The other three validators go on without it.
+- **In a browser, the disk is the slowest part.** Every changed slot rewrites about four records in IndexedDB. Writing one record per block instead would make this 10 to 50 times faster. That is an idea for later.
+- Time grows evenly with the gas.
+
+### What really limits the network: data that everybody keeps
+
+| What the block does | The state grows by | Results and events |
+|---|---|---|
+| New storage slots | 297 KB (219 bytes per slot) | |
+| Contracts that only create others | 180 KB (211 bytes per contract) | |
+| Code of contracts | 140 KB | |
+| Transfers to new addresses | 10 KB (270 bytes per account) | 1 KB |
+| Events | | **3,538 KB** |
+
+With the prices of Ethereum, somebody who fills half of every block pays 216 KISI per day. That is enough for **2.1 GB of new state per day** in every browser, or 25 GB of events on every server. A snapshot can hold about 200 MB. So the prices of new data have to rise before the gas limit does ([KIP-6](../kips/kip-6.md)).
+
 ## Conclusions so far
 
 1. **`opt-level = 3` for all targets.** In WASM, `"z"` is 2.5-3 times slower and saves only 16 KB after gzip.
 2. **No SIMD in WASM.** The median ratio per run is 9-20% faster, but not consistently, and there is plenty of CPU time left.
-3. **Bandwidth is the bottleneck, not the CPU.** On phone A, a full block takes 4.5 ms of the 6,000 ms that there are, which is less than 0.1% of one core. Even a phone that is 100 times slower stays within the limits.
+3. **For transfers, bandwidth is the bottleneck, not the CPU.** On phone A, a full block takes 4.5 ms of the 6,000 ms that there are, which is less than 0.1% of one core. Even a phone that is 100 times slower stays within the limits.
 4. **Keep parsed public keys.** Verifying with a known key is about twice as fast, so validators should keep the keys of the others in memory.
 
 ## Notes on the method

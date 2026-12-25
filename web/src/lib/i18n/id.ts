@@ -270,7 +270,7 @@ export const id = {
 	},
 	bench: {
 		title: 'Seberapa cepat perangkat ini?',
-		text: 'Mengukur ML-DSA-44, tanda tangan post-quantum yang dipakai Kisinode. Butuh sekitar 15 detik. Agar hasilnya adil, matikan mode hemat baterai dan biarkan halaman ini terbuka.',
+		text: 'Mengukur tanda tangan post-quantum Kisinode, dan berapa lama perangkat ini memeriksa blok penuh. Butuh 1 sampai 4 menit. Supaya hasilnya adil, matikan penghemat baterai dan biarkan halaman ini terbuka.',
 		start: 'Mulai',
 		again: 'Ulangi',
 		preparing: 'Menyiapkan…',
@@ -287,6 +287,11 @@ export const id = {
 			verify_block: 'Verifikasi 1 blok penuh (39 transaksi)',
 			verify_certificate: 'Verifikasi bukti final (22 suara)'
 		},
+		blocksTitle: 'Blok penuh',
+		blocksText: 'Setiap blok ini melakukan satu hal sebanyak yang muat hari ini. Yang paling lambat menentukan seberapa besar isi sebuah blok.',
+		work: 'Isi blok',
+		fullBlock: 'Periksa dan simpan',
+		most: (gas: string) => `Perangkat ini sanggup mengikuti blok sampai sekitar ${gas} juta gas. Sekarang isinya 30 juta.`,
 		note: 'Hasilnya hanya ada di halaman ini dan tidak dikirim ke mana pun.',
 		copy: 'Salin hasil',
 		cannotCopy: 'Tidak bisa menyalin, pilih teks di bawah'

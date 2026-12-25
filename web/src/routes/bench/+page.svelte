@@ -2,9 +2,12 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import {
+		fullBlock,
+		mostGas,
 		readDeviceInfo,
 		type BenchEvent,
 		type BenchRequest,
+		type BlockTimes,
 		type Measurement
 	} from '#lib/bench.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
@@ -21,6 +24,9 @@
 	let status = $state<'loading' | 'idle' | 'running' | 'done' | 'error'>('loading');
 	let progress = $state('');
 	let results = $state<Measurement[]>([]);
+	let blocks = $state<BlockTimes[]>([]);
+	/** The slowest ones first, because they decide. */
+	const slowest = $derived(blocks.toSorted((a, b) => fullBlock(b) - fullBlock(a)));
 	let report = $state('');
 	let copied = $state<boolean>();
 	let worker: Worker | undefined;
@@ -37,6 +43,7 @@
 		status = 'running';
 		progress = t().bench.preparing;
 		results = [];
+		blocks = [];
 		copied = undefined;
 
 		worker = new Worker(new URL('../../lib/bench.worker.ts', import.meta.url), {
@@ -51,15 +58,24 @@
 				case 'result':
 					results.push(data.measurement);
 					break;
+				case 'block':
+					blocks.push(data.block);
+					break;
 				case 'error':
 					fail(data.message);
 					break;
 				case 'done':
 					worker?.terminate();
 					report = JSON.stringify(
-						{ algorithm: 'ML-DSA-44', device: await readDeviceInfo(), results },
-						null,
-						2
+						{
+							algorithm: 'ML-DSA-44',
+							device: await readDeviceInfo(),
+							most_gas_millions: mostGas(blocks),
+							results,
+							blocks
+						},
+						// Short enough to paste into a message
+						(_, value) => (typeof value === 'number' ? Math.round(value * 100) / 100 : value)
 					);
 					progress = t().bench.done;
 					status = 'done';
@@ -125,7 +141,29 @@
 		</table>
 	{/if}
 
+	{#if slowest.length}
+		<h2>{t().bench.blocksTitle}</h2>
+		<p>{t().bench.blocksText}</p>
+		<table>
+			<thead>
+				<tr>
+					<th scope="col">{t().bench.work}</th>
+					<th scope="col">{t().bench.fullBlock}</th>
+				</tr>
+			</thead>
+			<tbody>
+				{#each slowest as block (block.work)}
+					<tr>
+						<th scope="row" lang="en">{block.work.replaceAll('_', ' ')}</th>
+						<td>{formatter.format(fullBlock(block))} ms</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+	{/if}
+
 	{#if status === 'done'}
+		<p><strong>{t().bench.most(formatter.format(mostGas(blocks)))}</strong></p>
 		<p>
 			{t().bench.note}
 		</p>

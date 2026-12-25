@@ -166,10 +166,11 @@ These coins exist only on your test network and have no value. The API of the no
 
 ### Benchmark
 
-On this computer:
+On this computer, for signatures and for full blocks:
 
 ```bash
 cargo run --release -p kisi-bench
+kisinode speed          # also tells whether it is fast enough for a validator
 ```
 
 In a browser:

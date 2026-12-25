@@ -1,6 +1,6 @@
 [package]
 name = "kisi-bench"
-description = "ML-DSA benchmark that runs the same cases natively and in a browser"
+description = "Benchmarks that run the same cases natively and in a browser"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+borsh.workspace = true
+kisi-chain.workspace = true
 kisi-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

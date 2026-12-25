@@ -273,7 +273,7 @@ export const en: Messages = {
 	},
 	bench: {
 		title: 'How fast is this device?',
-		text: 'Measures ML-DSA-44, the post-quantum signature of Kisinode. Takes about 15 seconds. For a fair result, turn off battery saving and keep this page open.',
+		text: 'Measures the post-quantum signatures of Kisinode, and how long this device needs to check full blocks. Takes 1 to 4 minutes. For a fair result, turn off battery saving and keep this page open.',
 		start: 'Start',
 		again: 'Again',
 		preparing: 'Preparing…',
@@ -290,6 +290,11 @@ export const en: Messages = {
 			verify_block: 'Check 1 full block (39 transactions)',
 			verify_certificate: 'Check a proof of finality (22 votes)'
 		},
+		blocksTitle: 'Full blocks',
+		blocksText: 'Each of these blocks does as much of one thing as fits into it today. The slowest one decides how much a block may hold.',
+		work: 'What the block does',
+		fullBlock: 'Check and store',
+		most: (gas) => `This device can follow blocks of up to about ${gas} million gas. Today they have 30 million.`,
 		note: 'The results stay on this page and are not sent anywhere.',
 		copy: 'Copy results',
 		cannotCopy: 'Cannot copy, select the text below'

@@ -2,6 +2,7 @@ mod bench;
 mod contract;
 mod export;
 mod serve;
+mod speed;
 mod stake;
 mod wallet;
 
@@ -57,6 +58,9 @@ enum Command {
     },
     /// Measure the network: send to many new addresses and back again.
     Bench(bench::Options),
+    /// Measure this computer: how long it needs to check full blocks. Tells whether it
+    /// is fast enough for a validator.
+    Speed(speed::Options),
     /// Deploy, call and read smart contracts.
     #[command(subcommand)]
     Contract(contract::Command),
@@ -149,6 +153,7 @@ pub fn run(cli: Cli) -> Result<()> {
         }
         Command::Export { dir } => export::run(&dir),
         Command::Bench(options) => bench::run(&options),
+        Command::Speed(options) => speed::run(&options),
         Command::Contract(command) => contract::run(command),
         Command::Stake(command) => stake::run(command),
         Command::Wallet(command) => wallet::run(command),

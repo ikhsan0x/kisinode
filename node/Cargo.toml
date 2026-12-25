@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+kisi-bench.workspace = true
 # Reads and writes what contracts understand, for `kisinode contract`
 alloy-dyn-abi = "1.8"
 alloy-json-abi = { version = "1.8", features = ["serde_json"] }

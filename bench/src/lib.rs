@@ -4,6 +4,10 @@
 //! because browsers round `performance.now()`. To stay accurate with a coarse
 //! clock, fast operations are timed in batches instead of one by one.
 
+mod blocks;
+
+pub use blocks::{BLOCK_GAS, BlockTimes, Blocks, Work};
+
 use std::hint::black_box;
 
 use kisi_core::crypto::{Domain, MlDsa44, SignatureScheme, sha3_256};

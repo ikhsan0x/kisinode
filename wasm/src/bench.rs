@@ -1,6 +1,8 @@
 //! Measures the device, see docs/BENCHMARK.md.
 
-use kisi_bench::{Case, run};
+use kisi_bench::{Blocks, Case, Work, run};
+use kisi_chain::RecentStore;
+use kisi_core::Address;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -28,4 +30,39 @@ pub fn run_bench_case(index: usize, budget_ms: f64) -> Result<String, JsError> {
         budget_ms,
         &performance_now,
     ))?)
+}
+
+/// Measures whole blocks, with the same storage in memory as the node of this browser.
+#[wasm_bindgen]
+pub struct BlockBench(Blocks<RecentStore>);
+
+#[wasm_bindgen]
+impl BlockBench {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Result<Self, JsError> {
+        let store = RecentStore::new(Address::from_bytes([0; Address::LEN]), 10);
+        Blocks::new(store).map(Self).map_err(error)
+    }
+
+    /// Kinds of blocks, numbered from zero.
+    #[wasm_bindgen(js_name = count)]
+    pub fn count() -> usize {
+        Work::ALL.len()
+    }
+
+    /// Runs one kind of block with this much gas, and returns its times as JSON.
+    pub fn run(&mut self, index: usize, gas: u32, budget_ms: f64) -> Result<String, JsError> {
+        let work = *Work::ALL
+            .get(index)
+            .ok_or_else(|| JsError::new("unknown kind of block"))?;
+        let times = self
+            .0
+            .measure(work, u64::from(gas), budget_ms, &performance_now)
+            .map_err(error)?;
+        Ok(serde_json::to_string(&times)?)
+    }
+}
+
+fn error(error: anyhow::Error) -> JsError {
+    JsError::new(&format!("{error:#}"))
 }

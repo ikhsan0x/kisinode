@@ -16,6 +16,40 @@ export interface Measurement {
 	ops_per_batch: number;
 }
 
+/** Mirrors `BlockTimes` in bench/src/blocks.rs, and what the disk needs. */
+export interface BlockTimes {
+	work: string;
+	gas: number;
+	check_ms: number;
+	check_median_ms: number;
+	store_ms: number;
+	state_bytes: number;
+	state_entries: number;
+	growth_bytes: number;
+	result_bytes: number;
+	rounds: number;
+	/** Writing as many records of that size into IndexedDB. */
+	disk_ms: number;
+}
+
+/** What a full block has today. */
+export const BLOCK_GAS = 30_000_000;
+/** Checking and storing a block must not take longer, or votes would come too late. */
+export const LIMIT_MS = 2000;
+
+/** Time for a full block of this kind. */
+export function fullBlock({ work, gas, check_ms, store_ms, disk_ms }: BlockTimes): number {
+	// Transfers fill a block by their size, whatever their gas
+	const scale = work === 'transfers' ? 1 : BLOCK_GAS / gas;
+	return (check_ms + store_ms + disk_ms) * scale;
+}
+
+/** Gas in millions that this device could check within the limit, whatever it is used for. */
+export function mostGas(blocks: BlockTimes[]): number {
+	const slowest = Math.max(...blocks.map(fullBlock));
+	return Math.floor((LIMIT_MS / slowest) * (BLOCK_GAS / 1e6));
+}
+
 export interface BenchRequest {
 	budgetMs: number;
 }
@@ -23,6 +57,7 @@ export interface BenchRequest {
 export type BenchEvent =
 	| { type: 'running'; index: number; total: number }
 	| { type: 'result'; measurement: Measurement }
+	| { type: 'block'; block: BlockTimes }
 	| { type: 'done' }
 	| { type: 'error'; message: string };
 

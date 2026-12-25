@@ -2527,6 +2527,9 @@ dependencies = [
 name = "kisi-bench"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
+ "borsh",
+ "kisi-chain",
  "kisi-core",
  "serde",
  "serde_json",
@@ -2642,6 +2645,7 @@ dependencies = [
  "clap",
  "futures-util",
  "getrandom 0.4.4",
+ "kisi-bench",
  "kisi-chain",
  "kisi-core",
  "kisi-net",
