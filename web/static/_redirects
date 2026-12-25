@@ -1,0 +1,26 @@
+# Pages had Indonesian names until December 2026
+/app/jelajah/blok /app/explore/blocks 301
+/app/jelajah/transaksi /app/explore/transactions 301
+/app/kontrak/pakai /app/contracts/use 301
+/app/kontrak/pasang /app/contracts/deploy 301
+/app/kontrak/token /app/contracts/token 301
+/app/setelan/bahasa /app/settings/language 301
+/app/setelan/bantuan /app/settings/help 301
+/app/setelan/kata /app/settings/phrase 301
+/app/setelan/keamanan /app/settings/security 301
+/app/setelan/kontak /app/settings/contacts 301
+/app/setelan/notifikasi /app/settings/notifications 301
+/app/setelan/tentang /app/settings/about 301
+/app/stake/titip /app/stake/delegate 301
+/app/alamat /app/address 301
+/app/blok /app/block 301
+/app/jelajah /app/explore 301
+/app/kirim /app/send 301
+/app/kontrak /app/contracts 301
+/app/mulai /app/welcome 301
+/app/peta /app/map 301
+/app/pulihkan /app/restore 301
+/app/riwayat /app/history 301
+/app/setelan /app/settings 301
+/app/terima /app/receive 301
+/app/transaksi /app/transaction 301

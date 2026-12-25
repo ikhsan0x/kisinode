@@ -116,11 +116,11 @@
 				<p class="small muted">{t().passkey.about}</p>
 				<div class="words">
 					<button type="button" onclick={create}>{t().start.createWithWords}</button>
-					<a href={resolve('/app/pulihkan')}>{t().start.restore}</a>
+					<a href={resolve('/app/restore')}>{t().start.restore}</a>
 				</div>
 			{:else}
 				<button class="button" type="button" onclick={create}>{t().start.create}</button>
-				<a class="button quiet" href={resolve('/app/pulihkan')}>{t().start.restore}</a>
+				<a class="button quiet" href={resolve('/app/restore')}>{t().start.restore}</a>
 			{/if}
 			<p class="small muted">{t().start.warning}</p>
 		</div>

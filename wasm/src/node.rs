@@ -14,7 +14,9 @@ use kisi_core::{
     block::Block,
     crypto::{Hash, PublicKey, Signature},
     evm::{CallError, Log, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
-    ledger::{InvalidTransaction, Simulation, check_stake, intrinsic_gas, split_fees},
+    ledger::{
+        InvalidTransaction, Simulation, check_stake, intrinsic_gas, required_gas, split_fees,
+    },
     staking::{MAX_ENTRIES, StakeAction, StakeError},
     wallet::{Account, SeedPhrase},
 };
@@ -176,6 +178,8 @@ struct TransactionView {
     time: Option<u64>,
     /// See `kisi_chain::explorer::kind`.
     kind: &'static str,
+    /// Names the function that is called. Missing if the input is too short for it.
+    selector: Option<String>,
     from: String,
     /// The new contract, if this created one.
     to: Option<String>,
@@ -259,6 +263,10 @@ struct TransactionDetails {
     /// Before it is in a block, only what is needed at least.
     gas_used: u64,
     gas_limit: u64,
+    /// Parts of the used gas: for every transaction of this kind, and for its size.
+    /// The rest is what a contract did.
+    gas_start: u64,
+    gas_size: u64,
     /// Input of the contract, or its code.
     input: String,
     logs: Vec<LogView>,
@@ -1098,6 +1106,10 @@ impl WebNode {
             height: place.map(|at| at.height),
             time: place.map(|at| genesis.slot_time(at.slot)),
             kind: kind(body),
+            selector: match &body.action {
+                Action::Call { input, .. } => input.first_chunk::<4>().map(|name| hex(name)),
+                _ => None,
+            },
             from: body.sender.to_string(),
             to: to.map(|to| to.to_string()),
             value: body.action.value().to_string(),
@@ -1185,6 +1197,9 @@ impl WebNode {
             topics: log.topics.iter().map(|topic| hex(topic)).collect(),
             data: hex(&log.data),
         });
+        let rules = place.map_or(self.next_rules(), |at| self.node.spec().rules_at(at.slot));
+        let gas_size = rules.gas_per_byte * len as u64;
+        let gas_start = required_gas(rules, &body.action, len).saturating_sub(gas_size);
         Ok(TransactionDetails {
             view: self.describe(body, place)?,
             chain_id: body.chain_id,
@@ -1194,6 +1209,8 @@ impl WebNode {
                 |outcome| outcome.receipt.gas_used,
             ),
             gas_limit: body.gas_limit,
+            gas_start,
+            gas_size,
             input: hex(input),
             logs: logs.collect(),
             reason: failed.and_then(|outcome| revert_reason(&outcome.output)),

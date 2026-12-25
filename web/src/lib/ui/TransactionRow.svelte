@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { functionName } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatClock, formatDay, movedBy, nameOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
@@ -28,7 +29,7 @@
 	});
 </script>
 
-<a href="{resolve('/app/transaksi')}?id={tx.id}">
+<a href="{resolve('/app/transaction')}?id={tx.id}">
 	<span class={['direction', !sent && 'in']}><Icon name={sent ? 'up' : 'down'} size={18} /></span>
 	<span class="who">
 		<span class="name">{name}</span>
@@ -36,7 +37,7 @@
 			{when}
 			{#if tx.failed}<span class="error">· {t().transaction.failed}</span>
 			{:else if tx.kind === 'create' || (tx.kind === 'call' && !token)}
-				· {t().transaction.kinds[tx.kind]}
+				· {functionName(tx) ?? t().transaction.kinds[tx.kind]}
 			{/if}
 		</span>
 	</span>

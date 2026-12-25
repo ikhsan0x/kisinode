@@ -25,7 +25,7 @@
 	const contact = $derived(settings.stored.contacts.find((known) => known.address === address));
 </script>
 
-<Page title={t().address.title} back={resolve('/app/jelajah')} tab="explore">
+<Page title={t().address.title} back={resolve('/app/explore')} tab="explore">
 	{#if account.value}
 		<section class="card">
 			<AddressText {address} />
@@ -37,7 +37,7 @@
 			</Fact>
 			{#if account.value.codeBytes !== null}
 				<Fact label={t().contracts.contract}>
-					<a href="{resolve('/app/kontrak/pakai')}?a={address}">
+					<a href="{resolve('/app/contracts/use')}?a={address}">
 						{account.value.token
 							? `${account.value.token.name} (${account.value.token.symbol})`
 							: t().contracts.use}

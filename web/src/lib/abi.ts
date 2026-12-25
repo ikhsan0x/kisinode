@@ -7,6 +7,7 @@ import {
 	encodeDeployData,
 	encodeFunctionData,
 	parseAbi,
+	toFunctionSelector,
 	type Abi,
 	type AbiFunction,
 	type AbiParameter,
@@ -16,7 +17,7 @@ import { formatAbiParams } from 'viem/utils';
 import token from '../../../contracts/build/Token.json';
 import { app } from './app.svelte';
 import { t } from './i18n/index.svelte';
-import type { Answer, LogView } from './node/types';
+import type { Answer, LogView, TransactionView } from './node/types';
 import { settings } from './settings.svelte';
 
 export type { Abi, AbiFunction, AbiParameter, Hex };
@@ -166,6 +167,7 @@ async function show(param: AbiParameter, value: unknown): Promise<string> {
 async function showAll(params: readonly AbiParameter[], values: readonly unknown[]) {
 	const shown = params.map(async (param, i) => ({
 		name: param.name || param.type,
+		type: param.type,
 		text: await show(param, values[i])
 	}));
 	return Promise.all(shown);
@@ -233,15 +235,85 @@ export async function explainLog(log: LogView): Promise<{ name: string; args: Sh
 	return null;
 }
 
-/** Name of the function that a transaction has called, if anybody knows it. */
-export function explainInput(to: string | null, input: string): string | null {
-	for (const abi of [abiFor(to), TOKEN.abi]) {
-		if (!abi) continue;
-		try {
-			return decodeFunctionData({ abi, data: withPrefix(input) }).functionName;
-		} catch {
-			// Another function
-		}
+/** What many contracts have in common. The names of others stay unknown until somebody
+ * provides their interface. */
+const COMMON = parseAbi([
+	// Tokens (ERC-20)
+	'function transfer(address to, uint256 value)',
+	'function transferFrom(address from, address to, uint256 value)',
+	'function approve(address spender, uint256 value)',
+	'function increaseAllowance(address spender, uint256 addedValue)',
+	'function decreaseAllowance(address spender, uint256 subtractedValue)',
+	'function permit(address owner, address spender, uint256 value, uint256 deadline, uint8 v, bytes32 r, bytes32 s)',
+	'function mint(address to, uint256 value)',
+	'function burn(uint256 value)',
+	'function burnFrom(address account, uint256 value)',
+	// Collectibles (ERC-721 and ERC-1155)
+	'function safeTransferFrom(address from, address to, uint256 tokenId)',
+	'function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)',
+	'function safeTransferFrom(address from, address to, uint256 id, uint256 value, bytes data)',
+	'function safeBatchTransferFrom(address from, address to, uint256[] ids, uint256[] values, bytes data)',
+	'function setApprovalForAll(address operator, bool approved)',
+	// Who may do what
+	'function transferOwnership(address newOwner)',
+	'function renounceOwnership()',
+	'function grantRole(bytes32 role, address account)',
+	'function revokeRole(bytes32 role, address account)',
+	'function renounceRole(bytes32 role, address callerConfirmation)',
+	'function pause()',
+	'function unpause()',
+	// Others
+	'function deposit()',
+	'function withdraw(uint256 amount)',
+	'function multicall(bytes[] data)'
+]) as Abi;
+
+const bySelector = (abi: Abi) =>
+	new Map(functionsOf(abi).map((item) => [toFunctionSelector(item).slice(2), item]));
+const common = bySelector(COMMON);
+
+/** The function with this selector, and whether the interface of this contract tells it.
+ * Otherwise it is only a function that others usually call like that. */
+function findFunction(
+	to: string | null,
+	selector: string | null
+): { item: AbiFunction; known: boolean } | undefined {
+	if (!selector) return undefined;
+	const abi = abiFor(to);
+	const known = abi && bySelector(abi).get(selector);
+	if (known) return { item: known, known: true };
+	const item = common.get(selector);
+	return item && { item, known: false };
+}
+
+/** Name of the function that a transaction calls, or its selector. */
+export function functionName({ to, selector }: TransactionView): string | null {
+	if (!selector) return null;
+	return findFunction(to, selector)?.item.name ?? `0x${selector}`;
+}
+
+export interface Call {
+	item: AbiFunction;
+	args: Shown;
+	/** See `findFunction`. */
+	known: boolean;
+}
+
+/** Function and arguments of a call. `null` if nobody knows them. */
+export async function explainCall(to: string | null, input: string): Promise<Call | null> {
+	const found = findFunction(to, input.slice(0, 8));
+	if (!found) return null;
+	const { item, known } = found;
+	try {
+		const { args } = decodeFunctionData({ abi: [item], data: withPrefix(input) });
+		return { item, known, args: await showAll(item.inputs, (args ?? []) as unknown[]) };
+	} catch {
+		// Another function with the same selector
+		return null;
 	}
-	return null;
+}
+
+/** The input as contracts read it: a selector, then words of 32 bytes. */
+export function wordsOf(input: string): string[] {
+	return input.slice(8).match(/.{1,64}/g) ?? [];
 }

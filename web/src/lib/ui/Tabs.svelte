@@ -7,9 +7,9 @@
 
 	const tabs = [
 		{ id: 'home', href: resolve('/app'), icon: 'home' },
-		{ id: 'map', href: resolve('/app/peta'), icon: 'pin' },
+		{ id: 'map', href: resolve('/app/map'), icon: 'pin' },
 		{ id: 'node', href: resolve('/app/node'), icon: 'node' },
-		{ id: 'explore', href: resolve('/app/jelajah'), icon: 'search' }
+		{ id: 'explore', href: resolve('/app/explore'), icon: 'search' }
 	] as const;
 </script>
 

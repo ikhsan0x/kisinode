@@ -95,6 +95,7 @@ class App {
 			this.worker.onerror = () => this.crash();
 			const { genesis, upgrades } = this.config;
 			const wallet = await this.call('open', JSON.stringify(genesis), JSON.stringify(upgrades));
+			await settings.renewAddresses(async (text) => (await this.call('readAddress', text)).address);
 			if (wallet) this.enter(wallet);
 			else this.phase = 'welcome';
 		} catch (error) {

@@ -62,7 +62,7 @@
 	}
 </script>
 
-<Page title={t().security.title} back={resolve('/app/setelan')}>
+<Page title={t().security.title} back={resolve('/app/settings')}>
 	<Group title={t().security.lock}>
 		{#if app.passkey}
 			<Row
@@ -89,7 +89,7 @@
 			icon="eye"
 			label={t().security.words}
 			note={app.passkey ? t().passkey.needed : t().security.wordsNote}
-			href={resolve('/app/setelan/kata')}
+			href={resolve('/app/settings/phrase')}
 		/>
 		<Row
 			icon="file"

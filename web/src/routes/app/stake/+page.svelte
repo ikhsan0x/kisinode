@@ -60,7 +60,7 @@
 	<StakingSoon stakes={stakes.value} />
 
 	{#if app.status?.staking && !app.status.syncing}
-		<a class="button" href={resolve('/app/stake/titip')}>{t().stake.delegate}</a>
+		<a class="button" href={resolve('/app/stake/delegate')}>{t().stake.delegate}</a>
 	{/if}
 
 	{#if ready.length > 0}

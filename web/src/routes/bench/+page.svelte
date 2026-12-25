@@ -8,10 +8,14 @@
 		type BenchRequest,
 		type Measurement
 	} from '#lib/bench.ts';
+	import { t } from '#lib/i18n/index.svelte.ts';
+	import { settings } from '#lib/settings.svelte.ts';
 
 	const BUDGET_MS = 2000;
 
-	const formatter = new Intl.NumberFormat('id-ID', { maximumSignificantDigits: 3 });
+	const formatter = $derived(
+		new Intl.NumberFormat(settings.language, { maximumSignificantDigits: 3 })
+	);
 
 	// The prerendered HTML shows up before the scripts do. Until they run, a tap
 	// would be lost, so the button starts out disabled
@@ -19,11 +23,12 @@
 	let progress = $state('');
 	let results = $state<Measurement[]>([]);
 	let report = $state('');
-	let copyLabel = $state('Salin hasil');
+	let copied = $state<boolean>();
 	let worker: Worker | undefined;
 
 	onMount(() => {
 		status = 'idle';
+		settings.applyTheme();
 		// Leaving the page must not keep a core busy
 		return () => worker?.terminate();
 	});
@@ -31,18 +36,18 @@
 	function start() {
 		worker?.terminate();
 		status = 'running';
-		progress = 'Menyiapkan…';
+		progress = t().bench.preparing;
 		results = [];
-		copyLabel = 'Salin hasil';
+		copied = undefined;
 
 		worker = new Worker(new URL('../../lib/bench.worker.ts', import.meta.url), {
 			type: 'module'
 		});
-		worker.onerror = (event) => fail(event.message || 'Worker gagal dimuat');
+		worker.onerror = (event) => fail(event.message || t().errors.unexpected);
 		worker.onmessage = async ({ data }: MessageEvent<BenchEvent>) => {
 			switch (data.type) {
 				case 'running':
-					progress = `Mengukur ${data.index + 1} dari ${data.total}…`;
+					progress = t().bench.measuring(data.index + 1, data.total);
 					break;
 				case 'result':
 					results.push(data.measurement);
@@ -57,7 +62,7 @@
 						null,
 						2
 					);
-					progress = 'Selesai.';
+					progress = t().bench.done;
 					status = 'done';
 			}
 		};
@@ -66,34 +71,37 @@
 
 	function fail(message: string) {
 		worker?.terminate();
-		progress = `Gagal: ${message}`;
+		progress = t().bench.failed(message);
 		status = 'error';
 	}
 
 	async function copy() {
 		try {
 			await navigator.clipboard.writeText(report);
-			copyLabel = 'Tersalin';
+			copied = true;
 		} catch {
 			// Clipboard access needs HTTPS. The text below can still be selected
-			copyLabel = 'Tidak bisa menyalin, pilih teks di bawah';
+			copied = false;
 		}
 	}
 </script>
 
 <svelte:head>
-	<title>Ukur ML-DSA-44 | Kisinode</title>
+	<title>{t().bench.title} | Kisinode</title>
 </svelte:head>
 
 <main class="prose">
 	<p><a href={resolve('/')}>Kisinode</a></p>
-	<h1>Seberapa cepat perangkat ini?</h1>
+	<h1>{t().bench.title}</h1>
 	<p>
-		Mengukur ML-DSA-44, tanda tangan post-quantum yang dipakai Kisinode. Butuh sekitar 15 detik.
-		Agar hasilnya adil, matikan mode hemat baterai dan biarkan halaman ini terbuka.
+		{t().bench.text}
 	</p>
 	<button class="button" onclick={start} disabled={status === 'loading' || status === 'running'}>
-		{status === 'loading' ? 'Memuat…' : status === 'idle' ? 'Mulai' : 'Ulangi'}
+		{status === 'loading'
+			? t().common.loading
+			: status === 'idle'
+				? t().bench.start
+				: t().bench.again}
 	</button>
 	<p role="status" class={{ error: status === 'error' }}>{progress}</p>
 
@@ -101,8 +109,8 @@
 		<table>
 			<thead>
 				<tr>
-					<th scope="col">Operasi</th>
-					<th scope="col">Median</th>
+					<th scope="col">{t().bench.operation}</th>
+					<th scope="col">{t().bench.median}</th>
 					<th scope="col">p95</th>
 				</tr>
 			</thead>
@@ -120,10 +128,11 @@
 
 	{#if status === 'done'}
 		<p>
-			Hasil hanya ada di halaman ini dan tidak dikirim ke mana pun. Salin lalu tempel ke
-			<code>docs/BENCHMARK.md</code> atau ke percakapan Anda.
+			{t().bench.note}
 		</p>
-		<button class="button" onclick={copy}>{copyLabel}</button>
+		<button class="button" onclick={copy}>
+			{copied ? t().common.copied : copied === false ? t().bench.cannotCopy : t().bench.copy}
+		</button>
 		<pre>{report}</pre>
 	{/if}
 </main>
@@ -171,6 +180,6 @@
 	}
 
 	.error {
-		color: #ff9d9d;
+		color: var(--red);
 	}
 </style>

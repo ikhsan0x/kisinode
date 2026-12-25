@@ -2,12 +2,12 @@
 	/** Highlights what people compare: the first and the last four characters. */
 	let { address }: { address: string } = $props();
 
-	const body = $derived(address.slice(5));
+	const body = $derived(address.slice(4));
 	const middle = $derived(body.slice(4, -4).match(/.{1,4}/g) ?? []);
 </script>
 
 <span class="address" data-address={address}>
-	<span>{address.slice(0, 5)}</span>
+	<span>{address.slice(0, 4)}</span>
 	<b>{body.slice(0, 4)}</b>
 	{#each middle as part, i (i)}<span>{part}</span>{/each}
 	<b>{body.slice(-4)}</b>

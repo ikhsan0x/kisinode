@@ -103,7 +103,7 @@
 	async function send(key: Key) {
 		if (amount === null) return;
 		const id = await app.call('send', key, to, amount, '');
-		await goto(`${resolve('/app/transaksi')}?id=${id}`, { replaceState: true });
+		await goto(`${resolve('/app/transaction')}?id=${id}`, { replaceState: true });
 	}
 </script>
 
@@ -157,7 +157,7 @@
 					{contact.name}
 				</button>
 			{/each}
-			<a href={resolve('/app/setelan/kontak')}>{t().send.contacts}</a>
+			<a href={resolve('/app/settings/contacts')}>{t().send.contacts}</a>
 		</div>
 	</section>
 

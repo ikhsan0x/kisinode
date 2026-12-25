@@ -122,7 +122,7 @@ export const en: Messages = {
 	send: {
 		title: 'Send',
 		to: 'To',
-		addressPlaceholder: 'Address kisi1…',
+		addressPlaceholder: 'Address kisi…',
 		contacts: 'Contacts',
 		scan: 'Scan a QR code',
 		amount: 'Amount',
@@ -155,7 +155,7 @@ export const en: Messages = {
 		deploy: 'Deploy a contract',
 		deployNote: 'Compiled with Foundry, Hardhat or Remix',
 		open: 'Open another contract',
-		addressPlaceholder: 'kisi1… or 0x…',
+		addressPlaceholder: 'kisi… or 0x…',
 		yours: 'Your contracts',
 		tokenName: 'Name of the token',
 		tokenSymbol: 'Symbol',
@@ -246,6 +246,9 @@ export const en: Messages = {
 		input: 'Data',
 		gas: 'Gas used',
 		gasOf: (used, limit) => `${used} of ${limit}`,
+		gasStart: 'Start',
+		gasSize: (bytes) => `Size, ${bytes} bytes`,
+		gasContract: 'Contract',
 		tip: 'Tip for the proposer',
 		maxFee: 'Highest gas price',
 		bytes: (n) => `${n} bytes`,
@@ -254,6 +257,37 @@ export const en: Messages = {
 		publicKey: 'Public key',
 		signatureNote: 'The post-quantum signature has 2,420 bytes, which is most of this transaction.',
 		keyNote: 'This is the first transaction of the sender, so it also records the public key (1,312 bytes). Later ones are smaller and cheaper.'
+	},
+	call: {
+		title: 'Function call',
+		decoded: 'Decoded',
+		raw: 'Raw',
+		selector: 'Function',
+		noArguments: 'No arguments',
+		known: 'The names come from the ABI of this contract.',
+		guessed: 'The names are a guess, because many contracts have this function. This one could mean something else by it.',
+		unknown: 'Nobody has told this device what the function is called. Save the ABI of the contract to read it.'
+	},
+	bench: {
+		title: 'How fast is this device?',
+		text: 'Measures ML-DSA-44, the post-quantum signature of Kisinode. Takes about 15 seconds. For a fair result, turn off battery saving and keep this page open.',
+		start: 'Start',
+		again: 'Again',
+		preparing: 'Preparing…',
+		measuring: (n, total) => `Measuring ${n} of ${total}…`,
+		done: 'Done.',
+		failed: (reason) => `Failed: ${reason}`,
+		operation: 'Operation',
+		median: 'Median',
+		note: 'The results stay on this page and are not sent anywhere.',
+		copy: 'Copy results',
+		cannotCopy: 'Cannot copy, select the text below'
+	},
+	lost: {
+		title: 'There is no such page',
+		text: 'The link may be old or mistyped.',
+		home: 'To the start page',
+		app: 'Open the wallet'
 	},
 	receive: {
 		title: 'Receive',
@@ -553,7 +587,7 @@ export const en: Messages = {
 	},
 	errors: {
 		address_invalid: 'The address is mistyped or incomplete.',
-		address_of_other_chain: 'This address belongs to another blockchain. KISI addresses start with kisi1.',
+		address_of_other_chain: 'This address belongs to another blockchain. KISI addresses start with kisi.',
 		bad_amount: 'This amount cannot be read.',
 		no_stakes: 'Staking has not started on this network.',
 		stake_too_small: 'The smallest amount is 1 KISI.',

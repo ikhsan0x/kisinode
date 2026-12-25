@@ -8,7 +8,7 @@
 	const name = $derived(nameOf(address));
 </script>
 
-<a class={{ mono: name.includes('…') }} href="{resolve('/app/alamat')}?a={address}">{name}</a>
+<a class={{ mono: name.includes('…') }} href="{resolve('/app/address')}?a={address}">{name}</a>
 {#if copy}<CopyButton text={address} label={name} bare />{/if}
 
 <style>

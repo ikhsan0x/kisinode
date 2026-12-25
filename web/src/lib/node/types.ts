@@ -125,6 +125,8 @@ export interface TransactionView {
 		| 'withdraw'
 		| 'check_in'
 		| 'report';
+	/** Names the function that is called. Missing if there is none. */
+	selector: string | null;
 	from: string;
 	/** The new contract, if this created one. */
 	to: string | null;
@@ -182,6 +184,10 @@ export interface TransactionDetails extends TransactionView {
 	/** Before it is in a block, only what is needed at least. */
 	gasUsed: number;
 	gasLimit: number;
+	/** Parts of the used gas: for every transaction of this kind, and for its size. The
+	 * rest is what a contract did. */
+	gasStart: number;
+	gasSize: number;
 	/** Input of the contract, or its code. */
 	input: string;
 	logs: LogView[];

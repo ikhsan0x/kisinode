@@ -30,7 +30,7 @@
 	const blocks = $derived((validators.value ?? []).reduce((sum, { blocks }) => sum + blocks, 0));
 </script>
 
-<Page title={t().validator.title} back={resolve('/app/jelajah')} tab="explore">
+<Page title={t().validator.title} back={resolve('/app/explore')} tab="explore">
 	{#if status && validators.value}
 		<Tiles
 			columns={2}
@@ -102,7 +102,7 @@
 						<dt class="small muted">{t().validator.lastSeen}</dt>
 						<dd>
 							{#if validator.lastSeen}
-								<a href="{resolve('/app/blok')}?n={validator.lastSeen[0]}">
+								<a href="{resolve('/app/block')}?n={validator.lastSeen[0]}">
 									{formatInteger(validator.lastSeen[0])}
 								</a>
 								<span class="muted">{formatAgo(validator.lastSeen[1], app.now)}</span>
@@ -113,7 +113,7 @@
 					</div>
 				</dl>
 				{#if stake && status.staking}
-					<a class="delegate" href="{resolve('/app/stake/titip')}?v={validator.address}">
+					<a class="delegate" href="{resolve('/app/stake/delegate')}?v={validator.address}">
 						{t().stake.delegate}
 					</a>
 				{/if}

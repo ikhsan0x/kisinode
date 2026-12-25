@@ -7,7 +7,7 @@
 	import Row from '#lib/ui/Row.svelte';
 </script>
 
-<Page title={t().help.title} back={resolve('/app/setelan')}>
+<Page title={t().help.title} back={resolve('/app/settings')}>
 	<Group title={t().help.frequent}>
 		{#each t().help.questions as [question, answer], i (i)}
 			<details name="help">

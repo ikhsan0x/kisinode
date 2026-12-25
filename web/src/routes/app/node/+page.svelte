@@ -53,7 +53,7 @@
 		/>
 	{/if}
 	{#if app.links.length > 0}
-		{#snippet aside()}<a href={resolve('/app/peta')}>{t().map.title}</a>{/snippet}
+		{#snippet aside()}<a href={resolve('/app/map')}>{t().map.title}</a>{/snippet}
 		<Group title={t().node.connections(app.links.length)} {aside}>
 			{#each app.links as link (link.peer)}
 				<Row

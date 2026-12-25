@@ -13,7 +13,7 @@
 
 <ExplorerRow
 	title={formatInteger(block.height)}
-	href="{resolve('/app/blok')}?n={block.height}"
+	href="{resolve('/app/block')}?n={block.height}"
 	time={block.time}
 	amount={t().explore.full(formatPercent(share))}
 >

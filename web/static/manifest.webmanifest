@@ -1,8 +1,8 @@
 {
 	"name": "Kisinode",
 	"short_name": "Kisinode",
-	"description": "Blockchain post-quantum untuk belajar, dengan node di browser",
-	"lang": "id",
+	"description": "Post-quantum blockchain for learning, with a node in your browser",
+	"lang": "en",
 	"start_url": "/app",
 	"display": "standalone",
 	"background_color": "#0b1020",

@@ -30,7 +30,7 @@
 	}
 </script>
 
-<Page title={t().contracts.newToken} back={resolve('/app/kontrak')}>
+<Page title={t().contracts.newToken} back={resolve('/app/contracts')}>
 	<ContractsSoon />
 	<form class="stack" onsubmit={review}>
 		<div>

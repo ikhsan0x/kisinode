@@ -31,9 +31,17 @@ async function file(env: LocalEnv, path: string): Promise<Response> {
 	return new Response(found.body, { status: found.status, headers: { 'Content-Type': type } });
 }
 
+/** Lines of `static/_redirects`: old path, new path, status. */
+async function redirect(env: LocalEnv, url: URL): Promise<Response | undefined> {
+	const rules = (await (await env.FILES.fetch('http://files/_redirects')).text()).split('\n');
+	const rule = rules.map((line) => line.split(' ')).find(([from]) => from === url.pathname);
+	return rule && Response.redirect(new URL(rule[1] + url.search, url).href, Number(rule[2]));
+}
+
 export default {
 	async fetch(request, env): Promise<Response> {
-		const { pathname } = new URL(request.url);
+		const url = new URL(request.url);
+		const { pathname } = url;
 		if (pathname.startsWith('/api/')) {
 			const limiter = { limit: async () => ({ success: true }) };
 			const located = new Request(request, { cf: HERE as IncomingRequestCfProperties });
@@ -43,6 +51,8 @@ export default {
 		if (pathname.length > 1 && pathname.endsWith('/')) {
 			return Response.redirect(new URL(pathname.slice(0, -1), request.url).href, 307);
 		}
+		const moved = await redirect(env, url);
+		if (moved) return moved;
 		const path = pathname === '/' ? '/index' : pathname;
 		const response = await file(env, path.includes('.') ? path : `${path}.html`);
 		if (response.ok) return response;

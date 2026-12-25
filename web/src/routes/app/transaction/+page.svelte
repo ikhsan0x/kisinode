@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { abiFor, explainInput, explainLog, explainRefusal } from '#lib/abi.ts';
+	import { abiFor, explainLog, explainRefusal, functionName } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import {
 		formatAgo,
@@ -13,6 +13,7 @@
 		formatInteger,
 		formatToken,
 		fromUnits,
+		isNobody,
 		nameOf,
 		shortId,
 		toUnits
@@ -23,14 +24,13 @@
 	import Countdown from '#lib/ui/Countdown.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
+	import FunctionCall from '#lib/ui/FunctionCall.svelte';
+	import GasParts from '#lib/ui/GasParts.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Lattice from '#lib/ui/Lattice.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
-
-	/** New tokens come from address 0, which nobody owns. */
-	const isNobody = (address: string) => /^kisi1q{32}/.test(address);
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let found = $state.raw<TransactionDetails | null>();
@@ -48,9 +48,6 @@
 	const tx = $derived(details ?? app.history.find((tx) => tx.id === id) ?? found);
 	const sent = $derived(tx?.from === app.address);
 	const received = $derived(tx?.to === app.address);
-	const functionName = $derived(
-		details && tx?.kind === 'call' ? explainInput(tx.to, details.input) : null
-	);
 	const isStake = (kind: string) =>
 		!['transfer', 'call', 'create', 'rotate_key'].includes(kind);
 	/** What a stake has moved, in any direction. */
@@ -82,7 +79,7 @@
 				</p>
 			{:else}
 				<p class="amount">
-					{functionName ??
+					{functionName(tx) ??
 						(tx.kind === 'create' && tx.to ? nameOf(tx.to) : t().transaction.kinds[tx.kind])}
 				</p>
 			{/if}
@@ -118,8 +115,9 @@
 			<Lattice slots={app.slots} rows={2} />
 		</section>
 		{#if tx.kind === 'create' && tx.to && !tx.failed}
-			<a class="button" href="{resolve('/app/kontrak/pakai')}?a={tx.to}">{t().contracts.use}</a>
+			<a class="button" href="{resolve('/app/contracts/use')}?a={tx.to}">{t().contracts.use}</a>
 		{/if}
+		{#if details?.selector}<FunctionCall tx={details} />{/if}
 		{#if tx.tokens.length > 0}
 			<Group title={t().transaction.tokens}>
 				{#each tx.tokens as payment, i (i)}
@@ -158,7 +156,7 @@
 			</Fact>
 			{#if tx.height !== null}
 				<Fact label={t().transaction.block}>
-					<a class="block" href="{resolve('/app/blok')}?n={tx.height}">{formatInteger(tx.height)}</a>
+					<a class="block" href="{resolve('/app/block')}?n={tx.height}">{formatInteger(tx.height)}</a>
 					{#if details?.position}
 						<span class="muted">{t().transaction.position(...details.position)}</span>
 					{/if}
@@ -189,6 +187,7 @@
 				<Fact label={t().transaction.gas}>
 					{t().transaction.gasOf(formatInteger(details.gasUsed), formatInteger(details.gasLimit))}
 				</Fact>
+				<GasParts {details} />
 			{/if}
 			{#if tx.gasPrice}
 				<Fact label={t().transaction.gasPrice}>{formatGwei(tx.gasPrice)}</Fact>

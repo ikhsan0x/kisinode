@@ -20,13 +20,13 @@
 
 <Page title={t().settings.title} back={resolve('/app')}>
 	<Group title={t().settings.wallet}>
-		<Row icon="key" label={t().settings.words} href={resolve('/app/setelan/kata')} />
-		<Row icon="lock" label={t().settings.security} href={resolve('/app/setelan/keamanan')} />
+		<Row icon="key" label={t().settings.words} href={resolve('/app/settings/phrase')} />
+		<Row icon="lock" label={t().settings.security} href={resolve('/app/settings/security')} />
 		<Row
 			icon="people"
 			label={t().settings.contacts}
 			value={String(stored.contacts.length)}
-			href={resolve('/app/setelan/kontak')}
+			href={resolve('/app/settings/contacts')}
 		/>
 	</Group>
 	<Group title={t().settings.look}>
@@ -47,21 +47,21 @@
 			icon="globe"
 			label={t().settings.language}
 			value={t().settings.languageName}
-			href={resolve('/app/setelan/bahasa')}
+			href={resolve('/app/settings/language')}
 		/>
 		<Row
 			icon="bell"
 			label={t().settings.notifications}
 			value={notifies ? t().settings.on : t().settings.off}
-			href={resolve('/app/setelan/notifikasi')}
+			href={resolve('/app/settings/notifications')}
 		/>
 	</Group>
 	<Group title={t().settings.node}>
 		<Row icon="pin" label={t().settings.onMap} note={t().settings.onMapNote} end={map} />
 	</Group>
 	<Group title={t().settings.app}>
-		<Row icon="help" label={t().settings.help} href={resolve('/app/setelan/bantuan')} />
-		<Row icon="info" label={t().settings.about} href={resolve('/app/setelan/tentang')} />
+		<Row icon="help" label={t().settings.help} href={resolve('/app/settings/help')} />
+		<Row icon="info" label={t().settings.about} href={resolve('/app/settings/about')} />
 	</Group>
 </Page>
 

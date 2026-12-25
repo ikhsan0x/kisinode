@@ -25,7 +25,7 @@
 	}
 </script>
 
-<Page title={t().words.title} back={resolve('/app/setelan')}>
+<Page title={t().words.title} back={resolve('/app/settings')}>
 	<p class="muted">{t().words.text}</p>
 	<WordList {words} covered={words.length === 0} />
 	{#if words.length === 0}

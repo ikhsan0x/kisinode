@@ -37,7 +37,7 @@
 		app.call('block', height).then((found) => (block = found), () => (block = null));
 	});
 
-	const href = (height: number) => `${resolve('/app/blok')}?n=${height}`;
+	const href = (height: number) => `${resolve('/app/block')}?n=${height}`;
 </script>
 
 {#snippet actions()}
@@ -67,7 +67,7 @@
 
 <Page
 	title={t().block.title(formatInteger(height))}
-	back={resolve('/app/jelajah')}
+	back={resolve('/app/explore')}
 	tab="explore"
 	{actions}
 >

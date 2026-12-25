@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { functionName } from '#lib/abi.ts';
 	import { formatAmount, formatToken, shortId } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { TransactionView } from '#lib/node/types.ts';
@@ -15,13 +16,13 @@
 		if (tx.kind === 'transfer' || tx.value !== '0') return `${formatAmount(tx.value)} KISI`;
 		// A new token belongs to its creator, which is not a payment
 		if (tx.kind === 'call' && tx.tokens.length > 0) return formatToken(tx.tokens[0]);
-		return t().transaction.kinds[tx.kind];
+		return functionName(tx) ?? t().transaction.kinds[tx.kind];
 	});
 </script>
 
 <ExplorerRow
 	title={shortId(tx.id, 4)}
-	href="{resolve('/app/transaksi')}?id={tx.id}"
+	href="{resolve('/app/transaction')}?id={tx.id}"
 	time={tx.time}
 	{amount}
 >

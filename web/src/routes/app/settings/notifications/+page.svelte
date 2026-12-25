@@ -35,7 +35,7 @@
 	/>
 {/snippet}
 
-<Page title={t().notifications.title} back={resolve('/app/setelan')}>
+<Page title={t().notifications.title} back={resolve('/app/settings')}>
 	{#if supported}
 		<Group>
 			<Row

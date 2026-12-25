@@ -119,7 +119,7 @@ export const id = {
 	send: {
 		title: 'Kirim',
 		to: 'Ke',
-		addressPlaceholder: 'Alamat kisi1…',
+		addressPlaceholder: 'Alamat kisi…',
 		contacts: 'Kontak',
 		scan: 'Pindai kode QR',
 		amount: 'Jumlah',
@@ -152,7 +152,7 @@ export const id = {
 		deploy: 'Pasang kontrak',
 		deployNote: 'Hasil kompilasi Foundry, Hardhat, atau Remix',
 		open: 'Buka kontrak lain',
-		addressPlaceholder: 'kisi1… atau 0x…',
+		addressPlaceholder: 'kisi… atau 0x…',
 		yours: 'Kontrak Anda',
 		tokenName: 'Nama token',
 		tokenSymbol: 'Simbol',
@@ -243,6 +243,9 @@ export const id = {
 		input: 'Data',
 		gas: 'Gas terpakai',
 		gasOf: (used: string, limit: string) => `${used} dari ${limit}`,
+		gasStart: 'Dasar',
+		gasSize: (bytes: string) => `Ukuran, ${bytes} byte`,
+		gasContract: 'Kontrak',
 		tip: 'Tip untuk pengusul',
 		maxFee: 'Batas harga gas',
 		bytes: (n: string) => `${n} byte`,
@@ -251,6 +254,37 @@ export const id = {
 		publicKey: 'Kunci publik',
 		signatureNote: 'Tanda tangan post-quantum berukuran 2.420 byte. Itu sebagian besar isi transaksi ini.',
 		keyNote: 'Ini transaksi pertama akun pengirim, jadi kunci publiknya (1.312 byte) ikut dicatat. Kiriman berikutnya lebih kecil dan lebih murah.'
+	},
+	call: {
+		title: 'Panggilan fungsi',
+		decoded: 'Terbaca',
+		raw: 'Mentah',
+		selector: 'Fungsi',
+		noArguments: 'Tanpa isian',
+		known: 'Namanya diambil dari ABI kontrak ini.',
+		guessed: 'Namanya hanya dugaan, karena banyak kontrak punya fungsi ini. Di kontrak ini artinya bisa berbeda.',
+		unknown: 'Perangkat ini belum tahu nama fungsinya. Simpan ABI kontraknya supaya terbaca.'
+	},
+	bench: {
+		title: 'Seberapa cepat perangkat ini?',
+		text: 'Mengukur ML-DSA-44, tanda tangan post-quantum yang dipakai Kisinode. Butuh sekitar 15 detik. Agar hasilnya adil, matikan mode hemat baterai dan biarkan halaman ini terbuka.',
+		start: 'Mulai',
+		again: 'Ulangi',
+		preparing: 'Menyiapkan…',
+		measuring: (n: number, total: number) => `Mengukur ${n} dari ${total}…`,
+		done: 'Selesai.',
+		failed: (reason: string) => `Gagal: ${reason}`,
+		operation: 'Operasi',
+		median: 'Median',
+		note: 'Hasilnya hanya ada di halaman ini dan tidak dikirim ke mana pun.',
+		copy: 'Salin hasil',
+		cannotCopy: 'Tidak bisa menyalin, pilih teks di bawah'
+	},
+	lost: {
+		title: 'Halaman ini tidak ada',
+		text: 'Mungkin tautannya sudah lama atau salah ketik.',
+		home: 'Ke halaman awal',
+		app: 'Buka wallet'
 	},
 	receive: {
 		title: 'Terima',
@@ -550,7 +584,7 @@ export const id = {
 	},
 	errors: {
 		address_invalid: 'Alamat salah ketik atau tidak lengkap.',
-		address_of_other_chain: 'Alamat ini milik blockchain lain. Alamat KISI berawalan kisi1.',
+		address_of_other_chain: 'Alamat ini milik blockchain lain. Alamat KISI berawalan kisi.',
 		bad_amount: 'Jumlahnya tidak bisa dibaca.',
 		no_stakes: 'Staking belum dimulai di jaringan ini.',
 		stake_too_small: 'Jumlah paling kecil adalah 1 KISI.',

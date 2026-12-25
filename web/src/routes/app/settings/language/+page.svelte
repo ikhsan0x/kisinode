@@ -7,7 +7,7 @@
 	import Radio from '#lib/ui/Radio.svelte';
 </script>
 
-<Page title={t().language.title} back={resolve('/app/setelan')}>
+<Page title={t().language.title} back={resolve('/app/settings')}>
 	<Radio
 		title={t().language.app}
 		value={settings.stored.language}

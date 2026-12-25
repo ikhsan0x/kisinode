@@ -62,7 +62,7 @@
 	}
 </script>
 
-<Page title={t().contracts.deploy} back={resolve('/app/kontrak')}>
+<Page title={t().contracts.deploy} back={resolve('/app/contracts')}>
 	<ContractsSoon />
 	<form class="stack" onsubmit={review}>
 		<div>

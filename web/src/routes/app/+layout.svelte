@@ -10,7 +10,7 @@
 
 	let { children }: LayoutProps = $props();
 
-	const onboarding = [resolve('/app/mulai'), resolve('/app/pulihkan')];
+	const onboarding = [resolve('/app/welcome'), resolve('/app/restore')];
 	const atOnboarding = $derived(onboarding.some((path) => page.url.pathname.startsWith(path)));
 	/** Whether the current page fits to what there is. If not, the effect moves on. */
 	const fits = $derived(
@@ -28,7 +28,7 @@
 	});
 
 	$effect(() => {
-		if (app.phase === 'welcome' && !atOnboarding) void goto(resolve('/app/mulai'), { replaceState: true });
+		if (app.phase === 'welcome' && !atOnboarding) void goto(resolve('/app/welcome'), { replaceState: true });
 		if (app.phase === 'ready' && atOnboarding) void goto(resolve('/app'), { replaceState: true });
 	});
 </script>

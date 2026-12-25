@@ -12,7 +12,7 @@
 	const found = latest(() => app.call('transactions', undefined, limit));
 </script>
 
-<Page title={t().explore.latestTransactions} back={resolve('/app/jelajah')} tab="explore">
+<Page title={t().explore.latestTransactions} back={resolve('/app/explore')} tab="explore">
 	{#if found.value?.length}
 		<Group>
 			{#each found.value as tx (tx.id)}

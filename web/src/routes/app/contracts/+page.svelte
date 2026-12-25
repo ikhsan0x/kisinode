@@ -28,7 +28,7 @@
 		event.preventDefault();
 		try {
 			const { address } = await app.call('readAddress', query);
-			await goto(`${resolve('/app/kontrak/pakai')}?a=${address}`);
+			await goto(`${resolve('/app/contracts/use')}?a=${address}`);
 		} catch (error) {
 			failure = explain((error as Error).message);
 		}
@@ -43,13 +43,13 @@
 			icon="coin"
 			label={t().contracts.newToken}
 			note={t().contracts.newTokenNote}
-			href={resolve('/app/kontrak/token')}
+			href={resolve('/app/contracts/token')}
 		/>
 		<Row
 			icon="code"
 			label={t().contracts.deploy}
 			note={t().contracts.deployNote}
-			href={resolve('/app/kontrak/pasang')}
+			href={resolve('/app/contracts/deploy')}
 		/>
 	</Group>
 	<form onsubmit={open}>
@@ -75,7 +75,7 @@
 				<Row
 					label={name}
 					value={name.includes('…') ? undefined : shortAddress(address)}
-					href="{resolve('/app/kontrak/pakai')}?a={address}"
+					href="{resolve('/app/contracts/use')}?a={address}"
 				/>
 			{/each}
 		</Group>

@@ -58,7 +58,7 @@
 	async function send(key: Key) {
 		const id = await app.call('send', key, to, value, input);
 		await onsent?.(id);
-		await goto(`${resolve('/app/transaksi')}?id=${id}`, { replaceState: !returns });
+		await goto(`${resolve('/app/transaction')}?id=${id}`, { replaceState: !returns });
 	}
 </script>
 

@@ -218,6 +218,8 @@ const handlers: Handlers = {
 		await init();
 		storage = await Storage.open();
 		wallet = await storage.wallet();
+		// Older versions wrote addresses in another way
+		if (wallet) [wallet.address] = readAddress(wallet.address);
 		if (wallet) await start(wallet.address);
 		return wallet ? infoOf(wallet) : null;
 	},

@@ -37,12 +37,12 @@
 {/snippet}
 
 {#snippet actions()}
-	<a class="icon-button" href={resolve('/app/setelan')} aria-label={t().common.settings}>
+	<a class="icon-button" href={resolve('/app/settings')} aria-label={t().common.settings}>
 		<Icon name="settings" size={22} />
 	</a>
 {/snippet}
 
-{#snippet aside()}<a class="more" href={resolve('/app/riwayat')}>{t().common.all}</a>{/snippet}
+{#snippet aside()}<a class="more" href={resolve('/app/history')}>{t().common.all}</a>{/snippet}
 
 <Page title={t().tabs.home} tab="home" {header} {actions}>
 	<section>
@@ -72,19 +72,19 @@
 		{#if status?.syncing}
 			<span class="action off"><Icon name="up" size={22} />{t().home.send}</span>
 		{:else}
-			<a class="action primary" href={resolve('/app/kirim')}>
+			<a class="action primary" href={resolve('/app/send')}>
 				<Icon name="up" size={22} />{t().home.send}
 			</a>
 		{/if}
-		<a class="action" href={resolve('/app/terima')}>
+		<a class="action" href={resolve('/app/receive')}>
 			<Icon name="down" size={22} />{t().home.receive}
 		</a>
 		{#if canScan && !status?.syncing}
-			<a class="action" href="{resolve('/app/kirim')}?scan=1">
+			<a class="action" href="{resolve('/app/send')}?scan=1">
 				<Icon name="scan" size={22} />{t().home.scan}
 			</a>
 		{/if}
-		<a class="action" href={resolve('/app/kontrak')}>
+		<a class="action" href={resolve('/app/contracts')}>
 			<Icon name="code" size={22} />{t().contracts.contract}
 		</a>
 	</nav>
@@ -141,7 +141,7 @@
 
 	{#if app.storageFailed}<Note>{t().home.storageFailed}</Note>{/if}
 	{#if app.passkey?.holdsWallet && !settings.stored.wordsSeen}
-		<a class="card backup" href={resolve('/app/setelan/kata')}>
+		<a class="card backup" href={resolve('/app/settings/phrase')}>
 			<Icon name="key" />
 			<span>
 				<b>{t().passkey.backupTitle}</b>
@@ -166,7 +166,7 @@
 					{t().home.freeCoins}
 				</a>
 			{:else}
-				<a class="button" href={resolve('/app/terima')}>{t().home.emptyAction}</a>
+				<a class="button" href={resolve('/app/receive')}>{t().home.emptyAction}</a>
 			{/if}
 		</section>
 	{/if}

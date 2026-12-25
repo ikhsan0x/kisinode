@@ -14,7 +14,7 @@
 	const repository = 'https://github.com/ikhsan0x/kisinode';
 </script>
 
-<Page title={t().about.title} back={resolve('/app/setelan')}>
+<Page title={t().about.title} back={resolve('/app/settings')}>
 	<section>
 		<img src={logo} alt="" width="84" height="84" />
 		<p class="name">Kisinode</p>

@@ -34,7 +34,7 @@
 
 	async function send(key: Key) {
 		const id = await app.call('stake', key, request);
-		await goto(`${resolve('/app/transaksi')}?id=${id}`);
+		await goto(`${resolve('/app/transaction')}?id=${id}`);
 	}
 </script>
 

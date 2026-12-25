@@ -53,7 +53,7 @@
 	</button>
 {/snippet}
 
-<Page title={t().contacts.title} back={resolve('/app/setelan')} {actions}>
+<Page title={t().contacts.title} back={resolve('/app/settings')} {actions}>
 	{#if contacts.length > 0}
 		<input
 			class="field"
@@ -65,7 +65,7 @@
 		<Group>
 			{#each shown as contact (contact.address)}
 				<div class="contact">
-					<a href="{resolve('/app/kirim')}?to={contact.address}">
+					<a href="{resolve('/app/send')}?to={contact.address}">
 						<span class="initial" aria-hidden="true">{[...contact.name][0].toUpperCase()}</span>
 						<span class="name">{contact.name}</span>
 						<span class="mono muted">{shortAddress(contact.address)}</span>
@@ -103,7 +103,7 @@
 					autocomplete="off"
 					autocapitalize="off"
 					spellcheck="false"
-					placeholder="kisi1…"
+					placeholder="kisi…"
 					bind:value={address}
 				/>
 				{#if failure}<p class="error" role="alert">{failure}</p>{/if}

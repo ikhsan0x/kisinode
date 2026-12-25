@@ -90,8 +90,11 @@ export function parseAmount(text: string): string | null {
 }
 
 export function shortAddress(address: string): string {
-	return `${address.slice(0, 9)}…${address.slice(-4)}`;
+	return `${address.slice(0, 8)}…${address.slice(-4)}`;
 }
+
+/** New tokens come from address 0, which nobody owns. */
+export const isNobody = (address: string) => address === 'kisi1111111111111111111111111114nidxc';
 
 /** Name of a contact, or a short address. */
 export function nameOf(address: string): string {
@@ -131,7 +134,7 @@ export function formatAgo(time: number, now: number): string {
 	return now - time < 1 ? t().common.now : t().common.ago(formatDuration(now - time));
 }
 
-/** `kisi:kisi1...?amount=1.5`, as in the QR codes of this app. */
+/** `kisi:kisiHBMN...?amount=1.5`, as in the QR codes of this app. */
 export function paymentLink(address: string, amount: string | null): string {
 	return amount ? `kisi:${address}?amount=${amount}` : address;
 }

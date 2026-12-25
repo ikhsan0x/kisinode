@@ -113,7 +113,7 @@
 			<Row
 				icon="code"
 				label={t().token.contract}
-				href="{resolve('/app/kontrak/pakai')}?a={address}"
+				href="{resolve('/app/contracts/use')}?a={address}"
 			/>
 		</Group>
 		<Note>{t().token.note}</Note>

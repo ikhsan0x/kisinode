@@ -7,18 +7,18 @@
 	<title>Kisinode</title>
 	<meta
 		name="description"
-		content="Blockchain post-quantum untuk edukasi, dengan node di browser dan ponsel."
+		content="Post-quantum blockchain for education, with nodes in browsers and phones."
 	/>
 </svelte:head>
 
 <main class="prose">
 	<img src={logo} alt="" width="120" height="120" />
 	<h1>Kisinode</h1>
-	<p lang="en">Post-quantum blockchain in your hand</p>
+	<p>Post-quantum blockchain in your hand</p>
 	<p>
-		Blockchain untuk belajar. Browser Anda ikut menjadi node: ia memeriksa setiap blok sendiri dan
-		meneruskannya ke browser lain. Koinnya hanya untuk uji coba dan tidak bernilai uang.
+		A blockchain for learning. Your browser becomes a node: it checks every block itself and passes
+		it on to other browsers. The coins are only for testing and have no value.
 	</p>
-	<p><a class="button" href={resolve('/app')}>Buka Kisinode</a></p>
-	<p><a href={resolve('/bench')}>Ukur kecepatan perangkat ini</a></p>
+	<p><a class="button" href={resolve('/app')}>Open Kisinode</a></p>
+	<p><a href={resolve('/bench')}>Measure this device</a></p>
 </main>

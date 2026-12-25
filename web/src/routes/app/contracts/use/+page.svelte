@@ -47,7 +47,7 @@
 	}
 </script>
 
-<Page title={name ?? t().contracts.contract} back={resolve('/app/kontrak')}>
+<Page title={name ?? t().contracts.contract} back={resolve('/app/contracts')}>
 	{#if account.value === null}
 		<p class="muted">{t().errors.address_invalid}</p>
 	{:else if account.value && account.value.codeBytes === null}
