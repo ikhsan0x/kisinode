@@ -56,6 +56,8 @@ jobs:
           cargo test --locked -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
         env:
           WASM_BINDGEN_USE_BROWSER: 1
+          # Seconds for all tests of one file. The simulations take about 20
+          WASM_BINDGEN_TEST_TIMEOUT: 120
       - run: bun install --frozen-lockfile
         working-directory: web
       - run: bun run wasm
