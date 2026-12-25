@@ -18,12 +18,14 @@
 		submit: string;
 		request: StakeRequest;
 		onclose: () => void;
+		/** Replaces the page of the transaction. */
+		onsent?: () => void;
 		/** Rows for the user to check. */
 		facts?: Snippet;
 		children?: Snippet;
 	}
 
-	let { title, submit, request, onclose, facts, children }: Props = $props();
+	let { title, submit, request, onclose, onsent, facts, children }: Props = $props();
 
 	/** Fails with a text for the user. */
 	async function ask(wanted: StakeRequest): Promise<string> {
@@ -34,7 +36,8 @@
 
 	async function send(key: Key) {
 		const id = await app.call('stake', key, request);
-		await goto(`${resolve('/app/transaction')}?id=${id}`);
+		if (onsent) onsent();
+		else await goto(`${resolve('/app/transaction')}?id=${id}`);
 	}
 </script>
 

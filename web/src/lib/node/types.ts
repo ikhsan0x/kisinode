@@ -46,10 +46,35 @@ export interface Status {
 	/** Share of the fees that does not go to the proposer. */
 	communityPercent: number;
 	address: string;
+	/** Missing if this wallet does not belong to a validator. */
+	validator: ValidatorStatus | null;
 	balance: string;
 	available: string;
 	transferFee: string;
 	maxTransfer: string;
+}
+
+/** The validator of this wallet. Times are Unix times in seconds. */
+export interface ValidatorStatus {
+	stake: string;
+	/** Whether the stake is large enough to be elected. */
+	enough: boolean;
+	commission: number;
+	/** Has cheated, and can never vote again. */
+	banned: boolean;
+	/** Whether it decides on the next block. It may run on another device. */
+	elected: boolean;
+	/** What this device does for it. `missed` is the same as `off`, but the others
+	 * still count on its votes. `waits` until it is elected. */
+	state: 'off' | 'missed' | 'waits' | 'votes' | 'leaving';
+	/** Whether it will belong to the validators of the next period. */
+	checkedIn: boolean;
+	/** If it is leaving: nobody needs it anymore from then on. */
+	freeFrom: number | null;
+	/** The next validators are elected then. */
+	nextPeriod: number;
+	/** Why it stopped, if it did since the page was loaded. */
+	ended: 'safely' | 'early' | 'other_device' | 'storage' | null;
 }
 
 export interface BlockView {
@@ -292,6 +317,8 @@ export interface StakedView {
 export type StakeRequest =
 	| { delegate: [validator: string, amount: string][] }
 	| { undelegate: [validator: string, amount: string | null] }
+	/** Becomes a validator that keeps this percentage of the rewards. */
+	| { register: [commission: number, amount: string] }
 	| 'withdraw';
 
 /** What the page can ask the worker to do. Every call may fail with a code. */
@@ -337,6 +364,12 @@ export interface NodeApi {
 	transactions(address: string | undefined, limit: number): TransactionView[];
 	activity(minutes: number): ActivityView;
 	validators(): ValidatorView[];
+	/** Votes with the key of this wallet, until the page is closed. */
+	startValidator(key: Key): void;
+	/** Leaves the network properly, which takes up to two hours. `false` stays. */
+	leaveValidator(leave: boolean): void;
+	/** Stops at once. */
+	stopValidator(): void;
 
 	connected(peer: number, outgoing: boolean): void;
 	received(peer: number, message: Uint8Array): void;
@@ -359,6 +392,8 @@ export type WorkerEvent =
 	| { type: 'drop'; peer: number; reason: string }
 	/** `slots` has one letter per slot, see `WebNode::slots`. */
 	| { type: 'state'; status: Status; slots: string; history?: TransactionView[] }
+	/** All connections have to start again, because the node has changed its role. */
+	| { type: 'reconnect' }
 	/** The disk no longer accepts data. The node goes on in memory. */
 	| { type: 'storage-failed' }
 	| { type: 'crashed'; code: string };

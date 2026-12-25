@@ -1,6 +1,6 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|landing]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|validator|landing]
 // The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -853,6 +853,133 @@ async function checkLanding(browser, site) {
 	}
 }
 
+/** A validator that lives in a browser. Every block here needs its vote, so the chain
+ * itself proves that it works. */
+async function checkValidator(browser, site) {
+	cli('init', 'val', '--wallet', 'v0.kisi', '--slot-seconds', '1');
+	const staking = {
+		period_slots: 12,
+		max_validators: 4,
+		min_stake: '100',
+		unbonding_periods: 1,
+		min_total_stake: '1000',
+		min_validators: 3,
+		faucet: null
+	};
+	const upgrades = [{ slot: 3, staking }];
+	const json = readFileSync(join(dir, 'val/genesis.json'), 'utf8');
+	writeFileSync(join(dir, 'val.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const second = /kisi\w{33}/.exec(cli('wallet', 'create', 'val2.kisi'))[0];
+	mkdirSync(join(dir, 'val2'));
+	writeFileSync(join(dir, 'val2/genesis.json'), json);
+	for (const name of ['val', 'val2']) {
+		writeFileSync(join(dir, name, 'upgrades.json'), JSON.stringify(upgrades));
+	}
+	const { api, url } = await startNode('val', []);
+	const other = await startNode('val2', [url]);
+	const first = /kisi\w{33}/.exec(cli('wallet', 'show', 'v0.kisi', '--node', api))[0];
+	const network = {
+		genesis: JSON.parse(json),
+		upgrades,
+		nodes: [url, other.url],
+		iceServers: []
+	};
+	const indah = await Person.open(browser, site, 'Indah', network);
+	const { page } = indah;
+	page.on('dialog', (question) => question.accept());
+	await indah.createWallet();
+	const pay = (to, amount) => cli('wallet', 'send', 'v0.kisi', to, amount, '--node', api);
+	pay(second, '2000');
+	pay(indah.address, '1500');
+	cli('stake', 'register', 'val2.kisi', '1000', '--commission', '10', '--node', api);
+	cli('stake', 'delegate', 'v0.kisi', '1000', first, '--node', api);
+	await indah.balance('1,500');
+
+	const dialog = page.getByRole('dialog');
+	const card = page.getByTestId('validator');
+	const state = (name) => page.locator(`[data-testid=validator][data-state=${name}]`).waitFor({ timeout: 60_000 });
+	const unlock = async (person, text) => {
+		await person.page.getByRole('dialog').getByLabel('Password').fill(PASSWORD);
+		await person.page.getByRole('dialog').getByRole('button', { name: text, exact: true }).click();
+	};
+	await indah.open('validator');
+	await page.getByRole('link', { name: /^Run a validator/ }).click();
+	await page.getByLabel('Own stake').fill('1495');
+	await page.getByText(/^You need 100 KISI for the stake and 10 KISI/).waitFor();
+	await page.getByLabel('Own stake').fill('99');
+	await page.getByText('A validator needs at least 100 KISI.').waitFor();
+	await page.getByLabel('Own stake').fill('1000');
+	await indah.picture('validator-register');
+	await indah.button('Register').click();
+	await dialog.getByLabel('Password').waitFor();
+	await indah.picture('validator-register-check');
+	await unlock(indah, 'Register now');
+	await state('off');
+	await indah.picture('validator-off');
+	await indah.button('Start').click();
+	await indah.picture('validator-start');
+	await dialog.getByLabel('Password').fill('not the password');
+	await dialog.getByRole('button', { name: 'Start', exact: true }).click();
+	await dialog.getByText('Wrong password.').waitFor();
+	await unlock(indah, 'Start');
+	await state('waits');
+	await indah.picture('validator-waits');
+	await state('votes');
+	await page.getByRole('heading', { name: 'Active' }).waitFor();
+	await indah.picture('validator-votes');
+
+	// The three have the same stake, so nothing is final without the browser
+	const height = async () => (await (await fetch(`${api}/status`)).json()).height;
+	const before = await height();
+	pay(second, '1');
+	assert.ok((await height()) > before);
+	const { signers, proposer } = await (await fetch(`${api}/blocks/latest`)).json();
+	assert.ok([...signers, proposer].includes(indah.address), 'its vote is missing');
+	await page.getByText('Last seen in block').waitFor();
+
+	// The tab is loaded again. Everybody waits, until the wallet is unlocked
+	await page.reload();
+	await indah.open('');
+	await page.getByRole('link', { name: 'Validator Stopped, but still expected' }).click();
+	await state('missed');
+	await indah.picture('validator-missed');
+	const waiting = start(kisinode, ['wallet', 'send', 'v0.kisi', second, '2', '--node', api], /in block/, { cwd: dir });
+	const stuck = await height();
+	await new Promise((resolve) => setTimeout(resolve, 3_000));
+	assert.equal(await height(), stuck);
+	await indah.button('Start').click();
+	await unlock(indah, 'Start');
+	await state('votes');
+	await waiting;
+
+	// The same wallet on a phone gives up, and the first one goes on
+	const phone = await Person.open(browser, site, 'Phone', network);
+	await phone.restoreWallet(indah.words);
+	await phone.open('validator/run');
+	await phone.button('Start').click();
+	await unlock(phone, 'Start');
+	await phone.page.getByText(/^Another device runs this validator/).waitFor({ timeout: 40_000 });
+	await phone.picture('validator-other-device');
+	await phone.page.context().close();
+	assert.equal(await card.getAttribute('data-state'), 'votes');
+
+	// It leaves without anybody noticing, once the others have enough stake
+	cli('stake', 'delegate', 'v0.kisi', '3000', first, '--node', api);
+	await indah.button('Stop').click();
+	await indah.picture('validator-stop');
+	await dialog.getByRole('button', { name: 'Stop properly' }).click();
+	await state('leaving');
+	await indah.picture('validator-leaving');
+	await page.getByRole('heading', { name: 'Safe to close' }).waitFor({ timeout: 60_000 });
+	await indah.picture('validator-safe');
+	const last = await height();
+	pay(second, '3');
+	assert.ok((await height()) > last);
+	assert.deepEqual(await page.evaluate(() => navigator.storage && indexedDB.databases().then((all) => all.length)), 1);
+	await indah.checkLayout(['validator/run', 'validator', ''], 'validator');
+	await page.context().close();
+}
+
 /** Every page of the app, with things that exist. */
 const PAGES = [
 	'', 'send', 'receive', 'history', 'transaction?id=ID', 'map', 'node', 'explore', 'block?n=2',
@@ -944,6 +1071,7 @@ async function main() {
 	try {
 		if (process.argv[4] === 'contracts') return await checkContracts(browser, site);
 		if (process.argv[4] === 'stakes') return await checkStakes(browser, site);
+		if (process.argv[4] === 'validator') return await checkValidator(browser, site);
 		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
 		await ani.button('Create with 24 words').waitFor();
@@ -1030,6 +1158,9 @@ async function main() {
 
 		await checkStakes(browser, site);
 		log('people delegate stake, earn rewards, and get their money back');
+
+		await checkValidator(browser, site);
+		log('a browser is a validator, and leaves without a trace');
 
 		await checkLanding(browser, site);
 		log('the landing page explains itself in both languages');

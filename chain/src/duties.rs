@@ -8,7 +8,7 @@ use kisi_core::{
     staking::{DoubleVote, StakeAction},
 };
 
-use crate::{Node, Storage, SubmitError, transfer::transaction_len};
+use crate::{Node, Storage, SubmitError, round::Guard, transfer::transaction_len};
 
 /// Proofs that wait to be reported. A validator can only be punished once.
 const MAX_PROOFS: usize = 32;
@@ -22,15 +22,24 @@ impl<S: Storage> Node<S> {
         };
         // Everybody has the second half of a period, so that nobody who starts one
         // finds that the others were too late
-        let time_to_check_in = slot % rules.period_slots >= rules.period_slots / 2;
-        match &mut self.signer {
-            Some(signer) if signer.last_duty < slot => signer.last_duty = slot,
-            _ => return Ok(()),
+        let period = rules.period_slots;
+        let mut from = period / 2;
+        if self.is_newcomer() {
+            // The device that votes already goes first, and keeps its place
+            from += period / 8;
         }
+        let time_to_check_in = slot % period >= from;
+        let leaving = match &mut self.signer {
+            Some(signer) if signer.last_duty < slot => {
+                signer.last_duty = slot;
+                signer.leaving
+            }
+            _ => return Ok(()),
+        };
         for proof in std::mem::take(&mut self.proofs) {
             self.send_own(StakeAction::Report(Box::new(proof)))?;
         }
-        if time_to_check_in {
+        if time_to_check_in && !leaving {
             self.send_own(StakeAction::CheckIn)?;
         }
         Ok(())
@@ -58,6 +67,7 @@ impl<S: Storage> Node<S> {
             Err(ApplyError::Storage(error)) => return Err(error),
             Err(_) => return Ok(()),
         }
+        let is_check_in = action == StakeAction::CheckIn;
         let action = Action::Stake(action);
         let pending = self.pending(sender)?;
         // The account may have got another key since
@@ -67,21 +77,33 @@ impl<S: Storage> Node<S> {
         }
         let first = pending.key.is_none();
         let len = transaction_len(&action, first);
+        let gas = required_gas(self.spec.rules_at(slot), &action, len);
+        let chain_id = self.genesis().chain_id;
+        let Some(signer) = &mut self.signer else {
+            return Ok(());
+        };
+        let slack = match signer.guard {
+            Guard::Listening(_) => 0,
+            // Two devices must never send the same transaction, or both would believe
+            // that it was their own which came into a block
+            Guard::Claim => {
+                let random = signer.randomness();
+                u64::from(u32::from_le_bytes([random[0], random[1], random[2], 0]))
+            }
+        };
         let body = TransactionBody {
-            chain_id: self.genesis().chain_id,
+            chain_id,
             nonce: pending.next_nonce,
             sender,
-            gas_limit: required_gas(self.spec.rules_at(slot), &action, len),
+            gas_limit: gas + slack,
             max_fee_per_gas: Amount::ZERO,
             max_tip_per_gas: Amount::ZERO,
             action,
         };
-        let Some(signer) = &mut self.signer else {
-            return Ok(());
-        };
         let randomness = signer.randomness();
         let tx = Transaction::sign(body, &signer.key, first, &randomness);
         match self.submit(tx) {
+            Ok(id) if is_check_in => self.claim_check_in(id),
             Err(SubmitError::Storage(error)) => Err(error),
             // Tries again in the next slot
             _ => Ok(()),

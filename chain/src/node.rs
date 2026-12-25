@@ -17,6 +17,7 @@ use kisi_net::Message;
 
 use crate::{
     Fault, Storage,
+    claim::{self, Claim},
     mempool::{Mempool, Pending, PoolError},
     round::{Round, Signer},
 };
@@ -31,6 +32,8 @@ pub struct Node<S> {
     pub(crate) round: Round,
     /// Set if this node is a validator.
     pub(crate) signer: Option<Signer>,
+    /// Set if it ever was one that votes carefully.
+    pub(crate) claim: Option<Claim>,
     /// Own votes and proposals that the network has to send.
     pub(crate) outbox: Vec<Message>,
     pub(crate) faults: Vec<Fault>,
@@ -84,6 +87,7 @@ impl<S: Storage> Node<S> {
             }
         };
         let validators = validators_after(&spec, &tip, &store)?;
+        let claim = claim::read(store.claim()?);
         Ok(Self {
             round: Round::new(validators, None, tip.slot, Memory::default()),
             spec,
@@ -91,6 +95,7 @@ impl<S: Storage> Node<S> {
             tip,
             mempool: Mempool::default(),
             signer: None,
+            claim,
             outbox: Vec::new(),
             faults: Vec::new(),
             proofs: Vec::new(),
@@ -292,7 +297,9 @@ impl<S: Storage> Node<S> {
     ) -> Result<()> {
         self.store.append(block, certificate, result)?;
         self.tip = block.header.clone();
-        self.start_round()?;
+        let validators = validators_after(&self.spec, &self.tip, &self.store)?;
+        self.follow_claim(block, &validators)?;
+        self.start_round(validators);
         for tx in &block.transactions {
             self.mempool.advance(tx.body.sender, tx.body.nonce + 1);
         }

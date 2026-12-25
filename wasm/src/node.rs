@@ -3,8 +3,8 @@ use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
 use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
-    ChainView, Fee, Node, OwnTransaction, PoolError, Position, RecentStore, Storage, SubmitError,
-    Token, TokenTransfer,
+    ChainView, Duty, Fault, Fee, Node, OwnTransaction, PoolError, Position, RecentStore, Storage,
+    SubmitError, Token, TokenTransfer,
     explorer::{BlockSummary, Explorer, gas_price, kind, paid_fee, receiver, signers},
     genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas, unhex,
     unhex_vec,
@@ -59,6 +59,21 @@ pub struct WebNode {
     slots: Option<(SlotsInput, String)>,
     /// Descriptions of tokens, which never change. `None` if it is not a token.
     tokens: RefCell<BTreeMap<Address, Option<Token>>>,
+    /// Why it is no longer a validator, if it was one since the page was loaded.
+    ended: Option<Ended>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Ended {
+    /// It left, and nobody waits for its votes anymore.
+    Safely,
+    /// The user did not want to wait for that.
+    Early,
+    /// Another device votes with the same wallet.
+    OtherDevice,
+    /// The disk no longer accepts data.
+    Storage,
 }
 
 /// Everything that `slots` depends on.
@@ -68,6 +83,41 @@ struct SlotsInput {
     current: u64,
     height: u64,
     syncing: bool,
+}
+
+/// The validator of this wallet.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidatorStatus {
+    stake: String,
+    /// Whether the stake is large enough to be elected.
+    enough: bool,
+    commission: u8,
+    /// Has cheated, and can never vote again.
+    banned: bool,
+    /// Whether it decides on the next block. It may run on another device.
+    elected: bool,
+    state: ValidatorState,
+    /// Whether it will belong to the validators of the next period.
+    checked_in: bool,
+    /// Unix time from which on nobody needs it anymore, if it is leaving.
+    free_from: Option<u64>,
+    /// Unix time at which the next validators are elected.
+    next_period: u64,
+    ended: Option<Ended>,
+}
+
+/// What this node does for the validator.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ValidatorState {
+    Off,
+    /// The same, but the others still count on its votes.
+    Missed,
+    /// Runs, but has to be elected first.
+    Waits,
+    Votes,
+    Leaving,
 }
 
 #[derive(Serialize)]
@@ -110,6 +160,7 @@ struct Status {
     /// Share of the fees that does not go to the proposer.
     community_percent: u8,
     address: String,
+    validator: Option<ValidatorStatus>,
     balance: String,
     /// Balance minus everything that waiting transactions may take.
     available: String,
@@ -384,6 +435,8 @@ enum StakeRequest {
     /// Everything without an amount.
     Undelegate(String, Option<String>),
     Withdraw,
+    /// Percent of the rewards to keep, and the own stake.
+    Register(u8, String),
 }
 
 /// Where a transaction was included, and what it did there.
@@ -440,7 +493,57 @@ impl WebNode {
             address,
             slots: None,
             tokens: RefCell::default(),
+            ended: None,
         })
+    }
+
+    /// Makes this node a validator with the key of the wallet. From then on, no
+    /// message may leave the device before the changes of the same step are on the
+    /// disk. All peers have to connect again, because they only send votes to nodes
+    /// that have asked for them. Needs 48 random bytes.
+    #[wasm_bindgen(js_name = startValidator)]
+    pub fn start_validator(
+        &mut self,
+        vault: &[u8],
+        password: String,
+        random: &[u8],
+        unix: f64,
+    ) -> Result<(), JsError> {
+        let (seed, id) = random.split_at_checked(32).unwrap_or_default();
+        let (seed, id) = (exactly(seed)?, exactly(id)?);
+        let phrase = wallet::open(vault, password)?;
+        let ledger = self.node.ledger();
+        let key = ledger.public_key(self.address).map_err(storage_error)?;
+        let key = self.account_with(&phrase, key.as_ref())?.into_key();
+        self.node
+            .vote_carefully(key, seed)
+            .map_err(|_| fail("damaged_votes"))?;
+        self.ended = None;
+        self.introduce_again(id, true, unix);
+        Ok(())
+    }
+
+    /// Ends in one of two ways: by itself once nobody needs the validator anymore, or
+    /// at once with [`WebNode::stop_validator`]. `false` changes its mind.
+    #[wasm_bindgen(js_name = leaveValidator)]
+    pub fn leave_validator(&mut self, leave: bool) {
+        if leave {
+            self.node.leave();
+        } else {
+            self.node.stay();
+        }
+    }
+
+    /// Forgets the key. `broken` tells that the disk is the reason.
+    #[wasm_bindgen(js_name = stopValidator)]
+    pub fn stop_validator(&mut self, broken: bool) -> Result<(), JsError> {
+        self.end(if broken { Ended::Storage } else { Ended::Early })
+    }
+
+    /// Whether this node has the key of a validator.
+    #[wasm_bindgen(js_name = isValidator)]
+    pub fn is_validator(&self) -> Result<bool, JsError> {
+        Ok(self.node.duty().map_err(storage_error)?.is_some())
     }
 
     /// Everything to write since the last call, as an array of `[key, value]`. A
@@ -488,7 +591,14 @@ impl WebNode {
     }
 
     pub fn tick(&mut self, now: f64, unix: f64) -> Result<Array, JsError> {
-        self.step(unix, |engine, chain| engine.tick(chain, now as u64))
+        let output = self.step(unix, |engine, chain| engine.tick(chain, now as u64))?;
+        let duty = self.node.duty().map_err(storage_error)?;
+        // Without the newest block, it cannot know whether somebody needs it
+        let up_to_date = self.engine.peer_count() > 0 && !self.is_syncing();
+        if up_to_date && duty.is_some_and(|duty| duty.leaving && duty.is_free()) {
+            self.end(Ended::Safely)?;
+        }
+        Ok(output)
     }
 
     /// Signs and queues a transaction, and returns its id. The next step spreads it.
@@ -527,15 +637,22 @@ impl WebNode {
         self.check_balance(&action)?;
         let (node, pending) = (&self.node, self.pending()?);
         let sender = (self.address, pending.key.as_ref());
-        check_stake(
+        let checked = check_stake(
             node.spec(),
             node.tip(),
             node.store(),
             node.next_slot(),
             sender,
             stake,
-        )
-        .map_err(|error| submit_error(error.into()))?;
+        );
+        match checked.map_err(SubmitError::from) {
+            Ok(()) => {}
+            // The chain learns the key of an account from its first transaction, which
+            // may be this one
+            Err(SubmitError::Invalid(InvalidTransaction::Stake(StakeError::KeyReplaced)))
+                if pending.key.is_none() => {}
+            Err(error) => return Err(submit_error(error)),
+        }
         let gas = node.gas_for(self.address, &action, pending.key.is_none());
         let gas = gas.map_err(call_error)?.map_err(|_| fail("refused"))?;
         json(
@@ -708,6 +825,7 @@ impl WebNode {
             gas_limit: rules.gas_limit,
             community_percent: rules.community_percent,
             address: self.address.to_string(),
+            validator: self.validator_status().map_err(storage_error)?,
             balance: balance.to_string(),
             available: available.to_string(),
             transfer_fee: price.checked_mul(gas).unwrap_or(highest_fee).to_string(),
@@ -953,7 +1071,65 @@ impl WebNode {
     ) -> Result<Array, JsError> {
         let mut chain = ChainView::at(&mut self.node, (unix / 1_000.0) as u64);
         let output = action(&mut self.engine, &mut chain).map_err(storage_error)?;
+        if self.node.take_faults().contains(&Fault::SameKey) {
+            self.end(Ended::OtherDevice)?;
+        }
         Ok(output.into_iter().map(output_to_js).collect())
+    }
+
+    fn end(&mut self, reason: Ended) -> Result<(), JsError> {
+        self.ended = Some(reason);
+        self.node.stop_voting().map_err(storage_error)
+    }
+
+    fn introduce_again(&mut self, id: [u8; 16], votes: bool, unix: f64) {
+        let chain = ChainView::at(&mut self.node, (unix / 1_000.0) as u64);
+        self.engine = Engine::new(id, votes, &chain);
+    }
+
+    /// `None` if this wallet does not belong to a validator.
+    fn validator_status(&self) -> anyhow::Result<Option<ValidatorStatus>> {
+        let ledger = self.node.ledger();
+        let Some(validator) = ledger.validator(self.address)? else {
+            return Ok(None);
+        };
+        let Some(stakes) = self.node.stakes()? else {
+            return Ok(None);
+        };
+        let mut listed = stakes.validators.iter();
+        let own = listed.find(|other| other.address == self.address);
+        if own.is_none() && !validator.banned {
+            return Ok(None);
+        }
+        let stake = validator.stake.money;
+        let duty = self.node.duty()?;
+        let leaving = duty.filter(|duty| duty.leaving);
+        let genesis = self.node.genesis();
+        Ok(Some(ValidatorStatus {
+            stake: stake.to_string(),
+            enough: stake >= stakes.min_stake,
+            commission: validator.commission,
+            banned: validator.banned,
+            elected: own.is_some_and(|own| own.votes > 0),
+            state: match duty {
+                None if self.node.is_missed()? => ValidatorState::Missed,
+                None => ValidatorState::Off,
+                Some(Duty { leaving: true, .. }) => ValidatorState::Leaving,
+                Some(Duty { votes: true, .. }) => ValidatorState::Votes,
+                Some(_) => ValidatorState::Waits,
+            },
+            checked_in: duty.is_some_and(|duty| duty.checked_in),
+            free_from: leaving.map(|duty| {
+                let more = if duty.checked_in {
+                    stakes.period_slots
+                } else {
+                    0
+                };
+                genesis.slot_time(stakes.next_period + more)
+            }),
+            next_period: genesis.slot_time(stakes.next_period),
+            ended: self.ended,
+        }))
     }
 
     fn read_slots(&self, input: SlotsInput) -> String {
@@ -1297,6 +1473,10 @@ fn read_stake(request: &str) -> Result<Action, JsError> {
             amount: value.map(amount).transpose()?,
         },
         StakeRequest::Withdraw => StakeAction::Withdraw,
+        StakeRequest::Register(commission, value) => StakeAction::Register {
+            commission,
+            amount: amount(value)?,
+        },
     }))
 }
 
@@ -1366,6 +1546,10 @@ fn submit_error(error: SubmitError) -> JsError {
             StakeError::UnknownValidator => "unknown_validator",
             StakeError::NotDelegated => "not_delegated",
             StakeError::NothingToWithdraw => "nothing_to_withdraw",
+            StakeError::AlreadyValidator => "already_validator",
+            StakeError::StakeTooLow => "stake_too_low",
+            StakeError::ListFull => "validators_full",
+            StakeError::KeyReplaced => "key_replaced",
             _ => "rejected",
         },
         SubmitError::Pool(PoolError::TooManyFromSender) => "too_many_waiting",

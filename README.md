@@ -47,7 +47,7 @@ kisinode stake withdraw mine.kisi kisi...   # can be claimed after 7 days
 kisinode stake claim mine.kisi
 ```
 
-A validator needs a PC or a server that is always on, and a stake of 1,000 KISI:
+A validator needs a stake of 1,000 KISI and a device that is always on. The web app can be one, under *Explore, Validators, Run a validator*. On a PC or a server:
 
 ```bash
 kisinode join --wallet validator.kisi       # leave it running

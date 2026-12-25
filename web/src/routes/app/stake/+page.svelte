@@ -64,7 +64,7 @@
 	{/if}
 
 	{#if ready.length > 0}
-		<button class="button second" type="button" onclick={() => (withdrawing = true)}>
+		<button class="button quiet" type="button" onclick={() => (withdrawing = true)}>
 			{t().stake.withdraw(formatAmount(readySum))}
 		</button>
 	{/if}

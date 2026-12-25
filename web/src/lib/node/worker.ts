@@ -54,10 +54,24 @@ function codeOf(error: unknown): string {
 	return /^[a-z_]+(:\d+)?$/.test(message) ? message : 'unexpected';
 }
 
+/** Tells the page what to send. */
+function carryOut(output: Output): void {
+	for (const [peer, what] of output) {
+		if (typeof what === 'string') post({ type: 'drop', peer, reason: what });
+		else post({ type: 'send', peer, message: what }, [what.buffer]);
+	}
+}
+
 // --- Storage ----------------------------------------------------------------
 
 let writing: Promise<void> | undefined;
 let writable = true;
+/** Whether this node is a validator. If it forgot a vote that others have seen, it
+ * could vote against itself, and lose a part of the stake. So nothing leaves the
+ * device before everything that came before it is on the disk. */
+let careful = false;
+/** What waits for that. */
+let held: Output = [];
 
 /** Writes until nothing is left. Changes that pile up meanwhile go together. */
 function save(): Promise<void> {
@@ -71,14 +85,20 @@ async function write(): Promise<void> {
 	try {
 		while (node && writable) {
 			const changes = node.takeChanges() as Entry[];
+			const output = held;
+			held = [];
+			if (changes.length > 0) await storage.writeChain(changes, careful);
+			carryOut(output);
 			if (changes.length === 0) return;
-			await storage.writeChain(changes);
 		}
 	} catch (error) {
 		// Later changes would not fit to what is on the disk, so stop for good.
 		// What it holds is older, but complete
 		console.error(error);
 		writable = false;
+		if (careful) node?.stopValidator(true);
+		careful = false;
+		held = [];
 		post({ type: 'storage-failed' });
 	}
 }
@@ -106,15 +126,16 @@ function stop(): void {
 	node = undefined;
 	lastState = '';
 	lastHistory = -1;
+	careful = false;
+	held = [];
 }
 
 function step(action: (node: WebNode, now: number, unix: number) => unknown[]): void {
 	if (!node) return;
 	try {
-		for (const [peer, what] of action(node, performance.now(), Date.now()) as Output) {
-			if (typeof what === 'string') post({ type: 'drop', peer, reason: what });
-			else post({ type: 'send', peer, message: what }, [what.buffer]);
-		}
+		const output = action(node, performance.now(), Date.now()) as Output;
+		if (careful) held.push(...output);
+		else carryOut(output);
 	} catch (error) {
 		console.error(error);
 		stop();
@@ -204,6 +225,14 @@ async function sent(id: string): Promise<string> {
 	return id;
 }
 
+/** Lets everybody know whether this node wants votes. */
+async function changeRole(change: (node: WebNode) => void): Promise<void> {
+	change(running());
+	tick();
+	while (writing) await writing;
+	post({ type: 'reconnect' });
+}
+
 const plain = (hex: string) => hex.replace(/^0x/, '');
 
 type Handlers = {
@@ -271,6 +300,21 @@ const handlers: Handlers = {
 	transactions: (address, limit) => JSON.parse(running().transactions(address, limit)),
 	activity: (minutes) => JSON.parse(running().activity(minutes, Date.now())),
 	validators: () => JSON.parse(running().validators(Date.now())),
+
+	async startValidator(key) {
+		if (!writable) throw new Error('storage');
+		careful = true;
+		try {
+			await changeRole((node) =>
+				node.startValidator(vault(), passwordOf(key), random(48), Date.now())
+			);
+		} catch (error) {
+			careful = running().isValidator();
+			throw error;
+		}
+	},
+	leaveValidator: (leave) => running().leaveValidator(leave),
+	stopValidator: () => running().stopValidator(false),
 
 	connected: (peer, outgoing) =>
 		step((node, now, unix) => node.connected(peer, outgoing, now, unix)),

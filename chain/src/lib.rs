@@ -5,6 +5,7 @@
 //! crate reads no clock and no random numbers, and opens no files.
 
 mod address;
+mod claim;
 mod duties;
 pub mod explorer;
 pub mod genesis_file;
@@ -29,6 +30,7 @@ use kisi_core::{
 };
 
 pub use address::{hex_address, parse_address};
+pub use claim::Duty;
 pub use mempool::{Pending, PoolError};
 pub use node::{Node, SubmitError};
 pub use recent::{Changes, OwnTransaction, RecentStore, mentions};
@@ -86,6 +88,16 @@ pub trait Storage: StateStore {
     fn ballot(&self) -> Result<Option<Vec<u8>>>;
     /// Must not return before the data is safe from a crash.
     fn save_ballot(&mut self, ballot: &[u8]) -> Result<()>;
+
+    /// What [`Node::vote_carefully`] remembers. A storage that forgets it is safe, but
+    /// makes its validator wait for the next election after every start.
+    fn claim(&self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    /// Has to be stored together with the block that was written before.
+    fn save_claim(&mut self, _claim: &[u8]) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Whether the certificate of `block` is kept forever. The others are only needed

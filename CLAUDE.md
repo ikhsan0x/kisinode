@@ -18,7 +18,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - Rules about money are in `docs/STAKING.md` and `core/src/staking/`. Every test there counts all money after each block. Break a new rule on purpose to see that a test notices.
 - The encoding of upgrades without stakes must never change (`ChainSpec::fingerprint`), or nodes of different versions refuse each other during an update.
 - The voting rules are in `docs/CONSENSUS.md` and `consensus/src/lib.rs`. After changing them, also run the ignored tests of `kisi-consensus`, and break the new rule on purpose to see that `exhaustive.rs` notices.
-- A vote must be on the disk before it leaves the machine. `Node::decide` saves it, and the engine sends the outbox only afterwards.
+- A vote must be on the disk before it leaves the machine. `Node::decide` saves it, and the engine sends the outbox only afterwards. In browsers, `web/src/lib/node/worker.ts` also holds every message back until IndexedDB has finished.
+- Validators in browsers follow the rules of `chain/src/claim.rs`, see "Validators in browsers" in `docs/STAKING.md`. After changing them, break each one on purpose to see that the simulations with `brows` in their name notice.
 - A block is stored only if it is final. There are no branches, and nothing is ever undone.
 - Change rules of the public network only with an entry in `upgrades` of `web/static/network.json`, at a slot that lies far enough ahead to update every validator before.
 - The browser node writes each step to IndexedDB in one transaction and stops writing after the first failure. Never let it skip changes.

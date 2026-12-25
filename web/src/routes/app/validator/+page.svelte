@@ -9,8 +9,10 @@
 	import Hexagon from '#lib/ui/Hexagon.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
+	import Row from '#lib/ui/Row.svelte';
 	import StakingSoon from '#lib/ui/StakingSoon.svelte';
 	import Tiles from '#lib/ui/Tiles.svelte';
+	import { isRunning } from '#lib/validator.ts';
 
 	const status = $derived(app.status);
 	const validators = latest(() => app.call('validators'));
@@ -32,6 +34,17 @@
 
 <Page title={t().validator.title} back={resolve('/app/explore')} tab="explore">
 	{#if status && validators.value}
+		{#if status.staking}
+			<Group>
+				<Row
+					icon="shield"
+					label={t().runValidator.title}
+					note={status.validator ? undefined : t().runValidator.intro}
+					value={isRunning(status.validator) ? t().runValidator.votes : undefined}
+					href={resolve('/app/validator/run')}
+				/>
+			</Group>
+		{/if}
 		<Tiles
 			columns={2}
 			tiles={[

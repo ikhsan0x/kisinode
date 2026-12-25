@@ -46,6 +46,8 @@ enum Table {
     Outcomes = 10,
     /// Fingerprint of elected validators to their addresses and weights.
     Electorates = 11,
+    /// What this validator remembers about its check-ins.
+    Claim = 12,
 }
 
 impl Table {
@@ -60,7 +62,8 @@ impl Table {
 ///
 /// All data stays in memory, since a browser can only store it asynchronously.
 /// After every step, the caller writes [`RecentStore::take_changes`] to the disk
-/// in a single transaction. A crash in between only loses the newest blocks.
+/// in a single transaction. A crash in between only loses the newest blocks. While
+/// the node votes, its messages have to wait until that is done.
 pub struct RecentStore {
     entries: BTreeMap<Vec<u8>, Vec<u8>>,
     changes: Changes,
@@ -396,10 +399,19 @@ impl Storage for RecentStore {
         Ok(self.entries.get(&Table::Ballot.key(&[])).cloned())
     }
 
-    /// Only safe once the caller has written the changes. Browsers do that too
-    /// late, which is one reason why they cannot be validators.
+    /// Only safe once the caller has written the changes. No message may leave the
+    /// device before that.
     fn save_ballot(&mut self, ballot: &[u8]) -> Result<()> {
         self.put(Table::Ballot.key(&[]), ballot.to_vec());
+        Ok(())
+    }
+
+    fn claim(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.entries.get(&Table::Claim.key(&[])).cloned())
+    }
+
+    fn save_claim(&mut self, claim: &[u8]) -> Result<()> {
+        self.put(Table::Claim.key(&[]), claim.to_vec());
         Ok(())
     }
 }

@@ -6,6 +6,7 @@
 	import logo from '#lib/assets/logo.svg';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
+	import { isRunning, keepAwake } from '#lib/validator.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -27,6 +28,9 @@
 		return () => media.removeEventListener('change', update);
 	});
 
+	const validates = $derived(isRunning(app.status?.validator));
+	$effect(() => (validates ? keepAwake() : undefined));
+
 	$effect(() => {
 		if (app.phase === 'welcome' && !atOnboarding) void goto(resolve('/app/welcome'), { replaceState: true });
 		if (app.phase === 'ready' && atOnboarding) void goto(resolve('/app'), { replaceState: true });
@@ -38,6 +42,9 @@
 	<h1 class="title">{title}</h1>
 	<p class="muted">{text}</p>
 {/snippet}
+
+<!-- The browser asks before it closes the page of a validator -->
+<svelte:window onbeforeunload={(event) => validates && event.preventDefault()} />
 
 {#if fits}
 	{@render children()}

@@ -2,11 +2,13 @@
 //! seed, and nothing touches a socket, so every run is exactly the same.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::OnceLock,
 };
 
-use kisi_chain::{ChainView, Fault, Node, RecentStore, Storage, SubmitError, mentions};
+use kisi_chain::{
+    ChainView, Changes, Duty, Fault, Node, RecentStore, Storage, SubmitError, mentions,
+};
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, Rules, Transaction, TransactionBody, Upgrade,
     block::Block,
@@ -149,6 +151,15 @@ fn transfer(sender: usize, nonce: u64, randomness: u8) -> Transaction {
 /// Entries of a [`RecentStore`] that survive a crash.
 type Disk = BTreeMap<Vec<u8>, Vec<u8>>;
 
+fn write(disk: &mut Disk, changes: Changes) {
+    for (key, value) in changes {
+        match value {
+            Some(value) => disk.insert(key, value),
+            None => disk.remove(&key),
+        };
+    }
+}
+
 fn load(spec: &ChainSpec, max_blocks: usize, disk: Disk) -> Node<RecentStore> {
     let store = RecentStore::load(account(1).address(), max_blocks, disk);
     Node::with_store(spec.clone(), store).unwrap()
@@ -171,6 +182,17 @@ struct Member {
     /// Highest block that was compared with the other members.
     compared: u64,
     alive: bool,
+    /// Runs in a browser: it votes carefully, and its disk is slow.
+    browser: bool,
+    /// What it has not written yet, with the messages that wait for that.
+    unwritten: VecDeque<Batch>,
+}
+
+struct Batch {
+    /// When it is on the disk.
+    done: u64,
+    changes: Changes,
+    output: Vec<Output>,
 }
 
 enum Event {
@@ -195,6 +217,10 @@ struct Network {
     /// height.
     decided: BTreeMap<u64, Hash>,
     faults: Vec<Fault>,
+    /// Every vote that has left a browser. There can be only one for the same slot,
+    /// no matter which of them it comes from.
+    browser_votes: BTreeMap<(u64, u64, VoteKind), Hash>,
+    known_votes: BTreeSet<Hash>,
 }
 
 impl Network {
@@ -211,6 +237,8 @@ impl Network {
             bytes: 0,
             decided: BTreeMap::new(),
             faults: Vec::new(),
+            browser_votes: BTreeMap::new(),
+            known_votes: BTreeSet::new(),
         };
         network.join_as(new_node(usize::MAX), Some(0));
         (1..size).for_each(|_| network.join());
@@ -246,9 +274,15 @@ impl Network {
         self.join_as(new_node(usize::MAX), None);
     }
 
-    fn join_as(&mut self, mut node: Node<RecentStore>, validator: Option<usize>) {
-        let engine = self.start(self.members.len(), &mut node, validator);
+    fn join_as(&mut self, node: Node<RecentStore>, validator: Option<usize>) {
+        self.join_with(node, validator, false);
+    }
+
+    fn join_with(&mut self, mut node: Node<RecentStore>, validator: Option<usize>, browser: bool) {
+        let engine = self.start(self.members.len(), &mut node, validator, browser);
         self.members.push(Member {
+            browser,
+            unwritten: VecDeque::new(),
             node,
             engine,
             validator,
@@ -266,10 +300,16 @@ impl Network {
         member: usize,
         node: &mut Node<RecentStore>,
         validator: Option<usize>,
+        browser: bool,
     ) -> Engine {
         if let Some(number) = validator {
             let seed = sha3_256(&[&self.random(u64::MAX).to_le_bytes()]);
-            node.vote_with(validator_key(number), seed).unwrap();
+            let key = validator_key(number);
+            if browser {
+                node.vote_carefully(key, seed).unwrap();
+            } else {
+                node.vote_with(key, seed).unwrap();
+            }
         }
         let chain = ChainView::at(node, self.unix());
         Engine::new([member as u8 + 1; 16], validator.is_some(), &chain)
@@ -278,6 +318,7 @@ impl Network {
     /// Kills a node. Only what it has stored survives.
     fn crash(&mut self, member: usize) {
         self.members[member].alive = false;
+        self.members[member].unwritten.clear();
         let links = std::mem::take(&mut self.members[member].links);
         for (other, id) in links.into_values() {
             self.enqueue(other, id, Event::Closed(id));
@@ -289,8 +330,10 @@ impl Network {
         self.crash(member);
         let disk = self.members[member].disk.clone();
         let mut node = load(spec, usize::MAX, disk);
-        let validator = self.members[member].validator;
-        let engine = self.start(member, &mut node, validator);
+        let Member {
+            validator, browser, ..
+        } = self.members[member];
+        let engine = self.start(member, &mut node, validator, browser);
         self.members[member].node = node;
         self.members[member].engine = engine;
         self.members[member].alive = true;
@@ -299,13 +342,21 @@ impl Network {
     /// Writes what a member has changed to its disk, before anyone can see its
     /// messages. Also compares its new blocks with those of all others.
     fn settle(&mut self, member: usize) {
+        let delay = self.random(400);
         let member = &mut self.members[member];
         self.faults.extend(member.node.take_faults());
-        for (key, value) in member.node.store_mut().take_changes() {
-            match value {
-                Some(value) => member.disk.insert(key, value),
-                None => member.disk.remove(&key),
-            };
+        let changes = member.node.store_mut().take_changes();
+        if member.browser {
+            let last = member.unwritten.back().map_or(0, |batch| batch.done);
+            if !changes.is_empty() {
+                member.unwritten.push_back(Batch {
+                    done: last.max(self.now + delay),
+                    changes,
+                    output: Vec::new(),
+                });
+            }
+        } else {
+            write(&mut member.disk, changes);
         }
         while member.compared < member.node.tip().height {
             member.compared += 1;
@@ -400,7 +451,39 @@ impl Network {
     }
 
     fn carry_out(&mut self, member: usize, output: Vec<Output>) {
+        match self.members[member].unwritten.back_mut() {
+            Some(batch) => batch.output.extend(output),
+            None => self.carry_out_now(member, output),
+        }
+    }
+
+    /// Sends what had to wait for the disk.
+    fn finish_writing(&mut self, member: usize) {
+        while let Some(batch) = self.members[member].unwritten.front()
+            && batch.done <= self.now
+        {
+            let batch = self.members[member].unwritten.pop_front().unwrap();
+            write(&mut self.members[member].disk, batch.changes);
+            self.carry_out_now(member, batch.output);
+        }
+    }
+
+    fn carry_out_now(&mut self, member: usize, output: Vec<Output>) {
         for action in output {
+            // Whoever sends a vote first has made it. All others only pass it on
+            if let Output::Send(_, message @ Message::Vote(vote)) = &action
+                && self.known_votes.insert(sha3_256(&[&message.encode()]))
+                && self.members[member].browser
+            {
+                let Ballot {
+                    height,
+                    slot,
+                    block,
+                } = vote.ballot;
+                let key = (height, slot, vote.kind);
+                let first = *self.browser_votes.entry(key).or_insert(block);
+                assert_eq!(first, block, "voted twice at {height} in slot {slot}");
+            }
             match action {
                 Output::Send(id, message) => {
                     if let Some(&(to, to_id)) = self.members[member].links.get(&id) {
@@ -457,6 +540,7 @@ impl Network {
             self.now = next_tick;
             for member in 0..self.members.len() {
                 if self.members[member].alive {
+                    self.finish_writing(member);
                     let output = self.with(member, |engine, chain, now| engine.tick(chain, now));
                     self.carry_out(member, output);
                 }
@@ -1085,6 +1169,201 @@ fn a_second_machine_with_the_same_wallet_notices_the_first() {
     network.submit(0, transfer(1, 0, 0));
     network.run_until(height + 1);
     assert_eq!(network.faults, []);
+}
+
+/// Gives a new validator some money, and registers it.
+fn register(network: &mut Network, number: usize) {
+    let mut pay = transfer(1, 0, 0).body;
+    pay.action = Action::Call {
+        to: validator_address(number),
+        value: "900".parse().unwrap(),
+        input: Vec::new(),
+    };
+    network.submit(1, account(1).sign(pay, true, &[0; 32]));
+    network.run(20_000);
+    let mut register = transfer(1, 0, 0).body;
+    register.sender = validator_address(number);
+    register.action = Action::Stake(StakeAction::Register {
+        commission: 10,
+        amount: "200".parse().unwrap(),
+    });
+    let key = validator_key(number);
+    network.submit(0, Transaction::sign(register, &key, true, &[0; 32]));
+}
+
+fn duty(network: &Network, member: usize) -> Duty {
+    network.members[member].node.duty().unwrap().unwrap()
+}
+
+/// Everything that the page of the web app offers: start, reload, and stop.
+#[test]
+fn a_browser_can_be_a_validator_and_leave_without_a_trace() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 61);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    register(&mut network, 5);
+
+    network.join_with(load(&spec, 100, Disk::new()), Some(5), true);
+    network.connect(4, 0);
+    network.connect(4, 2);
+    network.run_until_elected(&[0, 1, 2, 3, 5]);
+    network.run(2_000);
+    assert!(duty(&network, 4).votes);
+
+    // With one server down, no block is possible without it
+    network.crash(0);
+    network.connect(4, 1);
+    network.connect(4, 3);
+    let height = network.members[1].node.tip().height;
+    network.submit(1, transfer(2, 0, 0));
+    network.run_until(height + 1);
+
+    // The tab is loaded again, and the user takes a while to unlock the wallet
+    network.members[4].validator = None;
+    network.restart(4, &spec);
+    assert!(network.members[4].node.is_missed().unwrap());
+    (1..4).for_each(|other| network.connect(4, other));
+    network.run(5_000);
+    network.submit(1, transfer(2, 1, 0));
+    network.run(20_000);
+    assert_eq!(network.members[1].node.tip().height, height + 1);
+    // Nobody has sent votes to a node that does not vote, so it has to connect again
+    network.members[4].validator = Some(5);
+    (1..4).for_each(|other| network.cut(4, other));
+    let Member { node, engine, .. } = &mut network.members[4];
+    node.vote_carefully(validator_key(5), [9; 32]).unwrap();
+    assert!(!node.is_missed().unwrap());
+    *engine = Engine::new([5; 16], true, &ChainView::at(node, START));
+    (1..4).for_each(|other| network.connect(4, other));
+    assert!(duty(&network, 4).votes);
+    network.run_until(height + 2);
+
+    // Stop. It has to go on until the others do not need it anymore
+    network.restart(0, &spec);
+    (1..5).for_each(|other| network.connect(0, other));
+    network.run_until_elected(&[0, 1, 2, 3, 5]);
+    network.members[4].node.leave();
+    let start = network.now;
+    while !duty(&network, 4).is_free() {
+        assert!(network.now < start + 3 * PERIOD * 6_000);
+        network.run(100);
+    }
+    network.members[4].node.stop_voting().unwrap();
+    assert!(!network.members[4].node.is_missed().unwrap());
+    let votes = network.browser_votes.len();
+    assert!(votes > 4, "{votes}");
+    network.run(2 * PERIOD * 6_000);
+    network.run_until_elected(&[0, 1, 2, 3]);
+    assert_eq!(network.browser_votes.len(), votes);
+    assert_eq!(network.faults, []);
+}
+
+/// The same wallet is open on a computer and a phone. Whoever checks in first goes on,
+/// and the other one notices it.
+#[test]
+fn only_one_of_two_browsers_votes() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 62);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    register(&mut network, 5);
+    for member in [4, 5] {
+        network.join_with(load(&spec, 100, Disk::new()), Some(5), true);
+        (0..3).for_each(|other| network.connect(member, other));
+    }
+    network.run_until_elected(&[0, 1, 2, 3, 5]);
+    network.run(PERIOD * 6_000);
+    let votes = [4, 5].map(|member| duty(&network, member).votes);
+    assert_eq!(votes.iter().filter(|votes| **votes).count(), 1);
+    assert!(!network.faults.is_empty());
+    assert!(network.faults.iter().all(|fault| *fault == Fault::SameKey));
+
+    // The first one is gone, so the other one takes over
+    let (first, second) = if votes[0] { (4, 5) } else { (5, 4) };
+    network.crash(first);
+    let start = network.now;
+    while !duty(&network, second).votes {
+        assert!(network.now < start + 3 * PERIOD * 6_000);
+        network.run(100);
+    }
+    // It comes back without knowing that. Nobody votes twice, see `carry_out_now`
+    network.restart(first, &spec);
+    (0..3).for_each(|other| network.connect(first, other));
+    network.run(PERIOD * 6_000);
+    assert!(duty(&network, second).votes);
+    assert!(!duty(&network, first).votes);
+}
+
+/// Three browsers with the same wallet, whose tabs and connections come and go at any
+/// moment, sometimes with an empty storage.
+#[test]
+fn browsers_with_the_same_wallet_never_vote_against_each_other() {
+    let spec = spec_with_stakes(4);
+    let (mut total, mut takeovers) = (0, 0);
+    for seed in 0..CHAOS_ROUNDS {
+        let mut network = Network::with_spec(&spec, 180 + seed);
+        network.run(6_000);
+        network.submit(0, delegate(0, 0, 4, "200"));
+        network.run_until_elected(&[0, 1, 2, 3]);
+        register(&mut network, 5);
+        for _ in 0..3 {
+            network.join_with(load(&spec, 100, Disk::new()), Some(5), true);
+        }
+        let mut last = None;
+        for _ in 0..120 {
+            let (a, b) = (network.random(4) as usize, 4 + network.random(3) as usize);
+            match network.random(16) {
+                0 => network.cut(a, b),
+                1 => network.crash(b),
+                2 => {
+                    network.members[b].disk.clear();
+                    network.restart(b, &spec);
+                    (0..4).for_each(|other| network.connect(b, other));
+                }
+                3 | 4 => {
+                    network.restart(b, &spec);
+                    (0..7)
+                        .filter(|other| *other != b)
+                        .for_each(|other| network.connect(b, other));
+                }
+                5..=7 => network.connect(a, b),
+                _ => {}
+            }
+            let sender = network.random(4) as usize;
+            network.pay(sender, sender);
+            let pause = network.random(6_000);
+            network.run(pause);
+
+            let tips = network.members[4..]
+                .iter()
+                .map(|member| member.node.tip().id());
+            let voting: Vec<_> = (4..).zip(tips).collect();
+            let mut voting: Vec<_> = voting
+                .into_iter()
+                .filter(|(member, _)| network.members[*member].alive)
+                .filter(|(member, _)| duty(&network, *member).votes)
+                .collect();
+            for (member, _) in &voting {
+                if last.is_some_and(|last| last != *member) {
+                    takeovers += 1;
+                }
+                last = Some(*member);
+            }
+            let count = voting.len();
+            voting.dedup_by_key(|(_, tip)| *tip);
+            assert_eq!(voting.len(), count, "two of them vote on the same block");
+        }
+        total += network.browser_votes.len();
+        assert!(network.faults.iter().all(|fault| *fault == Fault::SameKey));
+    }
+    println!("{total} votes, {takeovers} takeovers");
+    assert!(total > 0);
+    if CHAOS_ROUNDS >= 8 {
+        assert!(takeovers > 0, "always the same one voted");
+    }
 }
 
 /// The worst moment for a power cut: everyone has promised to accept a block, but

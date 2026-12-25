@@ -7,6 +7,7 @@ Who becomes a validator, where rewards come from, and when stake is lost.
 | `core/src/staking/` | All rules about money: delegations, elections, rewards, penalties, schedule of the emission |
 | `core/src/validators.rs` | Weight of the votes, and whose turn it is to propose |
 | `chain/src/duties.rs` | Check-ins and reports that a validator node sends by itself |
+| `chain/src/claim.rs` | Which one of several devices with the same wallet may vote |
 | `chain/src/stakes.rs` | Numbers for the website, RPC and the command line |
 
 ## In short
@@ -89,6 +90,22 @@ An honest program never votes twice, not even after a crash. There is only one d
 
 Both help, but neither is a guarantee. Turn off the old machine before you start the new one.
 
+### Validators in browsers
+
+The web app also runs validators (`/app/validator/run`). There, the same wallet is easily open on a computer and a phone, and the storage can vanish at any time. So the rules are stricter, and **the chain decides which device may vote**:
+
+1. A key can check in only once per period, and every device adds a random number to its check-ins. So everybody sees whose check-in was included.
+2. A device only votes if the validator was elected because of **its own** check-in. If its storage is gone, it does not know its check-ins anymore, and has to wait for the next election.
+3. As soon as the check-in of another device follows, it stops. The device that votes already checks in first, so a newcomer does not push it out.
+4. Every vote is on the disk (`durability: 'strict'`) before any message leaves the device. If writing fails, the validator stops.
+5. Whoever opens the storage takes it over (`chain()` in `web/src/lib/node/storage.ts`). A tab that was asleep meanwhile cannot write anymore, and so cannot vote.
+
+At most one device can satisfy rule 2 for any block, so two of them never vote against each other. This does not include servers: they follow the simpler rules above, so do not use the wallet of a server in a browser.
+
+**Stopping** has two ways. *Properly*: the validator does not check in anymore, but votes until it is out of the list. That takes until the end of the period, or of the next one if it has checked in already. A quiet chain adds up to half a period, because the next election needs a block. *At once*: no penalty, but its votes are missing and the rewards of that period are lost. A validator with 1/3 of the votes or more cannot leave properly, because no election succeeds without it.
+
+If the page closes, the others wait for its votes until the next election. After it is opened again, the user has to unlock the wallet, because the key is never stored.
+
 ## Emission
 
 - 101,500,000 KISI in the first year, then 10% less every year for 40 years. A year has 365 days, counted in slots, so a network that stops does not make the schedule longer.
@@ -98,7 +115,7 @@ Both help, but neither is a guarantee. Turn off the old machine before you start
 
 ## Becoming a validator
 
-Takes a PC or a server that is always on, and 1,000 KISI, your own or delegated.
+Takes 1,000 KISI, your own or delegated, and a device that is always on: a browser with the page "Run a validator" of the web app, or a PC or server with this program.
 
 ```bash
 kisinode wallet create validator.kisi          # keep its 24 words
@@ -125,8 +142,8 @@ Contracts cannot delegate stake yet.
 ## How it is tested
 
 - `core/tests/staking.rs` counts **all money after every block**: balances, stakes and withdrawals must be exactly the genesis plus the emission. That includes a simulation of 40 years and hundreds of blocks with random actions.
-- `chain/tests/network.rs` runs networks with validators that join, leave, crash and cheat.
-- `node/tests/cli.rs` and `web/tests/browsers.js` use the real programs, from registering to getting the stake back.
+- `chain/tests/network.rs` runs networks with validators that join, leave, crash and cheat. For browsers, it adds slow disks and three devices with the same wallet that come and go, and checks every vote that leaves them.
+- `node/tests/cli.rs` and `web/tests/browsers.js` use the real programs, from registering to getting the stake back. One part runs a validator in Chromium whose vote is needed for every block.
 
 ## What is missing
 

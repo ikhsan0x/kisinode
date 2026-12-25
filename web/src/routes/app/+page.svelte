@@ -16,6 +16,7 @@
 	import Row from '#lib/ui/Row.svelte';
 	import TokenRow from '#lib/ui/TokenRow.svelte';
 	import TransactionRow from '#lib/ui/TransactionRow.svelte';
+	import { isRunning } from '#lib/validator.ts';
 
 	const status = $derived(app.status);
 	const hidden = $derived(settings.stored.hideBalance);
@@ -116,6 +117,23 @@
 			</p>
 		{/if}
 	</section>
+
+	{#if status?.validator && (isRunning(status.validator) || status.validator.state === 'missed')}
+		<Group>
+			<Row
+				icon="shield"
+				label={t().stake.validator}
+				value={{
+					missed: t().runValidator.missed,
+					waits: t().runValidator.waits,
+					votes: t().runValidator.votes,
+					leaving: t().runValidator.leaving,
+					off: ''
+				}[status.validator.state]}
+				href={resolve('/app/validator/run')}
+			/>
+		</Group>
+	{/if}
 
 	{#if status?.staking || status?.stakingFrom}
 		<Group>

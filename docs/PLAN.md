@@ -144,7 +144,7 @@ All rules are in **[CONSENSUS.md](CONSENSUS.md)**. In short:
 
 **Validators.** Elected every hour by stake, 16 at most. Whoever cheats loses 5% and is banned, and whoever is offline leaves the list until it is back. The rules are in [STAKING.md](STAKING.md).
 
-**Validators in browsers** (step 7d). The vote is on the disk before it is sent, which IndexedDB can promise with `durability: 'strict'`. A tab that is closed only misses the rewards. On phones the screen has to stay on, because the system stops tabs in the background. Their stake is small compared with that of the servers. If it ever comes near 1/3 of all votes, this has to be looked at again, because phones that go offline together could stop the chain.
+**Validators in browsers** (step 7d, [rules](STAKING.md#validators-in-browsers)). The vote is on the disk before it is sent, which IndexedDB can promise with `durability: 'strict'`. If several devices have the same wallet, the chain decides which one votes. A tab that is closed only misses the rewards. On phones the screen has to stay on, because the system stops tabs in the background. Their stake is small compared with that of the servers. If it ever comes near 1/3 of all votes, this has to be looked at again, because phones that go offline together could stop the chain.
 
 **Spreading blocks.** Blocks and proposals are sent as a header and a list of transaction hashes (a *compact block*), and the receiver asks for the transactions that it does not have. Sending whole blocks takes 1-2.5 seconds per hop on a bad mobile network.
 
@@ -321,10 +321,10 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 4b | Several validators and finality | **Done**: deterministic simulations pass (crashes, split networks, cheaters), and 4 real validators go on while one is off ([results](BENCHMARK.md#the-real-network)) |
 | 5 | `revm`, Solidity and RPC | **Done**: an ERC-20 token was created on the website, sent to somebody, and read with `viem` and `ethers` ([guide](CONTRACTS.md)) |
 | 6 | Staking, rewards, penalties, faucet | The emission of 40 simulated years is exactly 1 billion: **passed**. On the test network since slot 4800 ([rules](STAKING.md)) |
-| 7a | English, short addresses, details of contract calls | Old links, addresses and wallets still work |
-| 7b | Landing page | Runs on phones, in both languages and themes, and without animations |
+| 7a | English, short addresses, details of contract calls | **Done**: old links, addresses and wallets still work |
+| 7b | Landing page | **Done**: runs on phones, in both languages and themes, and without animations |
 | 7c | KisiScan, a public explorer with verified contracts and an API | Shows the whole history, and Hardhat and Foundry verify contracts there |
-| 7d | Validators in browsers | Start and stop work in a real browser, and no crash leads to two votes |
+| 7d | Validators in browsers | Start and stop work in a real browser, and no crash leads to two votes: **passed** in Chromium and in simulations. Real phones are missing |
 | 7e | Snapshots, checkpoints, light nodes | New nodes start without checking every block, and old validators cannot fool them |
 | 7f | Chainlist, TURN, 30 days | The network has run for 30 days, and its traffic is known |
 | 8 | Audit and evaluation | Critical findings are fixed |

@@ -18,7 +18,7 @@ use kisi_core::{
 };
 use kisi_net::{ImportError, Message, NewProposal, Relevance};
 
-use crate::{Node, Storage};
+use crate::{Node, Storage, claim::Claim};
 
 /// The vote on the next block, as this node sees it.
 pub(crate) struct Round {
@@ -38,10 +38,21 @@ pub(crate) struct Signer {
     seed: [u8; 32],
     signed: u64,
     /// The slot in which this program started.
-    since: Option<u64>,
-    /// Whether it only listens for now, see [`Node::vote_with`].
-    listening: bool,
+    pub since: Option<u64>,
+    pub guard: Guard,
+    /// Whether it does not check in anymore, see [`Node::leave`].
+    pub leaving: bool,
     pub last_duty: u64,
+}
+
+/// What keeps two machines with the same key from voting against each other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Guard {
+    /// The operator. A node without any blocks also listens for a while, and this is
+    /// `true` until then. See [`Node::vote_with`].
+    Listening(bool),
+    /// The chain. See [`Node::vote_carefully`].
+    Claim,
 }
 
 impl Signer {
@@ -86,14 +97,14 @@ pub enum Fault {
 const MAX_FAULTS: usize = 100;
 
 impl Round {
+    /// Votes with `key`, if there is one, and if it belongs to a validator.
     pub fn new(
         validators: ValidatorSet,
-        signer: Option<&Signer>,
+        key: Option<&SecretKey>,
         slot: u64,
         memory: Memory<Signature>,
     ) -> Self {
-        let signer = signer.filter(|signer| !(signer.listening && validators.is_elected()));
-        let me = signer.and_then(|signer| validators.number_of(&signer.key.public_key()));
+        let me = key.and_then(|key| validators.number_of(&key.public_key()));
         Self {
             voter: Voter::new(me, validators.weights().clone(), slot, memory),
             root: validators.root(),
@@ -161,12 +172,23 @@ impl<S: Storage> Node<S> {
     /// People do it anyway when they move to another machine, so a node without any
     /// blocks only listens for a while. See [`Fault::SameKey`].
     pub fn vote_with(&mut self, key: SecretKey, seed: [u8; 32]) -> Result<()> {
+        let listening = self.tip().height == 0;
+        self.begin_to_vote(key, seed, Guard::Listening(listening))
+    }
+
+    pub(crate) fn begin_to_vote(
+        &mut self,
+        key: SecretKey,
+        seed: [u8; 32],
+        guard: Guard,
+    ) -> Result<()> {
         let signer = Signer {
             key,
             seed,
             signed: 0,
             since: None,
-            listening: self.tip().height == 0,
+            guard,
+            leaving: false,
             last_duty: 0,
         };
         let next = self.tip().height + 1;
@@ -186,10 +208,9 @@ impl<S: Storage> Node<S> {
             );
             (memory, locked) = (saved.memory, saved.block);
         }
-        let slot = self.round.slot();
-        let validators = validators_after(&self.spec, &self.tip, &self.store)?;
-        self.round = Round::new(validators, Some(&signer), slot, memory);
         self.signer = Some(signer);
+        let validators = validators_after(&self.spec, &self.tip, &self.store)?;
+        self.begin_round(validators, memory);
         if let Some(block) = locked {
             let update = verify_block(&self.spec, &self.tip, &self.store, &block)
                 .context("the block this validator voted for is damaged")?;
@@ -201,22 +222,42 @@ impl<S: Storage> Node<S> {
     /// For [`Fault::SameKey`]. The node only follows the others from then on.
     pub fn stop_voting(&mut self) -> Result<()> {
         self.signer = None;
-        self.start_round()
+        self.restart_round()
     }
 
     /// Whether this validator waits until it can be sure to be the only one with its
     /// key.
     pub fn is_listening(&self) -> bool {
-        let signer = self.signer.as_ref();
-        self.round.validators.is_elected() && signer.is_some_and(|signer| signer.listening)
+        let mut guards = self.signer.iter().map(|signer| signer.guard);
+        self.round.validators.is_elected() && guards.any(|guard| guard == Guard::Listening(true))
+    }
+
+    /// Whether nothing speaks against voting with the key of this node.
+    pub(crate) fn may_vote(&self, validators: &ValidatorSet) -> bool {
+        match self.signer.as_ref().map(|signer| signer.guard) {
+            None => false,
+            // Appointed validators have voted all the time
+            Some(Guard::Listening(listening)) => !(listening && validators.is_elected()),
+            Some(Guard::Claim) => self.claim.as_ref().is_some_and(Claim::holds),
+        }
     }
 
     /// Begins to decide on the block after the tip, without having voted before.
-    pub(crate) fn start_round(&mut self) -> Result<()> {
+    pub(crate) fn start_round(&mut self, validators: ValidatorSet) {
+        self.begin_round(validators, Memory::default());
+    }
+
+    fn restart_round(&mut self) -> Result<()> {
         let validators = validators_after(&self.spec, &self.tip, &self.store)?;
-        let (signer, slot) = (self.signer.as_ref(), self.round.slot());
-        self.round = Round::new(validators, signer, slot, Memory::default());
+        self.start_round(validators);
         Ok(())
+    }
+
+    fn begin_round(&mut self, validators: ValidatorSet, memory: Memory<Signature>) {
+        let may_vote = self.may_vote(&validators);
+        let key = self.signer.as_ref().filter(|_| may_vote);
+        let key = key.map(|signer| &signer.key);
+        self.round = Round::new(validators, key, self.round.slot(), memory);
     }
 
     /// Everybody votes at least once per period, since the check-ins make blocks.
@@ -226,11 +267,12 @@ impl<S: Storage> Node<S> {
         };
         let since = *signer.since.get_or_insert(slot);
         let period = self.spec.staking_at(slot).map(|rules| rules.period_slots);
-        if signer.listening && slot > since.saturating_add(period.unwrap_or(0) * 3 / 2) {
-            signer.listening = false;
+        let is_over = slot > since.saturating_add(period.unwrap_or(0) * 3 / 2);
+        if signer.guard == Guard::Listening(true) && is_over {
+            signer.guard = Guard::Listening(false);
             // Appointed validators have voted all the time, and must not forget it
             if self.round.validators.is_elected() {
-                self.start_round()?;
+                self.restart_round()?;
             }
         }
         Ok(())
@@ -516,7 +558,7 @@ impl<S: Storage> Node<S> {
         self.store.save_ballot(&borsh::to_vec(&ballot)?)
     }
 
-    fn report(&mut self, fault: Fault) {
+    pub(crate) fn report(&mut self, fault: Fault) {
         if self.faults.len() < MAX_FAULTS && !self.faults.contains(&fault) {
             self.faults.push(fault);
         }

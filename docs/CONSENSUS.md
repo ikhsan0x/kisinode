@@ -114,7 +114,7 @@ An example of the list:
 ## How it is tested
 
 - **Trying everything** (`consensus/src/exhaustive.rs`): 4 validators of which 1 cheats, with equal and unequal weights, messages that arrive in any order or never, and honest validators that crash and come back with a clock that goes backwards. That makes millions of different states, and none of them has two final blocks. The search was also shown to find bugs: ignoring locks, accepting old polkas, forgetting votes in a crash, voting in old slots, and accepting a weight of exactly 2/3 were all noticed. After changing the rules, also run `cargo test -p kisi-consensus -- --ignored`.
-- **Simulated networks** (`chain/tests/network.rs`): real blocks and signatures, links that break at random, split networks, all validators crashing at the worst moment, validators that join and leave, and one validator key running on two machines.
+- **Simulated networks** (`chain/tests/network.rs`): real blocks and signatures, links that break at random, split networks, all validators crashing at the worst moment, validators that join and leave, and one validator key running on two machines, or in three browsers.
 - **Real programs** (`node/tests/cli.rs`, `web/tests/browsers.js`): four processes, of which one is killed and comes back.
 
 ## How votes spread

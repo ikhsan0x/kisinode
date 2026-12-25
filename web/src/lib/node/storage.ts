@@ -6,6 +6,8 @@ const VERSION = 1;
 const CHAIN = 'chain';
 const WALLET = 'wallet';
 const WALLET_KEY = 'main';
+/** Names whoever may write the chain. */
+const OWNER_KEY = 'owner';
 
 export type Entry = [key: Uint8Array<ArrayBuffer>, value: Uint8Array<ArrayBuffer> | undefined];
 
@@ -27,7 +29,7 @@ export interface WalletPasskey {
 function done(transaction: IDBTransaction): Promise<void> {
 	return new Promise((resolve, reject) => {
 		transaction.oncomplete = () => resolve();
-		transaction.onabort = () => reject(transaction.error);
+		transaction.onabort = () => reject(transaction.error ?? new Error('taken_over'));
 	});
 }
 
@@ -39,6 +41,8 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 export class Storage {
+	private readonly owner = crypto.randomUUID();
+
 	private constructor(private readonly db: IDBDatabase) {}
 
 	static async open(): Promise<Storage> {
@@ -62,18 +66,30 @@ export class Storage {
 		await done(transaction);
 	}
 
+	/** Reads the chain and takes it over. Whoever had it before cannot write from then
+	 * on. So a tab that was asleep cannot vote anymore, see `writeChain`. */
 	async chain(): Promise<Entry[]> {
-		const store = this.db.transaction(CHAIN).objectStore(CHAIN);
+		const transaction = this.db.transaction([CHAIN, WALLET], 'readwrite');
+		transaction.objectStore(WALLET).put(this.owner, OWNER_KEY);
+		const store = transaction.objectStore(CHAIN);
 		const [keys, values] = await Promise.all([
 			result(store.getAllKeys() as IDBRequest<ArrayBuffer[]>),
-			result(store.getAll() as IDBRequest<Uint8Array<ArrayBuffer>[]>)
+			result(store.getAll() as IDBRequest<Uint8Array<ArrayBuffer>[]>),
+			done(transaction)
 		]);
 		return keys.map((key, i) => [new Uint8Array(key), values[i]]);
 	}
 
-	/** Writes all changes or none, so a crash never leaves half a block. */
-	async writeChain(changes: Entry[]): Promise<void> {
-		const transaction = this.db.transaction(CHAIN, 'readwrite', { durability: 'relaxed' });
+	/** Writes all changes or none, so a crash never leaves half a block. `safely` waits
+	 * until they are really on the disk. */
+	async writeChain(changes: Entry[], safely: boolean): Promise<void> {
+		const transaction = this.db.transaction([CHAIN, WALLET], 'readwrite', {
+			durability: safely ? 'strict' : 'relaxed'
+		});
+		const owner = transaction.objectStore(WALLET).get(OWNER_KEY);
+		owner.onsuccess = () => {
+			if (owner.result !== this.owner) transaction.abort();
+		};
 		const store = transaction.objectStore(CHAIN);
 		for (const [key, value] of changes) {
 			if (value) store.put(value, key);

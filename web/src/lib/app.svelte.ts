@@ -185,6 +185,10 @@ class App {
 				if (event.history) this.replaceHistory(event.history);
 				this.network ??= this.connect(event.status.network);
 				break;
+			case 'reconnect':
+				this.network?.stop();
+				if (this.status) this.network = this.connect(this.status.network);
+				break;
 			case 'storage-failed':
 				this.storageFailed = true;
 				break;
