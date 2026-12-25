@@ -1,10 +1,10 @@
 # Kisinode
 
-Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). Read the section you are working on before changing its behaviour, and update it when a decision changes.
+Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the section you are working on before changing its behaviour, and update it when a decision changes.
 
 ## Rules
 
-- Write code comments in English. User-facing text and docs are Indonesian.
+- Everything is written in English: code comments, docs, and the texts of the command line. The web app and the landing page also have Indonesian.
 - Git pull and commit happen only in Claude Cloud.
 - Commit under the name and email of the first commit on `main`, unsigned. Never add `Co-Authored-By`, session links or any other mention of an AI tool to commits or pull requests.
 - `core/` must be deterministic: no clock, no randomness, no floats, no iteration over `HashMap`. Callers pass such values in.
@@ -27,7 +27,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md` (Indonesian). 
 - The browser worker reports to the page only from its timer. Reporting for every message made catching up three times slower.
 - `contracts/build` is committed, because the website and tests use it. After changing `contracts/src`, run `bun run build` there.
 - A method of `node/src/rpc` that writes must not run inside `read`, which catches panics.
-- Texts of the web app live in `web/src/lib/i18n/`, in Indonesian and English. Change both.
+- Texts of the web app live in `web/src/lib/i18n/`, in English and Indonesian. Change both. English is the default.
+- Pages of the web app and addresses had other forms until December 2026. Old links go through `web/static/_redirects`, and `kisi1...` is still read everywhere. Never remove either one.
 - `web/static/network.json` holds the genesis of the live test network. Changing the genesis wipes the balance of everybody.
 - The four validators run one pinned commit each and keep their wallets and blocks in volumes at `/data`. Never run two validators with the same wallet, and never delete a volume. Update one at a time, because the chain stops while two are down.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.

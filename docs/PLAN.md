@@ -1,344 +1,365 @@
-# Kisinode Chain (KISI): Rencana Proyek
+# Kisinode (KISI): plan of the project
 
-Versi 2, 24 Desember 2026. Menggantikan `plan-kisiv1.md`.
+Version 3, December 25, 2026.
 
-Blockchain post-quantum untuk **edukasi**, dengan node yang berjalan di browser web dan APK Android. Bukan produk investasi. Angka kapasitas adalah estimasi sampai ada hasil di [BENCHMARK.md](BENCHMARK.md).
+A post-quantum blockchain for **education**, with nodes that run in web browsers and in an Android app. Not an investment. Numbers about capacity are estimates until [BENCHMARK.md](BENCHMARK.md) has results.
 
-## 0. Yang berubah dari versi 1
+## 0. What has changed
 
-| Topik | Versi 1 | Versi 2 | Alasan |
+Between the first and the second version:
+
+| Topic | Before | Now | Reason |
 |---|---|---|---|
-| Desimal | 8 | **18** | Di Solidity `1 ether` selalu 10^18 unit. Dengan 8 desimal itu berarti 10 miliar KISI, 10x total suplai |
-| Hosting web | Railway + Caddy | **Cloudflare Workers** | File statis gratis tanpa batas request, satu platform dengan signaling |
-| Porsi 30% | Hadiah node aktif | **Kas komunitas** | Uptime dan relay bisa dipalsukan ribuan node palsu di satu mesin |
-| Light node | Ikuti semua finalisasi | **Bukti final sesuai kebutuhan** | Mengikuti semuanya butuh ±80 MB/hari |
-| Epoch testnet publik | 1 jam | **6 jam** | Setiap epoch menambah ±97 KB untuk light node |
-| Hash | Terbuka | **SHA3-256** | Sekeluarga dengan hash di dalam ML-DSA dan EVM |
-| Hybrid Ed25519 | Terbuka | **Tidak** | `sig_type` sudah memberi jalan ganti algoritma |
-| Layanan Android | Foreground service | **Tipe `specialUse`** | Tipe `dataSync` dibatasi 6 jam per 24 jam |
-| Android Gradle Plugin | 9.6.0 | **9.5.3** | 9.6.0 baru rilis kandidat |
+| Decimals | 8 | **18** | In Solidity `1 ether` is always 10^18 units. With 8 decimals that would be 10 billion KISI, ten times the supply |
+| Hosting of the website | Railway + Caddy | **Cloudflare Workers** | Static files are free without a limit, on the same platform as signaling |
+| The share of 30% | Rewards for active nodes | **Community pool** | Thousands of fake nodes on one machine can fake uptime and relaying |
+| Light nodes | Follow every proof of finality | **Proofs when they are needed** | Following all of them takes about 80 MB per day |
+| Hash | Open | **SHA3-256** | Related to the hash inside ML-DSA and the EVM |
+| Hybrid with Ed25519 | Open | **No** | `sig_type` already allows another algorithm |
+| Android service | Foreground service | **Type `specialUse`** | The type `dataSync` is limited to 6 hours in 24 |
 
-## 1. Tujuan
+Since then:
 
-- Buka web atau APK, lalu langsung menjadi node
-- Transaksi ditandatangani dengan algoritma post-quantum
-- Ringan di HP dan bisa dimulai tanpa modal
-- Mendukung smart contract Solidity (tahap lanjut)
+| Topic | Before | Now | Reason |
+|---|---|---|---|
+| Finality | Every 10 blocks | **Every block** | Nodes in browsers and the EVM would have to undo blocks |
+| Order of the steps | Android app first | **Chain first**, the app last | The chain has to be stable |
+| Addresses | Bech32m, 43 characters | **Base58, 37 characters** | Shorter. The old way is still read |
+| Language | Indonesian | **English**, with Indonesian as a choice on the website | More people can take part |
+| Validators | PCs and servers | **Browsers too** | Asked for by the owner of the project, see section 5 |
 
-Di luar cakupan awal: bridge, listing exchange, MetaMask, agregasi signature.
+## 1. Goals
 
-### Batas klaim "post-quantum"
+- Open the website or the app, and be a node
+- Transactions are signed with a post-quantum algorithm
+- Light enough for phones, and possible to start without money
+- Supports smart contracts in Solidity
 
-Yang post-quantum adalah tanda tangan transaksi, blok, dan suara. Yang belum tentu:
+Not planned at first: bridges, listing on exchanges, MetaMask, aggregated signatures.
 
-- **Enkripsi antar node belum post-quantum.** Versi `webrtc` yang dirilis memakai DTLS 1.2 dengan ECDHE biasa. DTLS 1.3 dengan X25519MLKEM768 sudah dikerjakan di hulu, tetapi belum dirilis. Data rantai memang publik dan keasliannya dijamin tanda tangan, jadi dampaknya terbatas pada privasi lalu lintas.
-- **Alamat 20 byte.** Dipertahankan demi EVM. Margin keamanannya terhadap pencarian tabrakan lebih kecil daripada hash 32 byte.
+### Limits of the claim "post-quantum"
+
+The signatures of transactions, blocks and votes are post-quantum. These are not, or not certainly:
+
+- **Encryption between nodes is not post-quantum yet.** The released version of `webrtc` uses DTLS 1.2 with plain ECDHE. DTLS 1.3 with X25519MLKEM768 is being worked on upstream, but not released. The data of the chain is public, and signatures guarantee that it is genuine, so this only concerns the privacy of the traffic.
+- **Addresses of 20 bytes.** They stay because of the EVM. Their margin against a search for collisions is smaller than that of a hash with 32 bytes.
 
 ## 2. Stack
 
-| Bagian | Pilihan |
+| Part | Choice |
 |---|---|
-| Inti (konsensus, validasi, kripto) | Rust: native untuk Android dan server, WASM untuk web |
-| Signature | `ml-dsa` (ML-DSA-44), versi dikunci tepat |
-| Pembanding di test | `fips204`, vektor NIST ACVP dan Wycheproof |
+| Core (consensus, validation, cryptography) | Rust: native for Android and servers, WASM for the web |
+| Signatures | `ml-dsa` (ML-DSA-44), pinned to an exact version |
+| Compared with in tests | `fips204`, vectors of NIST ACVP and Wycheproof |
 | Hash | SHA3-256 |
-| Serialisasi | `borsh`, karena hasil byte-nya kanonik |
-| Wallet | `bip39` (24 kata), `argon2` (Argon2id), `chacha20poly1305`, `bech32` |
-| State tree | `jmt` (Jellyfish Merkle Tree) dengan hasher SHA3-256 |
-| Smart contract | `revm` + precompile verifikasi ML-DSA |
-| Web | SvelteKit 3 (`adapter-static`) |
-| Alat web | Bun untuk memasang paket, build, pengujian, dan deploy. Tanpa Node.js |
-| APK | Kotlin, Jetpack Compose, UniFFI, foreground service `specialUse` |
-| P2P | WebRTC DataChannel; WSS untuk node server |
-| Hosting web dan signaling | Cloudflare Workers + Durable Objects |
-| Relay NAT | TURN Cloudflare (1.000 GB pertama per bulan gratis) |
-| Penyimpanan | Memori + IndexedDB (web), SQLite (Android dan server) |
+| Encoding | `borsh`, because its bytes are canonical |
+| Wallet | `bip39` (24 words), `argon2` (Argon2id), `chacha20poly1305` |
+| State tree | `jmt` (Jellyfish Merkle Tree) with SHA3-256 |
+| Smart contracts | `revm` and a precompile that verifies ML-DSA |
+| Website | SvelteKit 3 (`adapter-static`) |
+| Tools for the web | Bun for packages, builds, tests and deployment. No Node.js |
+| App | Kotlin, Jetpack Compose, UniFFI, a foreground service of the type `specialUse` |
+| P2P | WebRTC data channels, and WSS for servers |
+| Hosting of website and signaling | Cloudflare Workers + Durable Objects |
+| Relay for NATs | TURN of Cloudflare (the first 1,000 GB per month are free) |
+| Storage | Memory + IndexedDB (web), SQLite (Android and servers) |
 
-Catatan:
+Notes:
 
-- `ml-dsa` menyatakan sendiri **belum pernah diaudit independen**. Ini alasan utama proyek tidak boleh memegang nilai nyata.
-- `jmt` memakai `digest` 0.10, sedangkan `sha3` 0.12 memakai 0.11. Trait `SimpleHasher` ditulis manual, dan `jmt` dibungkus trait sendiri supaya bisa diganti.
-- API crate `webrtc` belum stabil, jadi hanya kode koneksi yang boleh memakainya. Protokolnya (`net/`) tidak tahu lewat apa pesan dikirim: browser memakai `RTCPeerConnection`, server memakai WebSocket, Android memakai crate itu.
-- Pesan `webrtc` dibatasi 64 KB secara bawaan. Kedua sisi menyetel 256 KB, dan crate `rtc` dikunci di versi yang sama.
-- `revm` dipakai **tanpa fitur apa pun** di semua target, supaya native dan WASM menjalankan kode yang sama.
-- IndexedDB bersifat async, sedangkan `core/` sinkron. Node web menyimpan data kerja di memori, lalu menulis perubahan setiap blok dalam satu transaksi. Kalau browser menolak menulis, node berhenti menyimpan sampai dibuka ulang, supaya isi disk tidak pernah setengah jadi.
+- `ml-dsa` says itself that it **has never been audited independently**. That is the main reason why the project must not hold real value.
+- `jmt` uses `digest` 0.10, but `sha3` 0.12 uses 0.11. The trait `SimpleHasher` is written by hand, and `jmt` is wrapped in a trait of ours, so that it can be replaced.
+- The API of `webrtc` is not stable, so only the code for connections may use it. The protocol (`net/`) does not know how messages are sent: browsers use `RTCPeerConnection`, servers use WebSockets, and Android uses this crate.
+- `webrtc` limits messages to 64 KB by default. Both sides set 256 KB, and the crate `rtc` is pinned to the same version.
+- `revm` is used **without any features** on every target, so that native and WASM run the same code.
+- IndexedDB is asynchronous, but `core/` is not. Nodes in browsers work in memory, and write the changes of every step in one transaction. If the browser refuses to write, the node stops storing until it is opened again, so that the disk never holds half a step.
 
-### Kenapa tetap ML-DSA-44
+### Why ML-DSA-44
 
-ML-DSA-44 punya ukuran terkecil (signature 2.420 byte, public key 1.312 byte), dan bandwidth adalah hambatan utama rantai ini. ML-DSA-65 menurunkan kapasitas dari 38 menjadi ±28 transaksi per blok dan menaikkan data voting ±35%.
+ML-DSA-44 has the smallest sizes (signature 2,420 bytes, public key 1,312 bytes), and bandwidth is what limits this chain. ML-DSA-65 would lower the capacity from 38 to about 28 transactions per block, and make votes 35% larger.
 
-Konsekuensi yang diterima:
+What we accept for that:
 
-- Android 17 Keystore hanya mendukung ML-DSA-65 dan 87. Kunci 44 dibungkus kunci AES dari Keystore, jadi kunci sempat berada di memori aplikasi saat menandatangani.
-- Draft EIP-8051 (precompile ML-DSA) juga hanya mencakup 65 dan 87. Precompile Kisinode memakai alamat sendiri.
-- `sig_type = 2` dicadangkan untuk ML-DSA-65.
+- The Keystore of Android 17 only supports ML-DSA-65 and 87. A key of 44 is wrapped in an AES key of the Keystore, so it is in the memory of the app for a moment while signing.
+- The draft EIP-8051 (precompile for ML-DSA) also only covers 65 and 87. The precompile of Kisinode has an address of its own.
+- `sig_type = 2` is reserved for ML-DSA-65.
 
-## 3. Peran node
+## 3. Roles of nodes
 
-| Peran | Perangkat | Tugas |
+| Role | Device | Task |
 |---|---|---|
-| Light node | Web, APK | Header, bukti finalitas, wallet |
-| Validator | APK `arm64-v8a`, PC, VPS | Validasi, usul blok, voting |
-| Archive / bootstrap | PC atau VPS | Riwayat penuh, pintu masuk jaringan |
+| Light node | Web, app | Headers, proofs of finality, wallet |
+| Validator | PC, server, browser, later the app | Check, propose and vote |
+| Archive and entrance | PC or server | The whole history, and the way into the network |
 
-Bukti final sudah ada sejak Tahap 4, tetapi node di browser untuk sementara masih **memeriksa penuh setiap blok** sejak blok pertama, lalu hanya menyimpan state terkini dan 1.000 blok terakhir. Itu cukup untuk jaringan uji kecil. Node baru harus menemukan minimal satu server yang menyimpan semua blok, sampai ada snapshot (Tahap 7).
+Nodes in browsers still **check every block completely**, from the first one on, and then keep only the newest state and the last 1,000 blocks. That is enough for a small test network. A new node has to find at least one server with all blocks, until there are snapshots (step 7e).
 
-### Cara light node tetap ringan
+### How light nodes stay light
 
-Rencana untuk Tahap 7. Satu sertifikat dengan 32 validator berisi 22 suara, yaitu ±53 KB. Kalau setiap slot berisi blok, mengambil semuanya menghabiskan ±760 MB/hari. Maka:
+Planned for step 7e. With 32 validators, one certificate has 22 votes, about 53 KB. If every slot had a block, taking all of them would use about 760 MB per day. Therefore:
 
-1. Header diikuti **tanpa sertifikat**. Setiap header memuat hash header sebelumnya, jadi satu sertifikat mengesahkan semua header di belakangnya.
-2. Sertifikat diambil tiap 10 menit, atau segera saat pengguna menunggu transaksinya sendiri.
-3. Bukti pergantian validator diambil sekali per epoch.
+1. Headers are followed **without certificates**. Every header contains the hash of the one before, so one certificate proves all headers behind it.
+2. A certificate is fetched every 10 minutes, or right away while the user waits for a transaction.
+3. The proof for a change of validators is fetched once per period.
 
-Totalnya ±12 MB/hari jika terus terbuka.
+That is about 12 MB per day if the page is always open.
 
-## 4. Parameter
+## 4. Parameters
 
-Semua nilai ini masuk ke genesis, bukan ditulis mati di kode. Kecuali lama slot, semuanya bisa diganti lewat [upgrade](CONSENSUS.md#aturan-yang-bisa-diperbarui) tanpa mengulang jaringan.
+All of these are in the genesis, not in the code. Except for the length of a slot, all of them can change with an [upgrade](CONSENSUS.md#rules-that-can-be-updated), without starting the network again.
 
-| Parameter | Nilai |
+| Parameter | Value |
 |---|---|
-| Waktu slot | 6 detik |
-| Ukuran blok maks. | 100 KB (termasuk signature transaksi, tidak termasuk sertifikat) |
-| Kapasitas | 38 transfer per blok, 6,3 TPS. Transaksi pertama sebuah akun membawa public key: ±25 per blok |
-| Gas limit | maks. 30 juta per blok, target 15 juta. Di server: ±100 ms per blok penuh (native) |
-| Harga ukuran | 300 gas per byte (= batas gas dibagi ukuran blok) |
-| Biaya dasar terendah | 10^-9 KISI per gas, jadi satu transfer ±0,0008 KISI |
-| Precompile ML-DSA-44 | 35.000 gas. Fungsi bawaan lain: [CONTRACTS.md](CONTRACTS.md#fungsi-bawaan) |
-| Validator | maks. 32, cadangan 8-16. Jaringan uji: 4 |
-| Finalisasi | setiap blok, biasanya di bawah 2 detik setelah diusulkan |
-| Epoch | devnet 10 menit, testnet publik 6 jam |
-| Checkpoint tepercaya / unbonding | 14 hari / 21 hari (usul) |
-| Desimal KISI | 18 |
+| Slot | 6 seconds |
+| Largest block | 100 KB (with the signatures of transactions, without the certificate) |
+| Capacity | 38 transfers per block, 6.3 TPS. The first transaction of an account has its public key: about 25 per block |
+| Gas limit | 30 million per block, with a target of 15 million. On a server: about 100 ms per full block (native) |
+| Price of size | 300 gas per byte (the gas limit divided by the size of a block) |
+| Lowest base fee | 10^-9 KISI per gas, so a transfer costs about 0.0008 KISI |
+| ML-DSA-44 precompile | 35,000 gas. Others are in [CONTRACTS.md](CONTRACTS.md#built-in-functions) |
+| Validators | 16 at most, elected every hour ([STAKING.md](STAKING.md)) |
+| Finality | Every block, usually less than 2 seconds after it was proposed |
+| Trusted checkpoint | To be decided in step 7e. Shorter than the 7 days that withdrawing takes |
+| Decimals of KISI | 18 |
 
-### Biaya transaksi
+### Fees
 
-Biaya dasar naik jika blok di atas target dan turun jika di bawahnya, paling banyak 1/8 per slot (seperti EIP-1559). Dua hal dibuat berbeda dari Ethereum:
+The base fee rises when a block is above the target and falls when it is below, by at most 1/8 per slot (like EIP-1559). Two things are different from Ethereum on purpose:
 
-- **Setiap byte dikenai gas.** Yang terbatas di rantai ini adalah ukuran blok. Dengan harga Ethereum, blok yang penuh berisi transfer hanya memakai 5% dari target gas, sehingga biaya justru turun saat jaringan padat.
-- **Slot yang dilewati dihitung sebagai blok kosong.** Tanpa ini, biaya yang terlalu mahal tidak pernah turun: tidak ada transaksi, tidak ada blok, tidak ada perubahan.
+- **Every byte costs gas.** The size of a block is what is scarce on this chain. With the prices of Ethereum, a block full of transfers would only use 5% of the target, so fees would fall while the network is crowded.
+- **Skipped slots count as empty blocks.** Otherwise a fee that is too high would never fall again: no transactions, no blocks, no change.
 
-Biaya tidak dibakar. 30% masuk kas komunitas dan sisanya ke pengusul blok (dibagi ke semua staker mulai Tahap 6).
+Fees are not burned. 30% go to the community pool and the rest to the proposer of the block.
 
-Saldo disimpan sebagai `u128`. Di JavaScript **wajib** `BigInt`, dan di JSON selalu berupa string.
+Balances are `u128`. In JavaScript they **must** be `BigInt`, and in JSON always a string.
 
-## 5. Konsensus
+## 5. Consensus
 
-Aturan lengkapnya ada di **[CONSENSUS.md](CONSENSUS.md)**. Ringkasnya:
+All rules are in **[CONSENSUS.md](CONSENSUS.md)**. In short:
 
-- **Setiap blok disetujui lebih dari 2/3 validator sebelum dicatat**, jadi blok yang tercatat langsung final. Rantai tidak pernah bercabang dan tidak ada blok yang dibatalkan.
-- Satu slot adalah satu ronde: usul, *prevote*, *precommit*. Aturannya mengikuti Tendermint.
-- Suara mengikuti stake. Kalau pemilik 1/3 suara atau lebih mati, rantai berhenti sampai mereka kembali. Ini pilihan yang disengaja: berhenti, bukan bercabang.
-- Tanpa transaksi tidak ada usulan dan tidak ada suara.
-- Aturan dan daftar validator bisa diganti di slot tertentu tanpa mengulang jaringan.
+- **More than 2/3 of the votes accept every block before it is recorded**, so recorded blocks are final. The chain never forks, and no block is ever undone.
+- One slot is one round: propose, *prevote*, *precommit*. The rules follow Tendermint.
+- Votes follow the stake. If the owners of 1/3 of the votes or more are offline, the chain stops until they are back. That is a decision: stop, instead of fork.
+- Without transactions there are no proposals and no votes.
+- Rules can change in a certain slot without starting the network again.
 
-Rancangan sebelumnya memisahkan produksi blok dari finalisasi tiap 10 blok (mirip GRANDPA). Itu diganti pada 24 Desember 2026, karena memaksa setiap node, termasuk browser dan nanti EVM, bisa membatalkan blok yang sudah dijalankan.
+**Validators.** Elected every hour by stake, 16 at most. Whoever cheats loses 5% and is banned, and whoever is offline leaves the list until it is back. The rules are in [STAKING.md](STAKING.md).
 
-**Validator.** Dipilih setiap jam menurut stake, paling banyak 16. Yang curang didenda 5% dan dikeluarkan, yang mati keluar dari daftar sampai kembali. Aturannya ada di [STAKING.md](STAKING.md). Sebelum pemilihan pertama, 4 validator dari genesis yang memutuskan.
+**Validators in browsers** (step 7d). The vote is on the disk before it is sent, which IndexedDB can promise with `durability: 'strict'`. A tab that is closed only misses the rewards. On phones the screen has to stay on, because the system stops tabs in the background. Their stake is small compared with that of the servers. If it ever comes near 1/3 of all votes, this has to be looked at again, because phones that go offline together could stop the chain.
 
-**Penyebaran blok.** Blok dan usulan dikirim sebagai header dan daftar hash transaksi (*compact block*), lalu penerima meminta transaksi yang belum dimiliki. Mengirim blok utuh memakan 1-2,5 detik per lompatan di jaringan seluler yang buruk.
+**Spreading blocks.** Blocks and proposals are sent as a header and a list of transaction hashes (a *compact block*), and the receiver asks for the transactions that it does not have. Sending whole blocks takes 1-2.5 seconds per hop on a bad mobile network.
 
-Status transaksi: **Menunggu -> Final**.
+States of a transaction: **waiting -> final**.
 
-### Protokol antar node
+### Protocol between nodes
 
-Kode: `net/`. Crate ini hanya memutuskan apa yang dikirim, tanpa membuka koneksi atau membaca jam, sehingga kode yang sama dipakai untuk WebSocket, WebRTC, dan simulasi.
+Code: `net/`. This crate only decides what to send, without opening connections or reading a clock. So WebSockets, WebRTC and simulations use the same code.
 
-- **Perkenalan** memuat hash genesis, sidik jari aturan yang berlaku, dan header terbaru **beserta sertifikatnya**. Tanpa bukti itu, siapa pun bisa mengaku punya rantai lebih panjang, dan validator akan berhenti mengusul untuk menunggunya.
-- **Mengejar ketinggalan:** paling banyak 16 blok per permintaan dari satu node, didahului header dan satu sertifikat yang mengesahkan semuanya. Perkenalan juga memuat blok tertua yang masih disimpan, karena browser dan HP melupakan blok lama. Node baru hanya meminta dari node yang masih punya semuanya. Node yang diam lebih dari 10 detik diputus, lalu dicoba node lain.
-- **Transaksi:** ditawarkan lewat ID, dan hanya diminta dari satu node sekaligus.
-- **Pelanggaran** (tanda tangan palsu, pesan rusak, blok dari masa depan) memutus koneksi dan memblokir IP-nya 10 menit.
-- **Usulan dan suara** hanya dikirim ke node server. Yang milik orang lain ditawarkan lewat hash dulu. Browser menerima blok yang sudah final beserta sertifikatnya.
-- **Suara yang datang terlalu awal** (untuk blok sesudah berikutnya) ditahan sebentar sampai blok sebelumnya selesai.
+- **The first message** has the hash of the genesis, a fingerprint of the rules, and the newest header **with its certificate**. Without this proof, anybody could claim to have a longer chain, and validators would stop proposing to wait for it.
+- **Catching up:** at most 16 blocks per request from one node, after their headers and one certificate for all of them. The first message also names the oldest block that is still stored, because browsers and phones forget old blocks. New nodes only ask nodes that still have everything. A node that is silent for more than 10 seconds is disconnected, and another one is tried.
+- **Transactions:** are offered by their id, and only asked for from one node at a time.
+- **Breaking the rules** (forged signatures, damaged messages, blocks from the future) ends the connection and blocks the IP address for 10 minutes.
+- **Proposals and votes** are only sent to servers. Those of others are offered by their hash first. Browsers get blocks that are already final, with their certificate.
+- **Votes that come too early** (for the block after the next one) are kept for a moment.
 
-### Node di browser
+### Nodes in browsers
 
-Kode: `chain/src/recent.rs`, `wasm/`, `web/src/lib/`, `web/worker/`.
+Code: `chain/src/recent.rs`, `wasm/`, `web/src/lib/`, `web/worker/`.
 
-- Node berjalan di Web Worker. Halaman hanya memegang koneksi, karena worker tidak punya WebRTC.
-- **Signaling** ada di Worker yang sama dengan situsnya (`/api/signal`), satu Durable Object per jaringan. Isinya hanya perkenalan antar browser. Tidak ada yang disimpan, dan blok maupun transaksi tidak pernah lewat sini.
-- Setiap browser mencari 4 browser lain dan menerima paling banyak 8.
-- **Peta** memakai kota dari alamat IP yang diberikan Cloudflare, dibulatkan ±10 km, dan hanya untuk node yang mengizinkan. Node server belum ikut tampil.
-- Hanya satu tab yang menjalankan node. Tab lain bisa mengambil alih.
-- Kiriman yang belum masuk blok disimpan dan dilanjutkan saat Kisinode dibuka lagi.
-- Password diminta di setiap kiriman, jadi kunci tidak pernah tinggal di memori.
-- Situs memakai Content Security Policy: hanya skrip miliknya sendiri yang boleh jalan.
+- The node runs in a Web Worker. The page only holds the connections, because workers have no WebRTC.
+- **Signaling** is in the Worker that also serves the website (`/api/signal`), with one Durable Object per network. It only introduces browsers to each other. Nothing is stored, and blocks and transactions never pass through it.
+- Every browser looks for 4 others and accepts 8 at most.
+- **The map** uses the city that Cloudflare finds for an IP address, rounded to about 10 km, and only for nodes that agree.
+- Only one tab runs the node. Another tab can take over.
+- Transactions that are not in a block yet are stored, and sent again when Kisinode is opened the next time.
+- The password is asked for every transaction, so keys never stay in memory. The only exception is a validator, which signs all the time while it runs.
+- The website has a Content Security Policy: only its own scripts may run.
 
-Batasan yang diketahui:
+Known limits:
 
-- Jam perangkat yang tertinggal lebih dari satu slot membuat blok sah terlihat dari masa depan, sehingga node tidak bisa menyusul.
-- Dua browser di balik NAT ketat butuh TURN, yang belum dipasang. Mereka tetap bisa lewat server.
+- If the clock of a device is more than one slot behind, valid blocks look as if they came from the future, and the node cannot catch up.
+- Two browsers behind strict NATs need TURN, which is not set up yet. They can still talk through a server.
 
-### Kembali online setelah lama offline
+### Coming back after a long time
 
-Aplikasi membawa checkpoint tepercaya. Node yang offline kurang dari 14 hari mengejar lewat bukti pergantian validator per epoch, paling banyak ±5,5 MB. Lebih lama dari itu, node meminta checkpoint baru dari rilis aplikasi. Masa checkpoint harus lebih pendek dari masa unbonding, supaya validator lama yang curang masih bisa dihukum.
+The app brings a trusted checkpoint. A node that was offline for less than its age catches up with proofs for the changes of the validators. After more time, it takes a new checkpoint from a release of the app. The age must be shorter than the time that withdrawing takes, so that old validators that cheat can still be punished.
 
-## 6. Transaksi dan wallet
+## 6. Transactions and wallet
 
-Kode: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `core/src/wallet/`.
+Code: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `core/src/wallet/`.
 
-### Transaksi
+### Transactions
 
-| Bagian | Isi | Disimpan |
+| Part | Content | Kept |
 |---|---|---|
-| Badan (117 byte untuk transfer) | `chain_id`, `nonce`, pengirim, `gas_limit`, `max_fee_per_gas`, `max_tip_per_gas`, aksi | Selamanya |
-| Saksi (2.422 byte) | Signature, dan public key hanya di transaksi pertama sebuah akun | Dipangkas setelah final |
+| Body (117 bytes for a transfer) | `chain_id`, `nonce`, sender, `gas_limit`, `max_fee_per_gas`, `max_tip_per_gas`, action | Forever |
+| Witness (2,422 bytes) | Signature, and the public key only in the first transaction of an account | Can be pruned once final |
 
-- Aksi: `Call` (transfer atau panggil kontrak), `Create` (deploy kontrak), `RotateKey` (ganti kunci). Aksi staking ditambah di Tahap 6.
-- ID transaksi adalah hash dari badan saja, dan ID itulah yang ditandatangani. Node yang sudah memangkas signature tetap bisa menghitungnya.
-- Setiap transaksi hanya punya satu bentuk byte yang sah. Public key **wajib ada** jika ledger belum mengenalnya, dan **wajib tidak ada** jika sudah, supaya orang lain tidak bisa mengubah ukuran transaksi.
-- `chain_id` dan `nonce` mencegah transaksi dipakai ulang di jaringan lain atau dua kali.
-- `sig_type` menjadi byte pertama public key dan signature (1 = ML-DSA-44, 2 = cadangan ML-DSA-65). Algoritma tak dikenal langsung ditolak saat dibaca.
-- Setiap jenis tanda tangan memakai `context` FIPS 204 berbeda (`KISI-v1/tx`, `/block`, `/prevote`, `/precommit`, `/contract`), sehingga prevote tidak bisa dipakai sebagai precommit.
-- Ukuran maksimal satu transaksi 64 KB, cukup untuk kontrak terbesar yang diizinkan EVM.
+- Actions: `Call` (transfer, or call a contract), `Create` (deploy a contract), `RotateKey` (change the key), `Stake`.
+- The id of a transaction is a hash of its body alone, and this id is what is signed. Nodes that have pruned the signature can still calculate it.
+- Every transaction has only one valid form in bytes. The public key **must be there** if the ledger does not know it yet, and **must not be there** otherwise, so that nobody else can change the size of a transaction.
+- `chain_id` and `nonce` keep transactions from being used on another network, or twice.
+- `sig_type` is the first byte of public keys and signatures (1 = ML-DSA-44, 2 = reserved for ML-DSA-65). Unknown algorithms are refused while reading.
+- Every kind of signature has its own FIPS 204 `context` (`KISI-v1/tx`, `/block`, `/prevote`, `/precommit`, `/contract`), so nobody can use a prevote as a precommit.
+- A transaction has 64 KB at most, enough for the largest contract that the EVM allows.
 
-### Alamat dan nominal
+### Addresses and amounts
 
-- Alamat 20 byte dari hash public key **pertama**, sehingga kunci bisa diganti tanpa mengganti alamat.
-- Ditulis dalam Bech32m: `kisi1...` (43 karakter). Checksum-nya selalu menangkap sampai 4 karakter salah ketik, dan awalan `kisi` mencegah tertukar dengan alamat blockchain lain. Bentuk `0x...` dipakai di dalam kontrak dan alat Ethereum. Wallet, CLI, dan RPC menerima keduanya; jika huruf besar dan kecil dicampur, harus cocok dengan EIP-55.
-- Nominal dibaca dan ditulis sebagai desimal biasa (`1.5`). Koma, tanda, dan pemisah ribuan ditolak di `core/`; tampilan Indonesia menerjemahkannya lebih dulu.
+- An address has 20 bytes from the hash of the **first** public key, so the key can change while the address stays.
+- It is written as `kisi` and 33 characters in Base58, 37 altogether, for example `kisi29sZukF5vMLeB6j2mtQhrs9b5jPaxAtsY`. They hold the 20 bytes and 4 bytes of a checksum: the start of the hash with the tag `KISI-v1/address-text`. A mistyped address passes once in 4.3 billion times. The prefix keeps people from using addresses of another blockchain. Upper and lower case matter, and 0, O, I and l never appear.
+- 34 characters, as on Tron, would leave only 15 bits for the checksum, so one of 30,000 mistyped addresses would pass.
+- Until December 25, 2026, addresses were written in Bech32m, with 43 characters (`kisi1...`). They are still read everywhere. Contracts and Ethereum tools use `0x...`. If that mixes upper and lower case, it must follow EIP-55.
+- The protocol only uses the 20 bytes, so nodes with the old and the new way to write them understand each other.
+- Amounts are read and written as plain decimals (`1.5`). `core/` refuses commas, signs and separators. The website translates them first.
 
-### Smart contract
+### Smart contracts
 
-Kode: `core/src/evm/`. Cara memakai dan semua perbedaannya dari Ethereum ada di [CONTRACTS.md](CONTRACTS.md).
+Code: `core/src/evm/`. How to use them, and every difference from Ethereum, is in [CONTRACTS.md](CONTRACTS.md).
 
-- `revm` dengan aturan `OSAKA` yang ditulis eksplisit. Hanya dua langkahnya diganti: gas awal (memakai harga per byte kita) dan imbalan pengusul (dibayar di akhir blok, seperti transaksi lain).
-- Kontrak berlaku mulai sebuah upgrade, jadi hash genesis tidak berubah. Transfer biasa tidak melewati EVM, dan hasilnya terbukti sama.
-- State kontrak ada di tree yang sama: `Code(alamat)` dan `Storage(alamat, slot)`. Slot yang kosong dihapus, bukan disimpan sebagai nol.
-- Status, gas, dan event setiap transaksi di-hash menjadi `results_root`. Alasan kegagalan disimpan node, tetapi bukan bagian dari konsensus.
-- Transaksi kontrak baru dimasukkan kalau **batas** gasnya masih muat di blok, karena pemakaian sebenarnya baru diketahui setelah dijalankan.
+- `revm` with the rules `OSAKA`, named explicitly. Only two steps are replaced: the gas at the start (with our price per byte), and the reward of the proposer (paid at the end of the block, like for other transactions).
+- Contracts came with an upgrade, so the hash of the genesis did not change. Plain transfers do not go through the EVM, and were shown to have the same result.
+- The state of contracts is in the same tree: `Code(address)` and `Storage(address, slot)`. Empty slots are deleted, not stored as zero.
+- Status, gas and events of every transaction are hashed into `results_root`. Nodes store why something has failed, but that is not a part of the consensus.
+- A transaction for a contract only gets into a block if its gas **limit** still fits, because nobody knows what it will use before it has run.
 
 ### Wallet
 
-- Seed phrase 24 kata Inggris (BIP-39). Semua kunci diturunkan darinya, jadi 24 kata itu adalah backup yang lengkap, termasuk kunci hasil rotasi.
-- **Passkey (web).** Wallet bisa dibuat tanpa password. 24 katanya diturunkan dari rahasia 32 byte di dalam passkey: `SHA3-256(tag, keluaran PRF)`. Lihat [Passkey](#passkey) di bawah.
-- Penurunan kunci: `SHA3-256(tag, seed BIP-39, sig_type, nomor akun, nomor rotasi)`. Tidak ada penurunan dari public key seperti BIP-32, karena ML-DSA tidak mendukungnya dengan aman. Akibatnya kata yang sama **tidak** membuka akun di wallet blockchain lain, dan sebaliknya.
-- Brankas (web dan ekspor file): Argon2id 64 MiB, 3 putaran, lalu XChaCha20-Poly1305. Password minimal 8 karakter. Biaya Argon2 tersimpan di brankas, sehingga bisa dinaikkan nanti tanpa merusak brankas lama.
-- Android: kunci dibungkus Keystore (Tahap 9).
+- A phrase of 24 English words (BIP-39). All keys come from it, so these words are the whole backup, including changed keys.
+- **Passkeys (web).** A wallet can be made without a password. Its 24 words come from a secret of 32 bytes inside the passkey: `SHA3-256(tag, output of the PRF)`. See [below](#passkeys).
+- Keys are derived as `SHA3-256(tag, BIP-39 seed, sig_type, account number, rotation number)`. Nothing can be derived from public keys as in BIP-32, because ML-DSA does not support that safely. So the same words do **not** open an account in the wallet of another blockchain, and the other way round.
+- Vault (web and exported files): Argon2id with 64 MiB and 3 passes, then XChaCha20-Poly1305. Passwords have at least 8 characters. The cost of Argon2 is stored in the vault, so it can be raised later without breaking old ones.
+- Android: the key is wrapped with the Keystore (step 9).
 
-`core/` tidak pernah membaca jam atau angka acak. Nilai seperti itu diberikan pemanggil, supaya hasilnya sama di semua target.
+`core/` never reads a clock or random numbers. Callers pass such values in, so that the result is the same on every target.
 
-### Passkey
+### Passkeys
 
-Passkey memberi 32 byte rahasia lewat ekstensi PRF dari WebAuthn, dan hanya setelah pemiliknya mengonfirmasi dengan sidik jari, wajah, atau PIN. Rahasianya sama di setiap perangkat yang mendapat salinan passkey itu.
+A passkey gives a secret of 32 bytes with the PRF extension of WebAuthn, and only after its owner has confirmed with a finger, a face or a PIN. The secret is the same on every device that gets a copy of the passkey.
 
-| Cara | Asal 24 kata | Di perangkat baru |
+| Way | Where the 24 words come from | On a new device |
 |---|---|---|
-| Buat wallet dengan passkey | Diturunkan dari passkey | Pilih "Masuk dengan passkey", atau ketik 24 kata |
-| Beralih dari password ke passkey | Sudah ada sebelumnya | Tetap 24 kata. Passkey hanya membuka wallet di browser itu |
+| Create a wallet with a passkey | From the passkey | Choose "Sign in with a passkey", or type the 24 words |
+| Change from a password to a passkey | They existed before | Still the 24 words. The passkey only opens the wallet in this browser |
 
-- **Cloud-nya milik penyimpan passkey** (iCloud Keychain, Google Password Manager, atau pengelola password lain). Kisinode tidak menyimpan apa pun di server.
-- **24 kata tetap cadangan utama.** Passkey yang terhapus tidak bisa dibuat ulang. Karena itu beranda mengingatkan sampai kata-katanya pernah dibuka.
-- **Tahan kuantum.** PRF adalah HMAC-SHA-256. Tanda tangan passkey (ES256) tidak tahan kuantum, tetapi tidak dipakai untuk apa pun di sini. Enkripsi sinkronisasi di pihak Apple atau Google di luar kendali kita.
-- Masukan PRF (`KISI-v1/passkey`) dan cara penurunannya **tidak boleh berubah**. Nilainya dikunci di `core/tests/wallet.rs`, dan sudah dicocokkan dengan implementasi Python terpisah.
-- Byte pertama user id passkey membedakan kedua cara di tabel, supaya passkey yang hanya pembuka tidak menghasilkan wallet kosong yang membingungkan.
-- Dukungan PRF bergantung pada browser **dan** penyimpan passkey. Kalau tidak ada, aplikasi menyarankan 24 kata.
+- **The cloud belongs to whoever keeps the passkey** (iCloud Keychain, Google Password Manager, or another password manager). Kisinode stores nothing on a server.
+- **The 24 words are still the main backup.** A deleted passkey cannot be made again. So the home page reminds people until they have seen the words.
+- **Safe from quantum computers.** The PRF is HMAC-SHA-256. The signature of a passkey (ES256) is not, but nothing here uses it. How Apple or Google encrypt their sync is out of our control.
+- The input of the PRF (`KISI-v1/passkey`) and the way from there to the words **must never change**. The values are pinned in `core/tests/wallet.rs`, and were compared with a separate implementation in Python.
+- The first byte of the user id tells the two ways in the table apart, so that a passkey which only opens a wallet does not make a confusing empty one.
+- Whether a PRF is supported depends on the browser **and** on what keeps the passkey. Without it, the app suggests the 24 words.
 
 ## 7. Tokenomics
 
-- Total: 1.000.000.000 KISI, habis dalam 40 tahun
-- `reward(n) = 101.500.000 x 0,9^(n-1)`, n = 1..40
-- Porsi 70% untuk staker, 30% untuk **kas komunitas** (faucet dan misi edukasi). Fee dibagi sama
-- Satu tahun adalah 365 hari sungguhan, dihitung dari slot sejak pemilihan pertama
+- Supply: 1,000,000,000 KISI, all of it after 40 years
+- `reward(n) = 101,500,000 x 0.9^(n-1)`, n = 1..40
+- 70% for stakers, 30% for the **community pool** (faucet and education). Fees are shared the same way
+- A year has 365 real days, counted in slots since the first election
 
-| Tahun | Reward (juta) | Total keluar |
+| Year | Rewards (millions) | Paid in total |
 |---|---|---|
-| 1 | 101,50 | 10,2% |
-| 5 | 66,59 | 41,6% |
-| 10 | 39,32 | 66,1% |
-| 20 | 13,71 | 89,2% |
-| 40 | 0,67 | 100% |
+| 1 | 101.50 | 10.2% |
+| 5 | 66.59 | 41.6% |
+| 10 | 39.32 | 66.1% |
+| 20 | 13.71 | 89.2% |
+| 40 | 0.67 | 100% |
 
-**Cara menghitung.** Rumus langsung meluap dari `u128` di hitungan antara. Maka:
+**How it is calculated.** The formula itself overflows `u128` on the way. Therefore:
 
-- Tahun ke-40 membayar semua yang tersisa. Karena genesis sudah berisi 1 juta KISI, tahun itu lebih kecil dari rumusnya (0,67 juta, bukan 1,67).
-- Fungsi emisi kumulatif `E(slot)` dihitung dari jadwal itu. Reward satu rentang adalah `E(akhir) - E(awal)`.
-- Karena berbasis slot, slot kosong tidak memperpanjang jadwal dan total selalu tepat 1 miliar.
-- Reward yang tidak terambil validator offline masuk kas komunitas.
+- The last year pays everything that is left. The genesis already has 1 million KISI, so this year is smaller than the formula says (0.67 million, not 1.67).
+- A function for the total emission `E(slot)` follows this schedule. The reward for a span of time is `E(end) - E(start)`.
+- It counts slots, so empty ones do not make the schedule longer, and the total is always exactly 1 billion.
+- What validators miss while they are offline goes to the community pool.
 
-**Hadiah untuk node non-staker** menjadi eksperimen terpisah. Belum ada cara yang mencegah node palsu tanpa deposit atau identitas, jadi jangan dijanjikan ke pengguna.
+**Rewards for nodes without stake** are an experiment for later. Nobody knows a way that keeps fake nodes out without a deposit or an identity, so do not promise them.
 
-## 8. Penyimpanan dan data
+## 8. Storage and data
 
-Asumsi: 100 ribu transaksi per hari (±7 per slot, jadi semua slot berisi blok) dan 32 validator.
+Assumes 100,000 transactions per day (about 7 per slot, so every slot has a block) and 32 validators.
 
-| Data | Perkiraan |
+| Data | Estimate |
 |---|---|
-| Transaksi | 7,6 GB per 30 hari |
-| Suara, setiap suara sampai sekali | 68 GB per 30 hari |
-| Header | 0,1 GB per 30 hari |
-| Suara dengan 4 validator | 8,5 GB per 30 hari |
-| Disimpan server: sertifikat tiap 16 blok | 1,4 GB per 30 hari, bisa dipangkas |
-| Arsip setelah pruning | ±9 GB per tahun, belum termasuk state |
+| Transactions | 7.6 GB per 30 days |
+| Votes, if each arrives once | 68 GB per 30 days |
+| Headers | 0.1 GB per 30 days |
+| Votes with 4 validators | 8.5 GB per 30 days |
+| Stored by servers: certificates of every 16th block | 1.4 GB per 30 days, can be pruned |
+| Archive after pruning | about 9 GB per year, without the state |
 
-- **Suara setiap blok lebih mahal** daripada rancangan lama (7 GB, saat finalisasi hanya tiap 10 blok). Untuk server itu masih wajar, tetapi untuk validator di HP terlalu banyak. Sebelum validator HP dibuka, salah satu dari ini harus dipilih: slot lebih panjang, validator lebih sedikit, atau HP hanya menjadi light node.
-- HP validator: sekitar 100-250 MB dengan pruning, **selama jumlah akun di bawah ±100 ribu**. Setiap akun menyimpan public key 1.312 byte, jadi 100 ribu akun sudah ±140 MB.
-- Karena itu pembuatan akun butuh deposit kecil yang kembali saat akun dihapus.
-- Memproses satu blok penuh transfer, termasuk menulis ke SQLite dengan 100 ribu akun: ±9 ms di server. Blok penuh kontrak: ±0,1 detik untuk kebanyakan isi, paling lama ±0,4 detik.
-- Hasil dan event setiap transaksi ikut disimpan. Di browser hanya untuk blok yang masih ada, ditambah transaksi milik pengguna.
-- Transaksi yang masih menunggu hanya ada di memori. Jika node mati, pengirim harus mengirim ulang.
-- Mulai Tahap 6 suara disebar dengan pola "tawarkan dulu, kirim jika diminta", supaya tidak terkirim berulang.
+- **Votes on every block cost a lot.** That is fine for servers. A validator on a phone uses about 230 MB per month with 16 validators while the network is quiet, but 45 GB if every slot has a block. The website says so before somebody starts one.
+- Every account stores a public key of 1,312 bytes, so 100,000 accounts take about 140 MB. Accounts may need a small deposit one day, which comes back when they are deleted.
+- Processing a full block of transfers, including writing to SQLite with 100,000 accounts: about 9 ms on a server. Full blocks of contracts: about 0.1 seconds for most, and 0.4 seconds at most.
+- Results and events of every transaction are stored. Browsers keep them for the blocks that they still have, and for the transactions of the user.
+- Waiting transactions are only in memory. If a node stops, the sender has to send them again.
+- Votes of others are offered first and sent when asked for, so that they are not sent again and again.
 
-## 9. Risiko
+## 9. Risks
 
-| Risiko | Mitigasi |
+| Risk | What we do |
 |---|---|
-| Sybil pada kas komunitas | Batas klaim faucet per perangkat, Turnstile di web |
-| Banyak HP offline | Cadangan validator, node jangkar, pemulihan bobot |
-| Blok yang sengaja dibuat berat | Harga gas mengikuti waktu sebenarnya di Rust dan WASM, diukur ulang setiap kali `revm` diperbarui |
-| Chain split | Satu verifier di semua target, digest hasil dipin di test, `fips204` sebagai pembanding, aturan suara dicoba di semua urutan kejadian |
-| 1/3 validator mati | Rantai menunggu, tidak bercabang. Validator tersebar di beberapa penyedia |
-| Bug library kripto | Versi dikunci tepat, `cargo audit` di CI, `sig_type` |
-| `webrtc` berubah atau tidak cocok di HP | Lolos di Chromium ([Tahap 0b](PHASE-0B.md)); dibungkus trait `Transport`, diuji di HP bersama APK |
-| Kuota boros | Validator pakai Wi-Fi, pengguna lain light node |
-| Terpusat di server sendiri | Batasi porsi validator milik tim |
-| Play Store menolak | Jalur utama APK langsung (bagian 14) |
-| Hukum | Tidak menjanjikan keuntungan; cek aturan OJK sebelum diperdagangkan |
+| Many fake people at the community pool | The faucet limits claims per address and per IP address, with Turnstile |
+| Many phones offline at once | Most stake is on servers, and validators that are offline leave the list within two hours |
+| Blocks that are slow on purpose | Gas prices follow the real time in Rust and WASM, measured again whenever `revm` is updated |
+| The chain splits | One verifier on every target, results pinned in tests, `fips204` to compare with, and voting rules tried in every order of events |
+| 1/3 of the votes offline | The chain waits and does not fork. Validators are spread over several providers |
+| A bug in the cryptography | Exact versions, `cargo audit` in CI, `sig_type` |
+| `webrtc` changes, or fails on phones | Passed in Chromium ([step 0b](PHASE-0B.md)), hidden behind the trait `Transport`, tested on phones with the app |
+| Traffic | Validators use Wi-Fi, all others are light nodes |
+| Everything on our own servers | Anybody can become a validator, and stake moves to others |
+| The Play Store refuses the app | The app can be downloaded directly (section 14) |
+| Law | No promise of profit. Check the rules of the authorities before any trading |
 
-## 10. Tahapan
+## 10. Steps
 
-| Tahap | Isi | Selesai jika |
+| Step | Content | Done when |
 |---|---|---|
-| 0 | Benchmark ML-DSA di HP dan browser | Waktu sign/verify tercatat di minimal 1 HP kelas bawah dan 1 kelas menengah |
-| 0b | Uji risiko: `webrtc` native ke Chromium, `revm` dan `jmt` di wasm32 | **Selesai**, lihat [hasilnya](PHASE-0B.md) |
-| 1 | Wallet dan transaksi | **Selesai**: vektor ACVP dan Wycheproof lulus di native dan WASM |
-| 2 | Ledger 1 node | **Selesai**: state root sama di native, WASM, dan SQLite |
-| 3a | P2P antar node server | **Selesai**: node baru mengejar seluruh rantai, transaksi dan blok menyebar lewat node perantara |
-| 3b | Node di browser | **Selesai**: browser yang hanya punya WebRTC mengejar seluruh rantai dari browser lain, dan wallet web mengirim koin |
-| 4a | Aturan yang bisa diperbarui | **Selesai**: simulasi melewati upgrade, node lama berhenti rapi lalu menyusul setelah diperbarui |
-| 4b | Banyak validator dan finalisasi | **Selesai**: simulasi deterministik lulus (node mati, jaringan pecah, validator curang), dan 4 validator asli tetap jalan saat 1 dimatikan ([hasil](BENCHMARK.md#jaringan-asli)) |
-| 5 | `revm`, Solidity, dan RPC | **Selesai**: ERC-20 dibuat dari web, dikirim ke orang lain, dan terbaca lewat `viem` dan `ethers` ([cara pakai](CONTRACTS.md)) |
-| 6 | Staking, reward, slashing, faucet | Total emisi simulasi 40 tahun tepat 1B: **lulus**. Berlaku di jaringan uji sejak slot 4800 ([aturannya](STAKING.md)). Sisanya: pemilihan pertama, yang menunggu 100.000 KISI dititipkan |
-| 7 | Explorer publik, snapshot, Chainlist | Berjalan 30 hari, pemakaian data terukur |
-| 8 | Audit dan evaluasi | Temuan kritis ditutup |
-| 9 | APK Android | 2 browser + 1 HP sinkron |
+| 0 | Benchmark of ML-DSA on phones and in browsers | Times for signing and verifying are known for a cheap phone and a better one |
+| 0b | Largest risks: `webrtc` between native programs and Chromium, `revm` and `jmt` in wasm32 | **Done**, see the [results](PHASE-0B.md) |
+| 1 | Wallet and transactions | **Done**: vectors of ACVP and Wycheproof pass natively and in WASM |
+| 2 | Ledger of 1 node | **Done**: the same state root natively, in WASM and in SQLite |
+| 3a | P2P between servers | **Done**: a new node catches up the whole chain, and transactions and blocks spread through other nodes |
+| 3b | Nodes in browsers | **Done**: a browser with nothing but WebRTC catches up from another browser, and the web wallet sends coins |
+| 4a | Rules that can be updated | **Done**: a simulation passes an upgrade, and old nodes stop cleanly and catch up after an update |
+| 4b | Several validators and finality | **Done**: deterministic simulations pass (crashes, split networks, cheaters), and 4 real validators go on while one is off ([results](BENCHMARK.md#the-real-network)) |
+| 5 | `revm`, Solidity and RPC | **Done**: an ERC-20 token was created on the website, sent to somebody, and read with `viem` and `ethers` ([guide](CONTRACTS.md)) |
+| 6 | Staking, rewards, penalties, faucet | The emission of 40 simulated years is exactly 1 billion: **passed**. On the test network since slot 4800 ([rules](STAKING.md)) |
+| 7a | English, short addresses, details of contract calls | Old links, addresses and wallets still work |
+| 7b | Landing page | Runs on phones, in both languages and themes, and without animations |
+| 7c | KisiScan, a public explorer with verified contracts and an API | Shows the whole history, and Hardhat and Foundry verify contracts there |
+| 7d | Validators in browsers | Start and stop work in a real browser, and no crash leads to two votes |
+| 7e | Snapshots, checkpoints, light nodes | New nodes start without checking every block, and old validators cannot fool them |
+| 7f | Chainlist, TURN, 30 days | The network has run for 30 days, and its traffic is known |
+| 8 | Audit and evaluation | Critical findings are fixed |
+| 9 | Android app | 2 browsers and 1 phone are in sync |
 
-Tahap 0b ditarik ke depan karena kegagalannya mengubah arsitektur, bukan sekadar kode. APK (dulu 3c) digeser ke akhir pada 24 Desember 2026, dan Solidity (dulu 7) ditarik ke depan, supaya chain stabil dulu.
+## 11. Decisions
 
-## 11. Keputusan yang masih terbuka
+Decided for step 6 (December 25, 2026):
 
-Diputuskan di Tahap 6 (25 Desember 2026):
+- Smallest stake of a validator: 1,000 KISI. Withdrawing takes 7 days
+- Deposits for accounts and rewards for nodes without stake are postponed, because nobody knows a way that keeps fake nodes out
 
-- Stake minimum validator 1.000 KISI, penarikan menunggu 7 hari
-- Validator hanya di PC dan server. HP dan browser memeriksa semua blok dan bisa menitipkan stake
-- Deposit akun dan hadiah untuk node tanpa stake ditunda, karena belum ada cara yang mencegah node palsu
+Decided for step 7 (December 25, 2026):
 
-Masih terbuka: masa checkpoint (Tahap 7), yang harus lebih pendek dari 7 hari.
+- English everywhere, with Indonesian as a choice on the website and the faucet
+- Addresses with 37 characters
+- Validators in browsers, on computers and on phones
+- The explorer is called KisiScan, at `kisiscan.kevincode.space`, with its code in the private repository `ikhsan0x/kisinode-explorer`
+- No empty blocks ([why](CONSENSUS.md#why-blocks-are-only-made-when-there-are-transactions))
 
-Harus diputuskan sebelum wallet dirilis ke publik: domain tetap (bagian 15).
+Still open: the age of a checkpoint (step 7e), which must be shorter than 7 days.
 
-## 12. Aturan pengerjaan
+To be decided before the wallet is released to the public: the final domain (section 15).
 
-- Komentar kode ditulis dalam bahasa Inggris
-- Git pull dan commit hanya dilakukan di Claude Cloud
-- Riset dan pencarian kode memakai code-review-graph
+## 12. Rules for the work
 
-## 13. Versi
+- Code comments, texts and docs are in English. The website also has Indonesian
+- Git pull and commit happen only in Claude Cloud
+- Research and searches in the code use code-review-graph
 
-Dicek langsung di registry resmi pada 23 Desember 2026 (UTC). Cek ulang saat setup tiap bagian, lalu kunci.
+## 13. Versions
 
-| Alat | Versi |
+Checked in the official registries on December 23, 2026 (UTC). Check again when setting up a part, then pin.
+
+| Tool | Version |
 |---|---|
 | Rust | 1.100.1 |
 | `ml-dsa` / `fips204` | 0.1.3 / 0.5.2 |
@@ -356,13 +377,13 @@ Dicek langsung di registry resmi pada 23 Desember 2026 (UTC). Cek ulang saat set
 | Gradle | 9.9.4 |
 | Kotlin | 2.5.0 |
 | Compose BOM / JNA | 2026.12.00 / 5.19.1 |
-| NDK | r28 atau lebih baru |
+| NDK | r28 or later |
 
-`fips204` minimal 0.5.2 karena versi itu menutup RUSTSEC-2026-0682 dan RUSTSEC-2026-0707.
+`fips204` has to be 0.5.2 or later, because that version fixes RUSTSEC-2026-0682 and RUSTSEC-2026-0707.
 
-## 14. Build dan distribusi APK
+## 14. Building and distributing the app
 
-Output: `arm64-v8a`, `armeabi-v7a`, dan universal (kedua ABI ARM). Build debug menambah `x86_64` untuk emulator. `armeabi-v7a` hanya menjadi light node.
+Output: `arm64-v8a`, `armeabi-v7a`, and universal (both ABIs of ARM). Debug builds add `x86_64` for emulators. `armeabi-v7a` is only a light node.
 
 ```kotlin
 android {
@@ -390,7 +411,7 @@ android {
 }
 ```
 
-`proguard-rules.pro` (UniFFI memakai JNA):
+`proguard-rules.pro` (UniFFI uses JNA):
 
 ```
 # Keep JNA and generated bindings, which are accessed by reflection
@@ -399,99 +420,94 @@ android {
 -dontwarn java.awt.**
 ```
 
-R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan pilihan `opt-level` mengikuti hasil [BENCHMARK.md](BENCHMARK.md). Jangan memakai `panic = "abort"`: UniFFI menangkap panic Rust lewat unwinding, dan tanpa itu aplikasi langsung mati.
+R8 does not shrink native libraries in Rust. `Cargo.toml` sets their size, and `opt-level` follows [BENCHMARK.md](BENCHMARK.md). Never use `panic = "abort"`: UniFFI catches panics of Rust by unwinding, and without that the app would die at once.
 
-### Aturan Android yang memengaruhi desain
+### Rules of Android that matter for the design
 
-- **Foreground service.** Tipe `dataSync` dibatasi 6 jam per 24 jam untuk aplikasi dengan target Android 15 ke atas. Validator memakai `specialUse`, yang tidak punya batas waktu di dokumentasi, tetapi alasannya ditinjau Google jika aplikasi masuk Play.
-- **Halaman memori 16 KB.** Wajib untuk library 64-bit. NDK r28 ke atas sudah sesuai secara bawaan.
-- **Verifikasi developer.** Berlaku di Indonesia sejak 30 September 2026 untuk toko yang berpartisipasi. FAQ Google menyebut sideload langsung belum kena dan menyusul secara global pada 2027, sementara halaman akun terbatas menulis lebih ketat. Cek ulang sebelum rilis.
-- **Akun *limited distribution*.** Gratis, tanpa kartu identitas, maksimal 50 perangkat. Cukup untuk testnet awal. Akun penuh $25.
-- **Play Store.** Melarang mining di perangkat dan tidak menyebut staking atau validasi, jadi lolos review tidak bisa dipastikan.
+- **Foreground service.** The type `dataSync` is limited to 6 hours in 24 for apps that target Android 15 or later. Validators use `specialUse`, for which the documentation names no limit, but Google reviews the reason if the app goes to Play.
+- **Memory pages of 16 KB.** Required for 64-bit libraries. NDK r28 and later do it by default.
+- **Developer verification.** Applies in Indonesia since September 30, 2026, for stores that take part. The FAQ of Google says that direct downloads are not affected yet and follow worldwide in 2027, while the page about limited accounts sounds stricter. Check again before the release.
+- **Account with *limited distribution*.** Free, without an identity card, 50 devices at most. Enough for a first test network. The full account costs $25.
+- **Play Store.** Forbids mining on the device, and does not mention staking or validating, so nobody can be sure to pass the review.
 
-## 15. Deploy
+## 15. Deployment
 
-| Bagian | Tempat | Batas gratis |
+| Part | Place | Free limits |
 |---|---|---|
-| Web | Workers static assets, `kisinode.kevincode.space` | Request tanpa batas |
-| Signaling | Worker + Durable Objects | 100 ribu request/hari; 20 pesan WebSocket masuk dihitung 1 request |
-| Relay | TURN Cloudflare | 1.000 GB/bulan, lalu $0,05/GB |
-| Indexer explorer | D1, atau addon PostgreSQL gratis di Northflank | D1: 100 ribu baris tulis/hari, 5 GB. Northflank: 1 addon |
-| Validator 1 | Railway, Singapura, `node.kevincode.space` | Tidak ada, bayar sesuai pemakaian (±$0,1 per bulan) |
-| Validator 2 | Northflank, Eropa Barat, `node2.kevincode.space` | 1 proyek, 2 layanan, tetapi hanya 1 volume |
-| Validator 3 | Railway, Amerika Barat, `node3.kevincode.space` | Sama seperti validator 1 |
-| Validator 4 | Railway, Amsterdam, `node4.kevincode.space` | Sama seperti validator 1 |
-| RPC publik | Northflank, `rpc.kevincode.space` | Layanan kedua, tanpa volume |
-| Faucet | Worker `kisinode-faucet` + Durable Object + Turnstile, `faucet.kevincode.space`. Kodenya di repo privat `ikhsan0x/kisinode-faucet` | Sama seperti signaling |
+| Website | Workers static assets, `kisinode.kevincode.space` | Requests without a limit |
+| Signaling | Worker + Durable Objects | 100,000 requests per day. 20 incoming WebSocket messages count as 1 |
+| Relay | TURN of Cloudflare | 1,000 GB per month, then $0.05 per GB |
+| Validator 1 | Railway, Singapore, `node.kevincode.space` | None, paid by usage (about $0.1 per month) |
+| Validator 2 | Northflank, Western Europe, `node2.kevincode.space` | 1 project, 2 services, but only 1 volume |
+| Validator 3 | Railway, western USA, `node3.kevincode.space` | Like validator 1 |
+| Validator 4 | Railway, Amsterdam, `node4.kevincode.space` | Like validator 1 |
+| Public RPC | Northflank, `rpc.kevincode.space` | The second service, without a volume |
+| Faucet | Worker `kisinode-faucet` + Durable Object + Turnstile, `faucet.kevincode.space`. Its code is in the private repository `ikhsan0x/kisinode-faucet` | Like signaling |
+| KisiScan | Railway at first, later a server of our own: full node, indexer, website with API, PostgreSQL, Redis | None, paid by usage (about $3-4 per month) |
 
-- Signaling **wajib** memakai WebSocket hibernation. Tanpa itu, koneksi yang diam tetap memakan kuota durasi.
-- Worker hanya mempertemukan peer; data blok lewat WebRTC.
-- `web/static/network.json` menentukan jaringan yang dipakai situs: genesis, alamat server (`wss://`), dan server ICE. Mengganti genesis berarti memulai jaringan baru, dan semua saldo hilang.
-- Jaringan uji sekarang berjalan sejak 24 Desember 2026 dengan empat validator. Ini jaringan kedua: jaringan pertama (satu validator, 4 blok) dihentikan di hari yang sama, dan semua saldo serta nonce-nya dibawa.
-- **Yang membuat rantai berhenti:** dua validator mati bersamaan. Northflank atau satu region Railway yang mati tidak menghentikannya, tetapi Railway yang mati seluruhnya iya. Karena itu salah satunya sebaiknya pindah ke VPS.
-- Validator dipasang dari `deploy/Dockerfile` dan dikunci ke satu commit, jadi push ke repo tidak memulainya ulang. **Perbarui satu per satu**, dan tunggu yang pertama menyusul sebelum lanjut ke berikutnya.
-- Setiap validator membuat kuncinya sendiri di volume (`/data/v2`). Kunci itu tidak pernah keluar dari servernya. `start-validator key` mencetak kunci publiknya untuk dimasukkan ke genesis.
-- `PEERS` berisi validator yang dihubungi. Dari setiap pasangan cukup satu yang menghubungi: 1 → 2, 2 → 3 dan 4, 3 → 1 dan 4, 4 → 1.
-- Validator tanpa volume tidak boleh dipakai. Setelah restart ia lupa suaranya dan bisa memilih dua blok berbeda. Node biasa (`join-network`) aman tanpa volume, karena bisa mengunduh ulang rantainya.
-- Kontrak berlaku sejak slot 2498 (25 Desember 2026, 08.30 WIB), lewat upgrade pertama jaringan ini.
-- Staking berlaku sejak slot 4800 (25 Desember 2026, 12.20 WIB), lewat upgrade kedua.
-- **Kunci wallet faucet hanya ada di Durable Object-nya.** Alamatnya tertulis di aturan jaringan, jadi menghapus objek itu berarti mengganti alamat lewat upgrade.
-- **RPC publik bukan validator.** Ia node biasa (`join-network --rpc 0.0.0.0:8545`), supaya permintaan yang berat tidak pernah memperlambat pemungutan suara.
-- Tiap host menulis alamat asli pengunjung di header yang berbeda: Railway `X-Real-IP`, Northflank `X-Envoy-External-Address`. Pilih dengan `--behind-proxy=HEADER`, dan pastikan host itu menimpa nilai kiriman pengunjung.
-- **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase. Passkey terikat lebih kuat lagi: di domain baru passkey lama tidak bisa dipakai sama sekali, sehingga hanya 24 kata yang menolong.
-- Satu transaksi menulis 3-4 baris di D1 (tabel dan indeks), jadi paket gratis cukup untuk ±25-33 ribu transaksi per hari. Di atas itu perlu Workers Paid ($5/bulan).
+- Signaling **must** use WebSocket hibernation. Otherwise connections that do nothing still use up the quota for duration.
+- The Worker only introduces peers. Blocks go through WebRTC.
+- `web/static/network.json` decides which network the website uses: genesis, addresses of servers (`wss://`), and ICE servers. Another genesis means a new network, and all balances are lost.
+- The current test network runs since December 24, 2026, with four validators. It is the second one: the first (one validator, 4 blocks) was stopped on the same day, and all balances and nonces were moved.
+- **What stops the chain:** two validators offline at the same time. Northflank, or one region of Railway, does not stop it, but all of Railway does. So one of them should move to a server elsewhere.
+- Validators are built from `deploy/Dockerfile` and pinned to one commit, so pushing to the repository does not restart them. **Update one at a time**, and wait until it has caught up before the next one.
+- Every validator makes its own key in its volume (`/data/v2`). It never leaves that server. `start-validator key` prints the public key for the genesis.
+- `PEERS` names the validators to connect to. One of each pair is enough: 1 → 2, 2 → 3 and 4, 3 → 1 and 4, 4 → 1.
+- Never run a validator without a volume. After a restart it would forget its votes and could choose two different blocks. Ordinary nodes (`join-network`) are fine without one, because they can download the chain again.
+- Contracts exist since slot 2498 (December 25, 2026, 01:30 UTC), with the first upgrade of this network.
+- Staking exists since slot 4800 (December 25, 2026, 05:20 UTC), with the second one.
+- **Only the Durable Object has the key of the faucet.** Its address is part of the rules of the network, so deleting the object would mean changing the address with an upgrade.
+- **Decide on the final domain before the wallet is released to the public.** Browsers tie data to the address of a website, so moving means that every user has to restore the wallet from its words. Passkeys are tied even more: the old ones cannot be used at all on a new domain, so only the 24 words help.
 
-### Memindahkan validator ke VPS
+### Moving a validator to another server
 
-**Dengan stake, langkah 2 menjadi lebih penting:** dua mesin dengan wallet yang sama bisa kehilangan 5% stake dan tempatnya selamanya. Program mencoba mencegahnya (lihat [STAKING.md](STAKING.md#hukuman)), tetapi jangan mengandalkannya.
+**With stake, step 2 matters even more:** two machines with the same wallet can lose 5% of the stake, and their place forever. The program tries to prevent that (see [STAKING.md](STAKING.md#penalties)), but do not rely on it.
 
-Semua yang membedakan sebuah validator ada di volumenya, di `/data/v2`: wallet (`validator.kisi`), password-nya (`password`), genesis, seluruh blok, dan catatan suaranya.
+Everything that makes up a validator is in its volume, in `/data/v2`: the wallet (`validator.kisi`), its password (`password`), the genesis, all blocks, and the record of its votes.
 
-1. Di VPS: `docker build -f deploy/Dockerfile -t kisinode .`
-2. Matikan layanan di Railway. **Dua validator dengan wallet yang sama tidak boleh menyala bersamaan**, karena keduanya bisa memilih blok berbeda di waktu yang sama. Tiga validator lain menjaga rantai tetap jalan selama pemindahan.
-3. Salin seluruh isi `/data` ke VPS, misalnya ke `/srv/kisinode`. `chain.sqlite` harus disalin bersama berkas `-wal` dan `-shm` kalau ada.
-4. Jalankan: `docker run -d --restart always -v /srv/kisinode:/data -p 127.0.0.1:5475:5475 -e PEERS="wss://node2.kevincode.space wss://node3.kevincode.space" kisinode`
-5. Pasang proxy TLS di depannya yang mengisi `X-Real-IP` dengan alamat pengunjung. Nilai kiriman pengunjung harus ditimpa, karena pemblokiran memakai alamat itu.
-6. Arahkan alamat lamanya, misalnya `node.kevincode.space`, ke VPS. Situs dan wallet pengguna tidak perlu diubah.
+1. On the new server: `docker build -f deploy/Dockerfile -t kisinode .`
+2. Turn off the service at Railway. **Two validators with the same wallet must never run at the same time**, because they could vote for different blocks. The other three validators keep the chain going meanwhile.
+3. Copy all of `/data` to the server, for example to `/srv/kisinode`. Copy `chain.sqlite` together with its files `-wal` and `-shm`, if there are any.
+4. Run: `docker run -d --restart always -v /srv/kisinode:/data -p 127.0.0.1:5475:5475 -e PEERS="wss://node2.kevincode.space wss://node3.kevincode.space" kisinode`
+5. Put a TLS proxy in front that writes the address of the visitor to `X-Real-IP`. It must replace whatever the visitor sends, because blocking uses this address.
+6. Point the old address, such as `node.kevincode.space`, to the server. Nothing changes for the website and the wallets.
 
-Langkah 2 sampai 4 pernah diuji di container lokal dengan versi satu validator: rantai utuh setelah dimatikan paksa, dan validator lanjut dari salinan datanya.
+Steps 2 to 4 were tested in a local container with the version for one validator: the chain was intact after a forced stop, and the validator went on from the copy of its data.
 
-## 16. History per node
+## 16. How much history nodes keep
 
-Semua node memakai chain yang sama; hanya jumlah history yang berbeda.
+All nodes use the same chain. Only the amount of history differs.
 
-| Node | Yang disimpan |
+| Node | Keeps |
 |---|---|
-| HP validator | Transaksi dan header 24 jam, signature dan suara 1.000 blok terakhir, state terkini |
-| HP biasa / web | Checkpoint final, header terbaru, transaksi sendiri |
-| Explorer | 30 hari terakhir |
-| Arsip (PC/VPS) | Semua sejak blok pertama |
+| Phone, web | The final checkpoint, the newest headers, its own transactions |
+| Validator in a browser | The newest state, the last 1,000 blocks with their signatures |
+| Explorer, archive (PC or server) | Everything since the first block |
 
-Data lama diambil dari arsip dan dicocokkan dengan hash final.
+Old data comes from archives and is compared with the final hash.
 
-Node web harus bisa sinkron ulang jika IndexedDB terhapus. Ini kejadian biasa: Safari menghapus data situs yang tidak disentuh selama 7 hari pemakaian, kecuali aplikasinya dipasang ke layar utama. Karena itu wallet web wajib mendorong backup seed phrase sejak awal.
+Nodes in browsers must be able to catch up again if IndexedDB was deleted. That is normal: Safari deletes the data of websites that were not touched during 7 days of use, unless they were added to the home screen. So the web wallet has to insist on writing down the words from the start.
 
-## 17. Explorer dan full node
+## 17. Explorers and full nodes
 
-- Explorer internal: di web (SvelteKit) dan APK, membaca data lokal. Berisi TPS, median harga gas, isi blok, transaksi per menit, blok dan transaksi terbaru, halaman alamat, dan halaman validator. Semua dihitung dari blok yang tersimpan di perangkat, jadi di browser hanya mencakup blok terbaru
-- **Arti angkanya.** TPS dihitung dari slot yang sudah selesai dalam 60 detik terakhir. Median harga gas (biaya dasar + tip) diambil dari ±100 transaksi terakhir, dan ditulis dalam Gwei: 1 Gwei = 0,000000001 KISI
-- **Halaman validator** menampilkan blok, transaksi, biaya yang diterima, dan blok terakhir yang ia buat atau tanda tangani. Yang tidak muncul di 20 blok terakhir ditandai "Tidak terlihat". Tidak ada angka "slot terlewat", karena slot tanpa transaksi memang kosong
-- Explorer publik: `/explorer`, data dari indexer D1 atau full node
-- Full node: program Rust terpisah (`node/`, perintah `kisinode`) yang memakai `core/`. Menyimpan semua blok, dan state 1.000 blok terakhir
-- API lokal: HTTP + JSON di `127.0.0.1:5474`. Nominal selalu string. JSON-RPC ala Ethereum ada di `/rpc`, tanpa batas laju
-- `kisinode join` ikut jaringan uji publik tanpa persiapan, karena genesis dan alamat node sudah ada di dalam program (dari `web/static/network.json`)
+- **The explorer in the wallet** reads the data on the device: TPS, median gas price, how full blocks are, transactions per minute, newest blocks and transactions, pages for addresses and validators. In a browser it only covers the newest blocks.
+- **What the numbers mean.** TPS counts the slots that ended in the last 60 seconds. The median gas price (base fee and tip) comes from about 100 recent transactions, in Gwei: 1 Gwei = 0.000000001 KISI.
+- **The page of the validators** shows blocks, transactions, fees earned, and the last block that a validator has built or signed. Whoever did not appear in the last 20 blocks is marked "Not seen". There is no number of missed slots, because slots without transactions are empty anyway.
+- **KisiScan** (step 7c) is a website of its own with the whole history, verified source code of contracts, and a public API. Its data comes from a full node of its own.
+- **Full node:** a separate program in Rust (`node/`, command `kisinode`) that uses `core/`. It keeps all blocks, and the state of the last 1,000.
+- **Local API:** HTTP and JSON at `127.0.0.1:5474`. Amounts are always strings. JSON-RPC like on Ethereum is at `/rpc`, without a rate limit.
+- `kisinode join` joins the public test network without any preparation, because the genesis and the addresses of the nodes are part of the program (from `web/static/network.json`).
 
-### Benchmark jaringan
+### Benchmark of the network
 
-`kisinode bench` mengukur jaringan yang sedang berjalan: dari satu alamat sumber ke banyak alamat baru, lalu balik lagi.
+`kisinode bench` measures a running network: from one address to many new ones, and back.
 
-- Alamat barunya diturunkan dari 24 kata wallet sumber, mulai nomor akun 1.000.000. Karena itu koin tidak bisa hilang: `--collect` menemukan dan mengembalikan sisa dari pengujian yang terputus.
-- Batasnya sudah pasti dari aturan jaringan: 38 transfer per blok, atau 6,3 TPS. Kiriman pertama tiap alamat baru membawa public key, jadi hanya 25 per blok. Benchmark memastikan jaringan benar-benar mencapainya.
-- Blok penuh menaikkan biaya dasar sampai 1/8 per blok. Di uji lokal, 52 blok penuh berturut-turut menaikkannya dari 1 ke 358 Gwei. Ini perilaku yang benar, dan turun lagi setelah sepi.
-- Setiap alamat baru menambah ±1,4 KB state di semua node untuk selamanya. Untuk pengukuran lama, naikkan `--rounds`, bukan `--accounts`.
-- VPS tidak wajib di awal: pengembangan dengan 2 browser + 1 HP, testnet kecil dengan PC, testnet publik dengan VPS
+- The new addresses come from the 24 words of the wallet that pays, starting with account number 1,000,000. So no coins can be lost: `--collect` finds and returns what an interrupted test has left behind.
+- The limit follows from the rules: 38 transfers per block, or 6.3 TPS. The first transaction of every new address brings its public key, so only 25 of those fit. The benchmark makes sure that the network really gets there.
+- Full blocks raise the base fee by up to 1/8 per block. In a local test, 52 full blocks in a row raised it from 1 to 358 Gwei. That is right, and it falls again when the network is quiet.
+- Every new address adds about 1.4 KB to the state of all nodes, forever. For long measurements, raise `--rounds` and not `--accounts`.
 
-## 18. Struktur repo
+## 18. Structure of the repository
 
 ```
 core/       Rust: blocks, transactions, votes, crypto, wallet
@@ -502,82 +518,81 @@ node/       Rust: full node, local API, command line wallet
 bench/      Rust: ML-DSA benchmark, native and browser
 wasm/       Rust: browser bindings
 web/        SvelteKit site and wallet, and the signaling Worker in web/worker
+contracts/  Solidity: the token of the website, and a contract for tests
 docs/       Plan and measurements
-spikes/     Phase 0b risk checks, removed once the real code covers them
-android/    Kotlin app                         (phase 9)
+spikes/     Step 0b risk checks, removed once the real code covers them
+android/    Kotlin app                         (step 9)
 ```
 
-## 19. Identitas merek
+## 19. Brand
 
 **Slogan:** Post-quantum blockchain in your hand
 
-**Deskripsi:** Kisinode is a lightweight, post-quantum blockchain where phones and browsers can be nodes. EVM-compatible smart contracts are on the roadmap. Built for education.
+**Description:** Kisinode is a lightweight, post-quantum blockchain where phones and browsers can be nodes, with EVM-compatible smart contracts. Built for education.
 
 ### Logo
 
-Konsep: coin dengan satu heksagon (kisi/lattice) yang terbelah garis kisinya sendiri. Belahannya membentuk huruf K. Berkas: `web/src/lib/assets/logo.svg`.
+Idea: a coin with one hexagon (*kisi* means lattice) that is split by the lines of its own lattice. The pieces form the letter K. File: `web/src/lib/assets/logo.svg`.
 
-| Elemen | Spesifikasi (grid 512 x 512) |
+| Element | Specification (grid of 512 x 512) |
 |---|---|
-| Lingkaran | Pusat (256,256), radius 256, violet |
-| Heksagon | Pusat (256,256), radius 194, sudut di atas, putih |
-| Belahan | Lebar 34, dari pusat ke atas, bawah, kanan atas, dan kanan bawah |
-| Sudut | Dibulatkan 5 |
+| Circle | Center (256,256), radius 256, violet |
+| Hexagon | Center (256,256), radius 194, a corner at the top, white |
+| Gaps | 34 wide, from the center to the top, bottom, upper right and lower right |
+| Corners | Rounded by 5 |
 
-- Jangan diregangkan, diputar, atau diberi bayangan
-- Satu warna (ikon notifikasi, cetak): heksagonnya saja, tanpa lingkaran
-- Ikon aplikasi: latar violet penuh, heksagon diperkecil ke 86% supaya berada di safe zone
-- Sudah dibandingkan dengan 16 logo coin besar, tetapi **belum dicek ke merek dagang terdaftar**. Lakukan sebelum rilis publik
+- Never stretch it, turn it, or give it a shadow
+- In one color (notification icon, print): only the hexagon, without the circle
+- App icon: violet background, with the hexagon at 86% to stay in the safe zone
+- It was compared with the logos of 16 large coins, but **not with registered trademarks**. Do that before the public release
 
-### Warna
+### Colors
 
-| Peran | Gelap | Terang |
+| Role | Dark | Light |
 |---|---|---|
-| Latar | #0B1020 | #F3F5FB |
+| Ground | #0B1020 | #F3F5FB |
 | Panel | #141B31 | #FFFFFF |
-| Teks | #E8ECF8 | #0B1020 |
-| Aksi utama | #2EE6C5 | #0A7A68 |
-| Blok | #2EE6C5 | #0E9F86 |
-| Transaksi pengguna | #7C6CFF | #6554F0 |
+| Text | #E8ECF8 | #0B1020 |
+| Main action | #2EE6C5 | #0A7A68 |
+| Block | #2EE6C5 | #0E9F86 |
+| Transaction of the user | #7C6CFF | #6554F0 |
 | Logo | #6C5CFF | #6C5CFF |
 
-Huruf: Atkinson Hyperlegible Next dan Mono, karena 0/O dan 1/l tidak tertukar. Itu penting untuk alamat dan 24 kata. Disajikan dari situs sendiri, bukan dari Google.
+Typefaces: Atkinson Hyperlegible Next and Mono, because they do not confuse 0 with O or 1 with l. That matters for addresses and the 24 words. The website serves them itself, not from Google.
 
-### Aplikasi
+### App
 
-Design layar untuk web dan APK sudah disetujui. Yang perlu diingat saat membuatnya:
+The screens for web and Android are approved. What to remember when building them:
 
-- **Kisi blok:** satu heksagon untuk satu slot 6 detik. Pengguna melihat kirimannya masuk blok, lalu final. Status "final" tampil sejak Tahap 4, karena sebelum itu belum ada finalitas.
-- **Tab utama:** Beranda, Peta, Node, Jelajah. Pengaturan ada di pojok kanan atas.
-- **Peta node** hanya sampai tingkat kota dan hanya memuat node yang mengizinkan. Pengaturannya **mati sejak awal**.
-- **Koin uji** diambil sekali sehari dari kas komunitas (Tahap 6).
-- **Menu bawah** ada di semua halaman setelah wallet dibuat, dan lebar semua halaman sama (480 px), termasuk explorer.
-- **Hitung mundur** saat mengirim dihitung dari jadwal slot berikutnya ditambah 1 detik perjalanan, dan ditambah satu slot untuk setiap blok penuh yang mengantre di depan.
-- **Kecepatan node** adalah waktu bolak-balik Ping dan Pong di protokol, diukur tiap 10 detik.
-- **Tema** gelap, terang, atau ikut perangkat. **Bahasa** Indonesia dan Inggris; 24 kata rahasia selalu Inggris.
-- **Ganti kunci** tidak menolong jika 24 kata yang bocor, karena kunci baru diturunkan dari kata yang sama. Tampilan harus menyarankan wallet baru.
-- **Pembaruan di dalam aplikasi** hanya untuk APK yang diunduh langsung. Versi Play Store diperbarui lewat Play.
+- **The lattice of blocks:** one hexagon for one slot of 6 seconds. People see how their transaction gets into a block, and is final.
+- **Main tabs:** Home, Map, Node, Explore. Settings are in the upper right corner.
+- **The map of nodes** is never more precise than a city, and only shows nodes that agree. This is **off from the start**.
+- **The menu at the bottom** is on all pages once there is a wallet, and all pages have the same width (480 px), including the explorer.
+- **The countdown** while sending comes from the schedule of the next slot, plus 1 second on the way, plus one slot for every full block ahead in the queue.
+- **The speed of a node** is the time for a Ping and its Pong in the protocol, measured every 10 seconds.
+- **Theme:** dark, light, or like the device. **Language:** English and Indonesian. The 24 words are always English.
+- **Changing the key** does not help if somebody knows the 24 words, because the new key comes from the same words. The app must suggest a new wallet.
+- **Updates inside the app** are only for APKs that were downloaded directly. The version of the Play Store is updated there.
 
-### Animasi pembuka (3 detik)
+### Opening animation (3 seconds)
 
-| Waktu (detik) | Gerakan |
+| Time (seconds) | What happens |
 |---|---|
-| 0,0 - 0,8 | Lingkaran dan heksagon utuh muncul |
-| 0,8 - 1,8 | Garis kisi membelah heksagon sampai huruf K terbaca |
-| 1,8 - 2,4 | Teks "Kisinode" |
-| 2,3 - 2,9 | Slogan |
+| 0.0 - 0.8 | The circle and the whole hexagon appear |
+| 0.8 - 1.8 | The lines of the lattice split the hexagon until the K can be read |
+| 1.8 - 2.4 | The word "Kisinode" |
+| 2.3 - 2.9 | The slogan |
 
-- Implementasi: Jetpack Compose Canvas di APK (dikerjakan saat tahap pembuatan APK)
-- Tampil setelah splash sistem Android, hanya saat cold start
-- Hormati pengaturan pengurangan animasi
+- On the website: at the top of the landing page. In the app: Jetpack Compose Canvas, after the splash screen of the system, and only on a cold start
+- Respect the setting for less motion
 
-## 20. Sumber
+## 20. Sources
 
-Dibaca 23 Desember 2026.
+Read on December 23, 2026.
 
-- Kripto: [README `ml-dsa`](https://github.com/RustCrypto/signatures/blob/master/ml-dsa/README.md), [advisory `ml-dsa`](https://rustsec.org/packages/ml-dsa.html), [advisory `fips204`](https://rustsec.org/packages/fips204.html), [EIP-8051](https://eips.ethereum.org/EIPS/eip-8051)
-- Android: [tipe foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types), [batas waktu](https://developer.android.com/develop/background-work/services/fgs/timeout), [halaman 16 KB](https://developer.android.com/guide/practices/page-sizes), [verifikasi developer](https://developer.android.com/developer-verification), [ML-DSA di Android 17](https://blog.google/security/security-for-the-quantum-era-implementing-post-quantum-cryptography-in-android/), [kebijakan kripto Play](https://support.google.com/googleplay/android-developer/answer/13607354)
-- Cloudflare: [static assets](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/), [TURN](https://developers.cloudflare.com/realtime/turn/faq/)
-- Jaringan dan light client: [crate `webrtc`](https://github.com/webrtc-rs/webrtc), [Tendermint Light Client](https://arxiv.org/abs/2010.07031)
-- Web: [penyimpanan browser](https://web.dev/articles/storage-for-the-web), [panic di UniFFI](https://github.com/mozilla/uniffi-rs/blob/main/docs/manual/src/internals/rust_calls.md)
-- Peta: garis pantai dari [Natural Earth](https://www.naturalearthdata.com) (domain publik)
+- Cryptography: [README of `ml-dsa`](https://github.com/RustCrypto/signatures/blob/master/ml-dsa/README.md), [advisories for `ml-dsa`](https://rustsec.org/packages/ml-dsa.html), [advisories for `fips204`](https://rustsec.org/packages/fips204.html), [EIP-8051](https://eips.ethereum.org/EIPS/eip-8051)
+- Android: [types of foreground services](https://developer.android.com/develop/background-work/services/fgs/service-types), [time limits](https://developer.android.com/develop/background-work/services/fgs/timeout), [pages of 16 KB](https://developer.android.com/guide/practices/page-sizes), [developer verification](https://developer.android.com/developer-verification), [ML-DSA in Android 17](https://blog.google/security/security-for-the-quantum-era-implementing-post-quantum-cryptography-in-android/), [Play policy for crypto](https://support.google.com/googleplay/android-developer/answer/13607354)
+- Cloudflare: [static assets](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/), [TURN](https://developers.cloudflare.com/realtime/turn/faq/)
+- Networks and light clients: [the crate `webrtc`](https://github.com/webrtc-rs/webrtc), [Tendermint Light Client](https://arxiv.org/abs/2010.07031)
+- Web: [storage in browsers](https://web.dev/articles/storage-for-the-web), [panics in UniFFI](https://github.com/mozilla/uniffi-rs/blob/main/docs/manual/src/internals/rust_calls.md)
+- Map: coastlines from [Natural Earth](https://www.naturalearthdata.com) (public domain)

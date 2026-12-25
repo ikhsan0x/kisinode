@@ -4,174 +4,174 @@
 
 **Post-quantum blockchain in your hand**
 
-Kisinode (KISI) adalah blockchain post-quantum untuk edukasi, dengan node yang berjalan di browser dan ponsel Android. Bukan produk investasi.
+Kisinode (KISI) is a post-quantum blockchain for education, with nodes that run in browsers and on phones. It is not an investment.
 
-**Status:** Tahap 6 sedang dibuka di jaringan uji. Setiap blok disetujui lebih dari dua pertiga validator sebelum dicatat, jadi kiriman langsung final. Browser bisa menjadi node, terhubung langsung ke browser lain, dan mengirim koin lewat wallet web. Jaringan uji berjalan di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) dengan empat validator. Kontrak Solidity bisa dipasang dari web, dan token ERC-20 bisa dibuat tanpa menulis kode. Siapa pun bisa menitipkan stake atau menjadi validator. Aplikasi Android belum ada.
+**Status:** The public test network runs at [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) with four validators. More than two thirds of the votes accept every block before it is recorded, so transactions are final at once. Browsers are nodes that connect to each other directly, and send coins with a wallet of their own. Anybody can deploy Solidity contracts from the website, create ERC-20 tokens without writing code, delegate stake, or become a validator. There is no Android app yet.
 
-- [Rencana proyek](docs/PLAN.md)
-- [Cara validator menyepakati blok](docs/CONSENSUS.md)
-- [Staking, reward, dan hukuman](docs/STAKING.md)
-- [Smart contract dan RPC](docs/CONTRACTS.md)
-- [Hasil benchmark](docs/BENCHMARK.md), bisa dicoba di [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
-- [Hasil uji risiko](docs/PHASE-0B.md)
+- [Plan of the project](docs/PLAN.md)
+- [How validators agree on blocks](docs/CONSENSUS.md)
+- [Staking, rewards and penalties](docs/STAKING.md)
+- [Smart contracts and RPC](docs/CONTRACTS.md)
+- [Benchmarks](docs/BENCHMARK.md), which you can repeat at [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
+- [Early tests of the largest risks](docs/PHASE-0B.md)
 
-> Library tanda tangan yang dipakai belum pernah diaudit independen. Jangan gunakan untuk menyimpan nilai nyata.
+> The signature library has never been audited independently. Do not use Kisinode for anything of real value.
 
-## Menjalankan
+## Running it
 
-Butuh [rustup](https://rustup.rs) (versi Rust terpasang otomatis dari `rust-toolchain.toml`), [Bun](https://bun.sh) 1.5 ke atas, dan `wasm-bindgen`. Node.js tidak dibutuhkan.
+Needs [rustup](https://rustup.rs), which installs the right version of Rust from `rust-toolchain.toml`, [Bun](https://bun.sh) 1.5 or later, and `wasm-bindgen`. Node.js is not needed.
 
 ```bash
 cargo install --locked wasm-bindgen-cli@0.2.130
 ```
 
-### Ikut jaringan uji yang sudah berjalan
+### Joining the test network
 
-Programnya bisa dipasang dengan Rust, atau diunduh dari halaman [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml): buka proses terbaru yang berhasil, lalu pilih `kisinode-Windows-X64`, `kisinode-Linux-X64`, atau `kisinode-macOS-ARM64`.
+Install the program with Rust, or download it from the [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml) page: open the newest successful run and choose `kisinode-Windows-X64`, `kisinode-Linux-X64` or `kisinode-macOS-ARM64`.
 
 ```bash
 cargo install --path node
 kisinode join
 ```
 
-Node ini menyimpan semua blok di folder `kisinode-data`, tetapi tidak ikut memberi suara. Kalau folder itu berisi jaringan lama, pakai folder lain: `kisinode join folder-baru`. Dengan Docker: `docker build -f deploy/Dockerfile -t kisinode .`, lalu `docker run kisinode join-network`.
+This node keeps all blocks in the folder `kisinode-data`, but does not vote. If the folder holds an older network, use another one: `kisinode join new-folder`. With Docker: `docker build -f deploy/Dockerfile -t kisinode .`, then `docker run kisinode join-network`.
 
-### Menitipkan stake, atau menjadi validator
+### Delegating stake, or becoming a validator
 
-Menitipkan bisa dari halaman **Stake** di web, atau:
-
-```bash
-kisinode stake lihat                        # semua validator
-kisinode stake titip saya.kisi 100          # dibagi rata ke yang sedang aktif
-kisinode stake tarik saya.kisi kisi1...     # bisa diambil setelah 7 hari
-kisinode stake ambil saya.kisi
-```
-
-Validator butuh PC atau server yang selalu menyala, dan stake 1.000 KISI:
+Delegate on the **Stake** page of the website, or with:
 
 ```bash
-kisinode join --wallet validator.kisi       # biarkan berjalan
-kisinode stake daftar validator.kisi 1000 --komisi 5
+kisinode stake show                         # all validators
+kisinode stake delegate mine.kisi 100       # equal parts for all active ones
+kisinode stake withdraw mine.kisi kisi...   # can be claimed after 7 days
+kisinode stake claim mine.kisi
 ```
 
-**Jangan pernah menyalakan wallet validator yang sama di dua mesin.** Itu bisa menghasilkan dua suara berbeda, yang dendanya 5% stake. Selengkapnya di [STAKING.md](docs/STAKING.md).
-
-### Smart contract
-
-Biarkan `kisinode join` berjalan, lalu di terminal lain:
+A validator needs a PC or a server that is always on, and a stake of 1,000 KISI:
 
 ```bash
-kisinode contract deploy saya.kisi Token.json "Kopi Susu" KOPI "1000000 ether"
-kisinode contract read kisi1... "name() returns (string)"
+kisinode join --wallet validator.kisi       # leave it running
+kisinode stake register validator.kisi 1000 --commission 5
 ```
 
-`viem`, `ethers`, dan alat Ethereum lain bisa membaca rantai lewat `https://rpc.kevincode.space` (nomor jaringan 5474). Mengirim dari MetaMask tidak bisa, karena tanda tangannya tidak post-quantum. Selengkapnya di [CONTRACTS.md](docs/CONTRACTS.md).
+**Never run the same validator wallet on two machines.** They could vote against each other, which costs 5% of the stake. More in [STAKING.md](docs/STAKING.md).
 
-Di jaringan sendiri, aktifkan dulu kontraknya dengan berkas `upgrades.json` di samping `genesis.json`: `[{"slot": 1, "contracts": true}]`.
+### Smart contracts
 
-### Mengukur jaringan
-
-Biarkan `kisinode join` berjalan, lalu di terminal lain:
+Leave `kisinode join` running, then in another terminal:
 
 ```bash
-kisinode wallet restore sumber.kisi        # ketik 24 kata wallet sumber
-kisinode bench --wallet sumber.kisi        # 50 alamat baru, 1 KISI, sekali bolak-balik
+kisinode contract deploy mine.kisi Token.json "Kopi Susu" KOPI "1000000 ether"
+kisinode contract read kisi... "name() returns (string)"
 ```
 
-| Pilihan | Arti |
+`viem`, `ethers` and other Ethereum tools can read the chain at `https://rpc.kevincode.space` (network number 5474). MetaMask cannot send, because its signatures are not post-quantum. More in [CONTRACTS.md](docs/CONTRACTS.md).
+
+On a network of your own, activate contracts first with a file `upgrades.json` next to `genesis.json`: `[{"slot": 1, "contracts": true}]`.
+
+### Measuring the network
+
+Leave `kisinode join` running, then in another terminal:
+
+```bash
+kisinode wallet restore source.kisi        # type the 24 words of the wallet that pays
+kisinode bench --wallet source.kisi        # 50 new addresses, 1 KISI each, there and back once
+```
+
+| Option | Meaning |
 |---|---|
-| `--accounts 200` | Jumlah alamat baru, paling banyak 1.000 |
-| `--rounds 5` | Berapa kali bolak-balik |
-| `--amount 2` | KISI untuk setiap alamat. Hampir semuanya kembali |
-| `--collect` | Hanya mengembalikan koin yang tertinggal |
+| `--accounts 200` | Number of new addresses, 1,000 at most |
+| `--rounds 5` | How many times to send there and back |
+| `--amount 2` | KISI for every address. Almost all of it comes back |
+| `--collect` | Only take back the coins that were left behind |
 
-Jangan mengirim dari wallet yang sama selama pengukuran. Boleh dihentikan kapan saja dengan Ctrl+C, lalu jalankan `--collect`.
+Do not send from the same wallet meanwhile. You can stop at any time with Ctrl+C, and run `--collect` afterwards.
 
-### Jaringan uji di komputer sendiri
+### A test network on your own computer
 
 ```bash
 cargo install --path node
 
-# Wallet pertama menjadi validator dan memegang saldo awal
-kisinode wallet create saya.kisi
-kisinode init jaringan-uji --wallet saya.kisi
-kisinode run jaringan-uji --wallet saya.kisi
+# The first wallet becomes the validator and holds the starting balance
+kisinode wallet create mine.kisi
+kisinode init testnet --wallet mine.kisi
+kisinode run testnet --wallet mine.kisi
 ```
 
-Di terminal lain:
+In another terminal:
 
 ```bash
-kisinode wallet create teman.kisi
-kisinode wallet send saya.kisi kisi1... 1.5
-kisinode wallet show teman.kisi
+kisinode wallet create friend.kisi
+kisinode wallet send mine.kisi kisi... 1.5
+kisinode wallet show friend.kisi
 ```
 
-### Beberapa validator
+### Several validators
 
-Setiap validator punya wallet sendiri. Kunci publiknya dikumpulkan di satu genesis, lalu `genesis.json` yang sama dipakai semua:
+Every validator has a wallet of its own. Collect their public keys in one genesis, and give everybody the same `genesis.json`:
 
 ```bash
-kisinode wallet key teman.kisi                                    # mencetak kunci publik
-kisinode init empat --wallet saya.kisi --validator 01ab... --validator 01cd... --validator 01ef...
-kisinode run empat --wallet saya.kisi --p2p 0.0.0.0:5475
-kisinode run folder-teman --wallet teman.kisi --p2p 0.0.0.0:5475 --peer ws://192.168.1.5:5475
+kisinode wallet key friend.kisi                                   # prints the public key
+kisinode init four --wallet mine.kisi --validator 01ab... --validator 01cd... --validator 01ef...
+kisinode run four --wallet mine.kisi --p2p 0.0.0.0:5475
+kisinode run folder-of-friend --wallet friend.kisi --p2p 0.0.0.0:5475 --peer ws://192.168.1.5:5475
 ```
 
-Dengan empat validator, satu boleh mati. Jangan pernah menjalankan wallet validator yang sama di dua tempat.
+With four validators, one may be offline. Never run the same validator wallet in two places.
 
-### Memindahkan saldo ke jaringan baru
+### Moving balances to a new network
 
 ```bash
-kisinode export jaringan-lama > saldo.json      # saat node-nya mati
-kisinode init jaringan-baru --wallet saya.kisi --state saldo.json
+kisinode export old-network > balances.json     # while its node is not running
+kisinode init new-network --wallet mine.kisi --state balances.json
 ```
 
-Nonce ikut pindah, jadi transaksi lama tidak bisa diulang di jaringan baru. Riwayat transaksi tidak ikut.
+The nonces move too, so nobody can repeat old transactions on the new network. The history does not move.
 
-### Wallet di browser
+### The wallet in a browser
 
-Jalankan node dengan `--p2p`, lalu buat situsnya:
+Run a node with `--p2p`, then build the website:
 
 ```bash
-kisinode run jaringan-uji --wallet saya.kisi --p2p 127.0.0.1:5475
+kisinode run testnet --wallet mine.kisi --p2p 127.0.0.1:5475
 ```
 
 ```bash
 cd web
 bun install
 bun run wasm && bun run build
-bun run local ../jaringan-uji/genesis.json
+bun run local ../testnet/genesis.json
 ```
 
-Buka `http://localhost:8787/app`. Browser kedua (atau jendela penyamaran) akan terhubung langsung ke browser pertama lewat WebRTC. Kirim koin pertamanya dengan `kisinode wallet send`.
+Open `http://localhost:8787/app`. A second browser, or a private window, connects directly to the first one with WebRTC. Send the first coins with `kisinode wallet send`.
 
-### Menambah node
+### Adding a node
 
-Node pertama menerima koneksi:
+The first node accepts connections:
 
 ```bash
-kisinode run jaringan-uji --wallet saya.kisi --p2p 0.0.0.0:5475
+kisinode run testnet --wallet mine.kisi --p2p 0.0.0.0:5475
 ```
 
-Di komputer lain, salin `genesis.json` dari node pertama ke folder baru, lalu:
+On another computer, copy `genesis.json` of the first node into a new folder, then:
 
 ```bash
-kisinode run node-kedua --peer ws://ALAMAT-NODE-PERTAMA:5475
+kisinode run second-node --peer ws://ADDRESS-OF-THE-FIRST:5475
 ```
 
-Koneksi antar node belum dienkripsi. Isinya memang data publik, dan setiap blok serta transaksi diperiksa tanda tangannya.
+Connections between nodes are not encrypted yet. Their content is public anyway, and the signatures of every block and transaction are checked.
 
-Koin ini hanya ada di jaringan uji Anda dan tidak bernilai. API node ada di `http://127.0.0.1:5474`, misalnya `/status` dan `/blocks/latest`.
+These coins exist only on your test network and have no value. The API of the node is at `http://127.0.0.1:5474`, for example `/status` and `/blocks/latest`.
 
 ### Benchmark
 
-Native:
+On this computer:
 
 ```bash
 cargo run --release -p kisi-bench
 ```
 
-Di browser:
+In a browser:
 
 ```bash
 cd web
@@ -180,13 +180,13 @@ bun run wasm
 bun run dev --host
 ```
 
-Buka alamat yang tampil, lalu masuk ke `/bench`. Dengan `--host`, HP di Wi-Fi yang sama bisa membukanya.
+Open the address that it shows, and go to `/bench`. With `--host`, phones in the same Wi-Fi can open it too.
 
-## Test
+## Tests
 
 ```bash
 cargo test --workspace
 cargo test -p kisi-core --target wasm32-unknown-unknown
 ```
 
-Test kripto memakai vektor resmi NIST dan Wycheproof, membandingkan hasil dengan `fips204` (implementasi ML-DSA kedua yang independen), dan berjalan sama persis di native dan WASM.
+The tests of the cryptography use the official vectors of NIST and Wycheproof, compare the results with `fips204`, a second and independent implementation of ML-DSA, and run in exactly the same way on this computer and in WASM.

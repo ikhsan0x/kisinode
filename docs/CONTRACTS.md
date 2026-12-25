@@ -1,30 +1,30 @@
-# Smart contract di Kisinode
+# Smart contracts on Kisinode
 
-Kontrak ditulis dengan Solidity dan dikompilasi dengan alat Ethereum biasa. Mesinnya `revm` dengan aturan Osaka. Kode: `core/src/evm/`, `chain/src/token.rs`, `node/src/rpc/`.
+Contracts are written in Solidity and compiled with the usual tools for Ethereum. They run in `revm` with the rules of Osaka. Code: `core/src/evm/`, `chain/src/token.rs`, `node/src/rpc/`.
 
-**Yang berbeda hanya cara mengirim transaksi.** MetaMask dan alat lain memakai tanda tangan ECDSA, yang tidak tahan komputer kuantum, jadi transaksinya ditolak. Pakai halaman Kontrak di web, `kisinode contract`, atau `kisi_sendTransaction`. Untuk **membaca**, semua alat Ethereum bisa dipakai apa adanya.
+**Only sending transactions is different.** MetaMask and other tools use ECDSA signatures, which do not withstand quantum computers, so their transactions are refused. Use the page Contracts of the website, `kisinode contract`, or `kisi_sendTransaction`. For **reading**, all Ethereum tools work as they are.
 
-## Memasang kontrak
+## Deploying a contract
 
-**Di web:** Beranda → Kontrak. "Buat token" membuat ERC-20 tanpa menulis kode. "Pasang kontrak" menerima JSON dari Foundry, Hardhat, atau solc. Setiap panggilan dicoba dulu di node pada browser itu sendiri, jadi penolakan kontrak terlihat sebelum ada biaya.
+**On the website:** Home → Contract. "Create a token" makes an ERC-20 token without any code. "Deploy a contract" takes the JSON of Foundry, Hardhat or solc. Every call is tried out first on the node in that browser, so you see a refusal before it costs anything.
 
-**Di terminal**, dengan node yang sedang berjalan (`kisinode join`):
+**In a terminal**, with a node running (`kisinode join`):
 
 ```bash
-kisinode contract deploy saya.kisi out/Token.sol/Token.json "Kopi Susu" KOPI "1000000 ether"
-kisinode contract call   saya.kisi kisi1... "transfer(address,uint256)" kisi1... "250 ether"
-kisinode contract read   kisi1... "balanceOf(address) returns (uint256)" kisi1...
+kisinode contract deploy mine.kisi out/Token.sol/Token.json "Kopi Susu" KOPI "1000000 ether"
+kisinode contract call   mine.kisi kisi... "transfer(address,uint256)" kisi... "250 ether"
+kisinode contract read   kisi... "balanceOf(address) returns (uint256)" kisi...
 ```
 
-**Angka ditulis dalam satuan terkecil.** Token biasa punya 18 desimal, jadi 1 token = `"1 ether"` = 1000000000000000000. Tanpa `ether`, `1000000` berarti 0,000000000001 token. Halaman web menghitungnya sendiri.
+**Numbers are in the smallest unit.** Tokens usually have 18 decimals, so 1 token = `"1 ether"` = 1000000000000000000. Without `ether`, `1000000` means 0.000000000001 tokens. The website does this for you.
 
-`--value 1.5` ikut mengirim KISI, dan ditulis dalam KISI. Alamat boleh ditulis `kisi1...` atau `0x...`, keduanya alamat yang sama.
+`--value 1.5` sends KISI along, and is written in KISI. Addresses can be written as `kisi...` or `0x...`, which are the same address.
 
-Kompilasi dengan `evmVersion` `osaka` atau yang lebih lama.
+Compile with the `evmVersion` `osaka` or an older one.
 
-## Membaca lewat RPC
+## Reading with RPC
 
-Alamat publik: `https://rpc.kevincode.space`, nomor jaringan 5474. Node sendiri: `http://127.0.0.1:5474/rpc`, atau terbuka untuk umum dengan `--rpc 0.0.0.0:8545`.
+Public address: `https://rpc.kevincode.space`, network number 5474. Your own node: `http://127.0.0.1:5474/rpc`, or open to everybody with `--rpc 0.0.0.0:8545`.
 
 ```ts
 import { createPublicClient, defineChain, erc20Abi, http } from 'viem';
@@ -39,56 +39,62 @@ const client = createPublicClient({ chain: kisinode, transport: http() });
 await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'totalSupply' });
 ```
 
-| Kelompok | Metode |
+| Group | Methods |
 |---|---|
-| Rantai | `eth_chainId`, `eth_blockNumber`, `eth_syncing`, `net_version`, `net_peerCount`, `web3_clientVersion` |
-| Biaya | `eth_gasPrice`, `eth_maxPriorityFeePerGas`, `eth_feeHistory`, `eth_estimateGas` |
+| Chain | `eth_chainId`, `eth_blockNumber`, `eth_syncing`, `net_version`, `net_peerCount`, `web3_clientVersion` |
+| Fees | `eth_gasPrice`, `eth_maxPriorityFeePerGas`, `eth_feeHistory`, `eth_estimateGas` |
 | State | `eth_getBalance`, `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_call` |
-| Blok | `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getBlockTransactionCountBy…` |
-| Transaksi | `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getTransactionByBlock…AndIndex` |
-| Event | `eth_getLogs`, paling banyak 10.000 blok per permintaan |
-| Kisinode | `kisi_prepareTransaction` (nonce, gas, dan harga), `kisi_sendTransaction` (transaksi `borsh` dalam hex) |
+| Blocks | `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getBlockTransactionCountBy…` |
+| Transactions | `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getTransactionByBlock…AndIndex` |
+| Events | `eth_getLogs`, at most 10,000 blocks per request |
+| Kisinode | `kisi_prepareTransaction` (nonce, gas and price), `kisi_sendTransaction` (a transaction in `borsh` as hex), and those for [stakes](STAKING.md#rpc) |
 
-- State hanya ada untuk 1.000 blok terakhir.
-- `latest`, `safe`, dan `finalized` sama artinya, karena setiap blok langsung final.
-- `r`, `s`, dan `v` selalu nol. Tanda tangan ML-DSA tidak muat di format itu.
-- Setiap pengunjung mendapat jatah **waktu kerja** server: 10% terus-menerus, dan 3 detik sekaligus. Permintaan yang berat menghabiskannya lebih cepat.
+- The state is only there for the last 1,000 blocks.
+- `latest`, `safe` and `finalized` mean the same, because every block is final at once.
+- `r`, `s` and `v` are always zero. ML-DSA signatures do not fit into that format.
+- Every visitor gets a share of the **working time** of the server: 10% all the time, and 3 seconds at once. Heavy requests use it up faster.
 
-## Perbedaan dari Ethereum
+## Differences from Ethereum
 
-| Hal | Di Kisinode |
+| What | On Kisinode |
 |---|---|
-| Koin | `1 ether` berarti 1 KISI |
-| Gas awal | 21.000 + 300 per byte transaksi, karena tanda tangan 2.420 byte memakan tempat di blok. Pasang kontrak: +32.000 dan 2 per 32 byte |
-| Biaya | Tidak dibakar. 30% ke kas komunitas, sisanya ke pengusul blok |
-| Batas | 16.777.216 gas per transaksi, 30 juta per blok, kode 24.576 byte |
-| Waktu blok | 6 detik, tetapi **hanya ada blok kalau ada transaksi** |
-| `blockhash(n)` | Hanya blok sebelumnya. Yang lebih lama bernilai nol, karena browser tidak menyimpannya |
-| `block.prevrandao` | ID blok sebelumnya, jadi **bisa ditebak siapa pun**. Jangan dipakai untuk undian |
-| `ecrecover` | Ada, tetapi tidak ada akun Kisinode yang bisa membuat tanda tangannya |
-| Fungsi bawaan | Sebagian harganya berbeda, dan tiga kelompok belum ada. Lihat di bawah |
+| Coin | `1 ether` means 1 KISI |
+| Gas at the start | 21,000 + 300 per byte of the transaction, because signatures of 2,420 bytes take up room in a block. Deploying: +32,000, and 2 per 32 bytes |
+| Fees | Are not burned. 30% go to the community pool, the rest to the proposer of the block |
+| Limits | 16,777,216 gas per transaction, 30 million per block, 24,576 bytes of code |
+| Time between blocks | 6 seconds, but **there are only blocks when there are transactions**. Use `block.timestamp` to measure time, never `block.number` |
+| `blockhash(n)` | Only the previous block. Older ones are zero, because browsers do not keep them |
+| `block.prevrandao` | Id of the previous block, so **anybody can guess it**. Do not use it for a lottery |
+| `ecrecover` | Exists, but no account of Kisinode can make such a signature |
+| Built-in functions | Some have other prices, and three groups are missing. See below |
 
-Transaksi yang gagal di dalam kontrak tetap masuk blok dan membayar gas. Status, gas, dan event setiap transaksi masuk ke `results_root` di header, sehingga ikut disahkan validator.
+A transaction that fails inside a contract still gets into a block and pays for its gas. Status, gas and events of every transaction are part of `results_root` in the header, so the validators vouch for them too.
 
-### Fungsi bawaan
+### What a plain transfer costs
 
-Harga gas di Ethereum dihitung untuk library C yang cepat. Di sini semuanya Rust murni, supaya browser menghitung hasil yang persis sama. Dengan harga aslinya, satu blok penuh `ecrecover` (seharga ±0,03 KISI) butuh 2,1 detik di server dan 6,5 detik di browser, lebih lama dari satu slot. Karena itu harganya disesuaikan:
+Sending KISI always uses 782,700 gas: 21,000 for every transaction, and 300 for each of its 2,539 bytes. 2,420 of those are the signature. At the lowest price that is about 0.0008 KISI. The first transaction of an account also brings its public key and uses 1,176,600 gas.
 
-| Alamat | Fungsi | Gas | Di Ethereum |
+The limit is always the same number, because a transfer runs no contract, so its gas is known before it is sent.
+
+### Built-in functions
+
+The prices of Ethereum were made for fast libraries in C. Here everything is plain Rust, so that browsers calculate exactly the same. With the original prices, a block full of `ecrecover` (for about 0.03 KISI) would take 2.1 seconds on a server and 6.5 seconds in a browser, longer than a slot. So the prices are different:
+
+| Address | Function | Gas | On Ethereum |
 |---|---|---|---|
-| `0x01` | `ecrecover` | 60.000 | 3.000 |
-| `0x02`-`0x05`, `0x09` | SHA-256, RIPEMD-160, salin, pangkat, BLAKE2 | Sama | |
-| `0x06` | BN254 tambah | 1.000 | 150 |
-| `0x07` | BN254 kali | 30.000 | 6.000 |
-| `0x08` | BN254 pairing | 200.000 + 140.000 per pasang | 45.000 + 34.000 |
-| `0x0a`-`0x11`, `0x100` | KZG, BLS12-381, P-256 | **Tidak ada** | |
-| `0x4b01` | Periksa ML-DSA-44 | 35.000 | Tidak ada |
+| `0x01` | `ecrecover` | 60,000 | 3,000 |
+| `0x02`-`0x05`, `0x09` | SHA-256, RIPEMD-160, copy, exponentiation, BLAKE2 | Same | |
+| `0x06` | BN254 add | 1,000 | 150 |
+| `0x07` | BN254 multiply | 30,000 | 6,000 |
+| `0x08` | BN254 pairing | 200,000 + 140,000 per pair | 45,000 + 34,000 |
+| `0x0a`-`0x11`, `0x100` | KZG, BLS12-381, P-256 | **Do not exist** | |
+| `0x4b01` | Verify ML-DSA-44 | 35,000 | Does not exist |
 
-Memanggil fungsi yang tidak ada akan berhasil dengan jawaban kosong, sama seperti memanggil alamat biasa. Menambahkannya nanti cukup dengan upgrade; mencabutnya akan merusak kontrak, jadi daftarnya sengaja dimulai pendek.
+Calling a function that does not exist succeeds with an empty answer, just like calling an ordinary address. An upgrade can add functions later. Removing one would break contracts, so the list is short on purpose.
 
-### Memeriksa tanda tangan post-quantum
+### Verifying post-quantum signatures
 
-Isian `0x4b01`: pesan 32 byte, tanda tangan 2.420 byte, lalu kunci publik 1.312 byte. Jawabannya 1 atau 0. Tanda tangannya harus dibuat dengan context FIPS 204 `KISI-v1/contract`, supaya tanda tangan transaksi tidak bisa dipakai ulang di dalam kontrak.
+Input of `0x4b01`: a message of 32 bytes, a signature of 2,420 bytes, then a public key of 1,312 bytes. The answer is 1 or 0. The signature must be made with the FIPS 204 context `KISI-v1/contract`, so that nobody can use the signature of a transaction again inside a contract.
 
 ```solidity
 function verify(bytes calldata input) external view returns (bool) {
@@ -97,19 +103,17 @@ function verify(bytes calldata input) external view returns (bool) {
 }
 ```
 
-## Mengaktifkan
+## Activating contracts
 
-Kontrak adalah [upgrade](CONSENSUS.md#aturan-yang-bisa-diperbarui): `{"slot": 2498, "contracts": true}`. Sebelum slot itu, transaksi kontrak ditolak dan `results_root` bernilai nol. Transfer biasa tidak berubah sama sekali.
+Contracts are an [upgrade](CONSENSUS.md#rules-that-can-be-updated): `{"slot": 2498, "contracts": true}`. Before that slot, transactions for contracts are refused and `results_root` is zero. Plain transfers do not change at all.
 
-Setelah aktif, database node lama tidak bisa dipakai versi program sebelum Tahap 5. Sebelum aktif, masih bisa.
-
-## Test
+## Tests
 
 ```bash
-cargo test -p kisi-core --test contracts                          # dibandingkan juga dengan revm polos
-cargo test --release -p kisi-core --test contracts -- --ignored   # lama satu blok penuh, untuk setiap fungsi bawaan
-cd contracts && bun install && bun run check                      # hasil kompilasi masih cocok
-bun test.ts ../target/release/kisinode                            # viem dan ethers ke node sungguhan
+cargo test -p kisi-core --test contracts                          # also compares with plain revm
+cargo test --release -p kisi-core --test contracts -- --ignored   # time of a full block, for every built-in function
+cd contracts && bun install && bun run check                      # the compiled files still fit
+bun test.ts ../target/release/kisinode                            # viem and ethers with a real node
 ```
 
-Setelah mengubah `contracts/src`, jalankan `bun run build`. Hasilnya di `contracts/build` ikut di-commit, karena dipakai situs dan test.
+After changing `contracts/src`, run `bun run build`. The result in `contracts/build` is committed too, because the website and the tests use it.

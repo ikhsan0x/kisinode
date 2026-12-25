@@ -1,12 +1,12 @@
-# Hasil benchmark ML-DSA-44
+# Benchmarks
 
-Tahap 0 dari [rencana](PLAN.md). **Status: belum selesai.** Satu HP sudah diukur dan lolos dengan jarak jauh, tetapi HP kelas bawah belum ada.
+Step 0 of the [plan](PLAN.md). **Status: not finished.** One phone was measured and passed by a wide margin, but a cheap phone is still missing.
 
-## Cara mengukur di HP
+## How to measure a phone
 
-**Browser.** Buka <https://kisinode.kevincode.space/bench>, tekan Mulai, tunggu ±15 detik, lalu salin hasilnya.
+**Browser.** Open <https://kisinode.kevincode.space/bench>, press Start, wait about 15 seconds, and copy the results.
 
-**Native.** Unduh artefak `kisi-bench-<abi>` dari GitHub Actions, lalu dengan HP tersambung USB:
+**Native.** Download the artifact `kisi-bench-<abi>` from GitHub Actions. Then, with the phone connected by USB:
 
 ```bash
 adb push kisi-bench /data/local/tmp/
@@ -14,155 +14,155 @@ adb shell chmod +x /data/local/tmp/kisi-bench
 adb shell /data/local/tmp/kisi-bench
 ```
 
-Matikan mode hemat baterai dan ukur saat HP tidak panas.
+Turn off battery saving, and measure while the phone is cool.
 
-## Hasil di HP
+## Results on phones
 
-Median dalam milidetik. Isi satu baris per perangkat.
+Medians in milliseconds, one line per device.
 
-| Perangkat | Cara | Sign | Verifikasi 1 blok | Bukti final |
+| Device | How | Sign | Check 1 block | Proof of finality |
 |---|---|---|---|---|
-| HP A: tipe belum dicatat, 6 inti, 8 GB, Android 17 | Browser (Chrome 159) | 0,54 | 4,5 | 1,6 |
-| HP kelas bawah | Browser | | | |
-| HP kelas bawah | Native | | | |
+| Phone A: model not noted yet, 6 cores, 8 GB, Android 17 | Browser (Chrome 159) | 0.54 | 4.5 | 1.6 |
+| Cheap phone | Browser | | | |
+| Cheap phone | Native | | | |
 
-Dibanding batas di bawah, HP A 370x lebih cepat untuk sign, 130x untuk satu blok, dan 190x untuk bukti final. Median dan p95 hampir sama (4,55 dan 4,58 ms untuk satu blok), jadi hasilnya stabil.
+Compared with the limits below, phone A signs 370 times faster, checks a block 130 times faster, and a proof 190 times faster. Median and p95 are almost the same (4.55 and 4.58 ms for one block), so the result is stable.
 
-Batas lulus yang diusulkan, untuk HP kelas bawah:
+Proposed limits for a cheap phone:
 
-| Ukuran | Batas | Alasan |
+| What | Limit | Reason |
 |---|---|---|
-| Verifikasi 1 blok penuh (39 transaksi) | 600 ms | 10% dari slot 6 detik |
-| Verifikasi bukti final (22 suara) | 300 ms | Dikerjakan light node tiap 10 menit |
-| Sign | 200 ms | Tidak terasa saat menekan Kirim |
+| Checking 1 full block (39 transactions) | 600 ms | 10% of a slot of 6 seconds |
+| Checking a proof of finality (22 votes) | 300 ms | Light nodes do it every 10 minutes |
+| Signing | 200 ms | Not noticed when pressing Send |
 
-## Hasil di server
+## Results on a server
 
-Container cloud, Intel Xeon 2,10 GHz, 4 vCPU, 23 Desember 2026. **Mesin ini dipakai bersama**, dan ukuran yang sama bisa berbeda sampai 2x antar putaran. Pakai untuk membandingkan pengaturan, bukan untuk menebak kecepatan HP.
+Cloud container, Intel Xeon 2.10 GHz, 4 vCPU, December 23, 2026. **Others share this machine**, and the same measurement can differ by a factor of 2 between runs. Use it to compare settings, not to guess the speed of a phone.
 
-Native (median dan rentang dari 3 putaran, ms):
+Native (median and range of 3 runs, ms):
 
-| Operasi | `opt-level = 3` | `opt-level = "z"` |
+| Operation | `opt-level = 3` | `opt-level = "z"` |
 |---|---|---|
-| Buat kunci | 0,11 (0,10-0,13) | 0,59 (0,55-0,66) |
-| Sign | 0,41 (0,35-0,44) | 1,2 (1,0-1,3) |
-| Verifikasi, kunci baru | 0,12 (0,08-0,12) | 0,42 (0,33-0,66) |
-| Verifikasi, kunci tersimpan | 0,06 (0,05-0,06) | 0,14 (0,13-0,18) |
-| Verifikasi 1 blok | 4,5 (4,2-4,6) | 17 (13-25) |
-| Verifikasi bukti final | 1,3 (1,0-1,4) | 3,5 (2,0-3,5) |
+| Make a key | 0.11 (0.10-0.13) | 0.59 (0.55-0.66) |
+| Sign | 0.41 (0.35-0.44) | 1.2 (1.0-1.3) |
+| Verify, new key | 0.12 (0.08-0.12) | 0.42 (0.33-0.66) |
+| Verify, known key | 0.06 (0.05-0.06) | 0.14 (0.13-0.18) |
+| Check 1 block | 4.5 (4.2-4.6) | 17 (13-25) |
+| Check a proof of finality | 1.3 (1.0-1.4) | 3.5 (2.0-3.5) |
 
-WASM (V8 di Node 22, tiga varian bergantian dalam satu proses, median dan rentang dari 9 putaran, ms):
+WASM (V8 in Node 22, three variants taking turns in one process, median and range of 9 runs, ms):
 
-| Operasi | `3` | `3` + SIMD | `"z"` |
+| Operation | `3` | `3` + SIMD | `"z"` |
 |---|---|---|---|
-| Sign | 0,80 (0,68-1,4) | 0,72 (0,55-0,97) | 2,5 (1,9-3,4) |
-| Verifikasi 1 blok | 8,1 (5,7-9,5) | 7,0 (5,2-8,6) | 18 (17-25) |
-| Verifikasi bukti final | 2,0 (1,7-2,9) | 1,7 (1,3-2,4) | 6,3 (4,5-7,5) |
-| Ukuran file (gzip) | 141 KB (49 KB) | 160 KB (53 KB) | 82 KB (34 KB) |
+| Sign | 0.80 (0.68-1.4) | 0.72 (0.55-0.97) | 2.5 (1.9-3.4) |
+| Check 1 block | 8.1 (5.7-9.5) | 7.0 (5.2-8.6) | 18 (17-25) |
+| Check a proof of finality | 2.0 (1.7-2.9) | 1.7 (1.3-2.4) | 6.3 (4.5-7.5) |
+| Size of the file (gzip) | 141 KB (49 KB) | 160 KB (53 KB) | 82 KB (34 KB) |
 
-Halaman `/bench` juga dijalankan di Chromium 159 sampai selesai. Angkanya berada di kisaran yang sama.
+The page `/bench` was also run to its end in Chromium 159, with similar numbers.
 
-## Node di browser
+## A node in the browser
 
-Aplikasi web utuh di Chromium 159, container yang sama, 24 Desember 2026. Node baru menyusul rantai lewat WebSocket dari server di mesin yang sama.
+The whole web app in Chromium 159, same container, December 24, 2026. A new node catches up through a WebSocket from a server on the same machine.
 
-| Ukuran | Sebelum | Sesudah |
+| What | Before | After |
 |---|---|---|
-| Menyusul 1.500 blok, 12.000 transaksi | 19,5 detik | 6,5 detik |
-| Membuka ulang setelahnya | 2,4 detik | 0,9 detik |
-| CPU saat diam, seluruh browser | 2,6% satu inti | 1,6% satu inti |
+| Catching up 1,500 blocks, 12,000 transactions | 19.5 seconds | 6.5 seconds |
+| Opening it again afterwards | 2.4 seconds | 0.9 seconds |
+| CPU while idle, whole browser | 2.6% of one core | 1.6% of one core |
 
-- Yang diperbaiki: riwayat transaksi disusun ulang di setiap blok, tampilan diberi tahu di setiap pesan, dan state 1.000 blok ikut disimpan. Sekarang riwayat hanya disusun saat berubah, tampilan diberi tahu paling banyak 5 kali per detik, dan browser menyimpan state 100 blok.
-- Sisa waktunya terutama verifikasi tanda tangan: ±0,3 ms per transaksi.
-- Berkas WASM 1 MB, menjadi 272 KB setelah kompresi Brotli. `wasm-opt` hanya menghemat 0,1% setelah kompresi, jadi tidak dipakai.
-- Explorer dengan statistiknya tidak menambah waktu itu: menyusul rantai yang sama butuh 5,8 detik, dan halaman validator terbuka dalam 61 ms dengan 697 blok tersimpan.
-- Validator di server memakai ±8 MB memori saat diam. Puncaknya 70 MB, saat wallet dibuka.
+- What was wrong: the history was put together again for every block, the page was told about every message, and the state of 1,000 blocks was stored. Now the history is only put together when it changes, the page is told at most 5 times per second, and browsers keep the state of 100 blocks.
+- Most of the remaining time goes into checking signatures: about 0.3 ms per transaction.
+- The WASM file has 1 MB, or 272 KB after Brotli compression. `wasm-opt` saves only 0.1% after compression, so it is not used.
+- The explorer with its statistics adds nothing to that: catching up the same chain takes 5.8 seconds, and the page of the validators opens in 61 ms with 697 blocks stored.
+- A validator on a server uses about 8 MB of memory while idle. The peak is 70 MB, when the wallet is opened.
 
-## Jaringan utuh
+## A whole network
 
-`kisinode bench` di jaringan lokal dua node (validator dan satu node penerus), slot 1 detik, 24 Desember 2026. 300 alamat, 3 kali bolak-balik, 1.800 transaksi.
+`kisinode bench` on a local network of two nodes (a validator and one that passes everything on), slots of 1 second, December 24, 2026. 300 addresses, 3 times there and back, 1,800 transactions.
 
-| Arah | Transaksi per blok | Blok | Konfirmasi (median) |
+| Direction | Transactions per block | Blocks | Confirmation (median) |
 |---|---|---|---|
-| Ke alamat baru | 38 | 8 | 1,2-1,9 slot |
-| Balik, kiriman pertama dengan public key | 25 | 12 | 6,7 slot |
-| Balik, berikutnya | 38 | 8 | 3,9 slot |
+| To new addresses | 38 | 8 | 1.2-1.9 slots |
+| Back, first transaction with a public key | 25 | 12 | 6.7 slots |
+| Back, later ones | 38 | 8 | 3.9 slots |
 
-Semua blok penuh, jadi batasnya adalah ukuran blok. Dengan slot 6 detik itu berarti 6,3 TPS. Komputernya sendiri menandatangani ±2.500 dan memeriksa ±1.800 transaksi per detik.
+All blocks were full, so the size of blocks is the limit. With slots of 6 seconds, that is 6.3 TPS. The computer itself signs about 2,500 and checks about 1,800 transactions per second.
 
-### Empat validator
+### Four validators
 
-Jaringan lokal, slot 2 detik, 24 Desember 2026. 120 alamat, sekali bolak-balik, 240 transaksi. Selama itu validator 2, 3, dan 4 dibunuh bergantian (`kill -9`) dan dinyalakan lagi 3 detik kemudian.
+Local network, slots of 2 seconds, December 24, 2026. 120 addresses, there and back once, 240 transactions. Meanwhile validators 2, 3 and 4 were killed one after the other (`kill -9`) and started again 3 seconds later.
 
-| Arah | Transaksi per blok | Blok | Konfirmasi (median) |
+| Direction | Transactions per block | Blocks | Confirmation (median) |
 |---|---|---|---|
-| Ke alamat baru | 6, lalu 38 | 4 | 1 slot |
-| Balik, dengan public key | 25 | 5 | 3 slot |
+| To new addresses | 6, then 38 | 4 | 1 slot |
+| Back, with public keys | 25 | 5 | 3 slots |
 
-- Tidak ada slot yang terbuang, dan keempatnya berakhir di blok yang sama.
-- Di simulasi dengan jeda 20-200 ms per pesan, satu kiriman final di semua node dalam waktu di bawah 1,5 detik kalau pengusulnya sedang mendapat giliran.
+- No slot was wasted, and all four ended at the same block.
+- In simulations with a delay of 20-200 ms per message, a transaction is final on all nodes in less than 1.5 seconds if it is the turn of a validator that works.
 
-### Jaringan asli
+### The real network
 
-24 Desember 2026, 4 validator di Singapura, Amerika Barat, Amsterdam, dan Eropa Barat (Northflank, 0,1 vCPU). Kiriman dikirim satu per satu dari komputer di luar jaringan itu.
+December 24, 2026, 4 validators in Singapore, the western USA, Amsterdam and Western Europe (Northflank, 0.1 vCPU). Transactions were sent one by one from a computer outside of that network.
 
-| Keadaan | Kiriman | Final setelah usulan bisa dibuat | Final setelah dikirim |
+| Situation | Transactions | Final after a block could be proposed | Final after sending |
 |---|---|---|---|
-| Keempatnya hidup | 7 | 0,3-0,6 detik | 0,5-4,0 detik |
-| Northflank dimatikan | 5 | 0,4-0,8 detik | 0,8-9,7 detik |
-| Northflank baru hidup lagi | 5 | 0,3-0,7 detik | 0,7-3,9 detik |
+| All four running | 7 | 0.3-0.6 seconds | 0.5-4.0 seconds |
+| Northflank turned off | 5 | 0.4-0.8 seconds | 0.8-9.7 seconds |
+| Northflank just back | 5 | 0.3-0.7 seconds | 0.7-3.9 seconds |
 
-- Kolom terakhir bergantung pada saat mengirim: kiriman di paruh kedua slot menunggu slot berikutnya. Saat satu validator mati, gilirannya terlewat, jadi bisa bertambah 6 detik.
-- Blok baru sampai di keempat validator dalam selisih paling lama 0,5 detik.
-- Northflank kembali 13 detik setelah dinyalakan, lalu langsung mengambil 5 blok yang terlewat dan ikut memberi suara. 0,1 vCPU cukup untuk blok kecil. Blok penuh belum diukur di sana.
-- Memori tiap validator ±3 MB saat sepi.
-- **Pembaruan bergilir.** Keempat validator diganti ke versi baru satu per satu, sambil 89 kiriman dikirim berurutan. Semuanya final: median 0,7 detik, paling lama 6,7 detik setelah dikirim. Setiap validator mati 3-6 detik di Railway dan 24 detik di Northflank, lalu melanjutkan dari bloknya yang terakhir.
+- The last column depends on the moment of sending: in the second half of a slot, a transaction waits for the next one. If a validator is offline, its turn is missed, which can add 6 seconds.
+- New blocks reach all four validators within 0.5 seconds of each other.
+- Northflank was back 13 seconds after it was started, then took the 5 blocks it had missed at once, and voted again. 0.1 vCPU is enough for small blocks. Full blocks were not measured there yet.
+- Each validator uses about 3 MB of memory while the network is quiet.
+- **Rolling update.** All four validators were replaced with a new version, one after the other, while 89 transactions were sent in a row. All of them became final: 0.7 seconds in the median, and 6.7 seconds after sending at most. Every validator was gone for 3-6 seconds on Railway and 24 seconds on Northflank, then went on from its last block.
 
-### Kontrak di jaringan asli
+### Contracts on the real network
 
-25 Desember 2026, setelah upgrade di slot 2498. Keempat validator diperbarui satu per satu 33-70 menit sebelumnya, dan 8 dari 8 kiriman di antaranya final.
+December 25, 2026, after the upgrade in slot 2498. The four validators were updated one by one 33-70 minutes before, and 8 of 8 transactions in between became final.
 
-| Yang dilakukan | Hasil |
+| What was done | Result |
 |---|---|
-| Blok pertama setelah upgrade | Blok 124, 23 menit sesudahnya, karena jaringan sepi. Kontrak langsung diterima |
-| Membuat token dari situs, dengan wallet baru | Final 3,4 detik setelah ditekan, biaya ±0,003 KISI |
-| Mengirim token dari situs | Final setelah 3,9 detik |
-| `viem` dan `ethers` lewat `rpc.kevincode.space` | Nama, saldo, event, dan receipt terbaca. Satu permintaan ±0,5 detik |
-| 6 panggilan berat berturut-turut (14 juta gas) | 6 blok di 6 slot berurutan, tidak ada giliran yang terlewat |
-| 100 panggilan tanpa akhir ke RPC sekaligus | 25 dijalankan, 75 ditolak batas laju dalam 3,8 detik |
+| First block after the upgrade | Block 124, 23 minutes later, because the network was quiet. It accepted a contract right away |
+| Creating a token on the website, with a new wallet | Final 3.4 seconds after pressing, for about 0.003 KISI |
+| Sending the token on the website | Final after 3.9 seconds |
+| `viem` and `ethers` through `rpc.kevincode.space` | Read names, balances, events and receipts. One request takes about 0.5 seconds |
+| 6 heavy calls in a row (14 million gas) | 6 blocks in 6 consecutive slots, and no turn was missed |
+| 100 endless calls to the RPC at once | 25 ran, 75 were refused by the rate limit within 3.8 seconds |
 
-Validator Northflank (0,1 vCPU) ikut mengusulkan dan menyetujui blok 14 juta gas itu. Blok yang benar-benar penuh (30 juta) belum diuji di sana.
+The validator at Northflank (0.1 vCPU) proposed and accepted these blocks of 14 million gas too. Blocks that are really full (30 million) were not tested there yet.
 
-## Blok penuh berisi kontrak
+## Full blocks of contracts
 
-Lama satu blok berisi 30 juta gas yang seluruhnya memanggil satu fungsi, 24 Desember 2026. Server yang sama dengan di atas, dan Chromium 159 di mesin itu.
+Time for one block with 30 million gas that only calls one function, December 24, 2026. Same server as above, and Chromium 159 on that machine.
 
-| Fungsi | Harga Ethereum: server | Harga Ethereum: browser | Harga Kisinode: server | Harga Kisinode: browser |
+| Function | Prices of Ethereum: server | Prices of Ethereum: browser | Prices of Kisinode: server | Prices of Kisinode: browser |
 |---|---|---|---|---|
-| `ecrecover` | **2.078 ms** | **6.462 ms** | 103 ms | ±320 ms |
-| P-256 | 1.317 ms | 6.604 ms | Tidak ada | |
-| BLS12-381 | 443-881 ms | 2.025-4.914 ms | Tidak ada | |
-| BN254 tambah | 678 ms | 3.424 ms | ±100 ms | ±510 ms |
-| BN254 kali | 427 ms | 3.008 ms | 93 ms | ±600 ms |
-| BN254 pairing | 422 ms | 2.219 ms | 98 ms | ±530 ms |
+| `ecrecover` | **2,078 ms** | **6,462 ms** | 103 ms | about 320 ms |
+| P-256 | 1,317 ms | 6,604 ms | Does not exist | |
+| BLS12-381 | 443-881 ms | 2,025-4,914 ms | Does not exist | |
+| BN254 add | 678 ms | 3,424 ms | about 100 ms | about 510 ms |
+| BN254 multiply | 427 ms | 3,008 ms | 93 ms | about 600 ms |
+| BN254 pairing | 422 ms | 2,219 ms | 98 ms | about 530 ms |
 | ML-DSA-44 | | | 80 ms | |
-| SHA-256 | 433 ms | 473 ms | Sama | Sama |
-| BLAKE2 | 371 ms | 670 ms | Sama | Sama |
-| Pangkat | 162 ms | 738 ms | Sama | Sama |
+| SHA-256 | 433 ms | 473 ms | Same | Same |
+| BLAKE2 | 371 ms | 670 ms | Same | Same |
+| Exponentiation | 162 ms | 738 ms | Same | Same |
 
-- Angka browser untuk harga Kisinode dihitung dari waktu per panggilan, bukan diukur ulang.
-- Satu slot 6 detik. Dengan harga Ethereum, satu blok murah bisa membuat browser tertinggal dan validator kecil terlambat memberi suara.
-- WASM bertambah dari 458 KB menjadi 907 KB (gzip) karena `revm`.
+- The numbers for browsers with the prices of Kisinode are calculated from the time per call, not measured again.
+- A slot has 6 seconds. With the prices of Ethereum, one cheap block could make browsers fall behind and small validators vote too late.
+- WASM grew from 458 KB to 907 KB (gzip) because of `revm`.
 
-## Kesimpulan sementara
+## Conclusions so far
 
-1. **`opt-level = 3` untuk semua target.** Di WASM, `"z"` 2,5-3x lebih lambat dan hanya menghemat 16 KB setelah gzip.
-2. **SIMD di WASM tidak diaktifkan.** Median rasio per putaran 9-20% lebih cepat, tetapi tidak konsisten, dan sisa waktu CPU sudah sangat besar.
-3. **Hambatan utama adalah bandwidth, bukan CPU.** Di HP A, satu blok penuh butuh 4,5 ms dari jatah 6.000 ms, yaitu kurang dari 0,1% waktu satu inti. HP yang 100x lebih lambat pun masih memenuhi batas.
-4. **Simpan public key yang sudah diurai.** Verifikasi dengan kunci tersimpan sekitar 2x lebih cepat, sehingga validator sebaiknya menyimpan kunci validator lain di memori.
+1. **`opt-level = 3` for all targets.** In WASM, `"z"` is 2.5-3 times slower and saves only 16 KB after gzip.
+2. **No SIMD in WASM.** The median ratio per run is 9-20% faster, but not consistently, and there is plenty of CPU time left.
+3. **Bandwidth is the bottleneck, not the CPU.** On phone A, a full block takes 4.5 ms of the 6,000 ms that there are, which is less than 0.1% of one core. Even a phone that is 100 times slower stays within the limits.
+4. **Keep parsed public keys.** Verifying with a known key is about twice as fast, so validators should keep the keys of the others in memory.
 
-## Catatan metode
+## Notes on the method
 
-- Kode ukur yang sama (`bench/`) dipakai di native dan browser.
-- Operasi cepat diukur per kelompok minimal 10 ms, karena browser membulatkan jamnya. Akibatnya p95 berlaku antar kelompok, bukan antar operasi.
-- Waktu sign memang bervariasi: ML-DSA mengulang sampai hasilnya memenuhi syarat.
+- Native and browser use the same code (`bench/`).
+- Fast operations are measured in groups of at least 10 ms, because browsers round their clock. So p95 applies between groups, not between single operations.
+- The time for signing varies by nature: ML-DSA repeats until the result meets its conditions.

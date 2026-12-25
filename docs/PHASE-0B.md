@@ -1,76 +1,76 @@
-# Tahap 0b: hasil uji risiko
+# Step 0b: the largest risks
 
-23 Desember 2026. **Status: lolos.** Kode uji ada di `spikes/` dan dijalankan ulang oleh CI di setiap push.
+December 23, 2026. **Status: passed.** The code is in `spikes/`, and CI runs it again on every push.
 
-| Pertanyaan | Jawaban |
+| Question | Answer |
 |---|---|
-| Bisakah node Rust bertukar pesan seukuran blok dengan browser? | **Ya.** Semua pesan utuh dan berurutan, termasuk di jaringan buruk |
-| Apakah `revm` dan `jmt` berjalan di WASM? | **Ya**, dengan state root yang sama persis di native, Node, dan Chromium |
-| Apakah kontrak Solidity bisa memverifikasi ML-DSA-44? | **Ya**, lewat precompile |
-| Apakah `1 ether` berarti 1 KISI? | **Ya**, dengan 18 desimal |
+| Can a node in Rust exchange messages of the size of a block with a browser? | **Yes.** All messages arrive complete and in order, even over a bad network |
+| Do `revm` and `jmt` run in WASM? | **Yes**, with exactly the same state root natively, in Node and in Chromium |
+| Can Solidity contracts verify ML-DSA-44? | **Yes**, with a precompile |
+| Does `1 ether` mean 1 KISI? | **Yes**, with 18 decimals |
 
 ## 1. WebRTC
 
-`webrtc` 0.21.5 (Rust) dan Chromium 159, pesan 100 KB dikirim lalu dikembalikan.
+`webrtc` 0.21.5 (Rust) and Chromium 159. Messages of 100 KB were sent and returned.
 
-| Jaringan | Pesan utuh | Waktu bolak-balik per blok |
+| Network | Complete messages | Round trip per block |
 |---|---|---|
-| Lokal | 100 dari 100 | 4-12 ms |
-| RTT 100 ms | 9 dari 9 | 0,2-0,5 detik |
-| RTT 100 ms, 2% paket hilang | 9 dari 9 | ±1,9 detik |
-| RTT 200 ms, 5% paket hilang | 9 dari 9 | ±4,7 detik |
+| Local | 100 of 100 | 4-12 ms |
+| RTT 100 ms | 9 of 9 | 0.2-0.5 seconds |
+| RTT 100 ms, 2% of packets lost | 9 of 9 | about 1.9 seconds |
+| RTT 200 ms, 5% of packets lost | 9 of 9 | about 4.7 seconds |
 
-Dua node native juga diuji (20 pesan, semuanya utuh). Ini jalur antara HP dan server.
+Two native nodes were tested too (20 messages, all complete). That is the way between phones and servers.
 
-**Yang harus dipegang saat Tahap 3:**
+**What step 3 had to respect:**
 
-- **Batas ukuran pesan.** Bawaan `webrtc` adalah 64 KB, di bawah ukuran satu blok, dan pengiriman langsung gagal. Harus dinaikkan ke 256 KB, yang juga batas Chromium. Pengaturannya hanya bisa lewat crate `rtc`, jadi keduanya dikunci di versi yang sama.
-- **Jangan mengirim blok utuh.** Di jaringan buruk, satu arah saja makan 1-2,5 detik dari slot 6 detik, dan blok perlu melewati beberapa node. Node lain biasanya sudah punya transaksinya, jadi cukup kirim header dan daftar hash transaksi (*compact block*), lalu minta yang belum ada. Untuk blok penuh, ukurannya turun dari 100 KB menjadi sekitar 4 KB.
-- **Kandidat ICE dikirim bertahap** (*trickle*). Chromium di container uji tidak pernah menandai pengumpulan kandidat selesai, jadi jangan menunggu itu.
+- **Size of messages.** The default of `webrtc` is 64 KB, less than one block, and sending more fails right away. It has to be raised to 256 KB, which is also the limit of Chromium. Only the crate `rtc` offers the setting, so both are pinned to the same version.
+- **Do not send whole blocks.** On a bad network, one direction alone takes 1-2.5 seconds of a slot of 6 seconds, and a block has to pass several nodes. The others usually have its transactions already. So the header and a list of transaction hashes are enough (a *compact block*), and the rest is asked for. A full block shrinks from 100 KB to about 4 KB.
+- **Send ICE candidates one by one** (*trickle*). Chromium in the test container never reports that it has collected all candidates, so do not wait for that.
 
-**Enkripsi antar node belum post-quantum.** Koneksi memakai DTLS 1.2 dengan ECDHE biasa. DTLS 1.3 dengan X25519MLKEM768 sudah ada di cabang utama `webrtc`, tetapi belum dirilis. Cek ulang di Tahap 3.
+**Encryption between nodes is not post-quantum yet.** Connections use DTLS 1.2 with plain ECDHE. DTLS 1.3 with X25519MLKEM768 is in the main branch of `webrtc`, but not released.
 
-## 2. `revm` dan `jmt`
+## 2. `revm` and `jmt`
 
-Riwayat uji berisi 5 blok: deploy kontrak, transfer, deposit, 200 slot storage, verifikasi ML-DSA, penghapusan storage, dan satu blok kosong. Root setiap blok dipin di test.
+The test history has 5 blocks: deploying a contract, a transfer, a deposit, 200 storage slots, a verification of ML-DSA, deleting storage, and one empty block. The root of every block is pinned in the test.
 
-Yang juga terbukti:
+It also proves that:
 
-- Light node bisa memeriksa saldo hanya dengan root, dan bisa dibuktikan bahwa sebuah akun **tidak ada**.
-- Storage yang dikosongkan tidak meninggalkan jejak di root.
-- Versi lama bisa dipangkas, dan blok baru tetap bisa ditambahkan.
+- Light nodes can check a balance with nothing but the root, and that an account does **not** exist.
+- Storage that was emptied leaves no trace in the root.
+- Old versions can be pruned, and new blocks still fit on top.
 
-**Aturan untuk Tahap 2 dan 7:**
+**Rules for later steps:**
 
-- **`revm` tanpa fitur apa pun, di semua target.** Bawaannya memakai library C hanya di native, sehingga native dan WASM menjalankan kode berbeda. Fitur `std` juga menarik sumber angka acak dan gagal dibangun untuk WASM.
-- **Urutkan perubahan state.** `revm` mengembalikannya dalam hash map yang urutannya acak.
-- **Versi aturan EVM ditulis eksplisit** (sekarang `OSAKA`), jangan memakai nilai bawaan crate. Satu transaksi dibatasi 16,7 juta gas.
-- **WASM.** `revm` menambah ±450 KB (gzip). Usul awalnya dimuat terpisah, tetapi node di browser memeriksa setiap blok sendiri, jadi selalu dibutuhkan.
+- **`revm` without any features, on every target.** Its defaults use libraries in C on native targets only, so native and WASM would run different code. The feature `std` also brings a source of random numbers, and does not build for WASM.
+- **Sort changes of the state.** `revm` returns them in a hash map with a random order.
+- **Name the version of the EVM rules** (now `OSAKA`), and never use the default of the crate. One transaction may use 16.7 million gas.
+- **WASM.** `revm` adds about 450 KB (gzip). The first idea was to load it separately, but nodes in browsers check every block themselves, so it is always needed.
 
-### Batas gas
+### Gas limit
 
-Waktu untuk satu blok ±29 juta gas, di server yang sama dengan [BENCHMARK.md](BENCHMARK.md). State disimpan di memori, belum termasuk SQLite.
+Time for one block of about 29 million gas, on the same server as in [BENCHMARK.md](BENCHMARK.md). The state was in memory, without SQLite.
 
-| Isi blok | Native | WASM |
+| Content of the block | Native | WASM |
 |---|---|---|
 | Hashing | 94-107 ms | 217-298 ms |
-| Menulis 1.300 slot storage baru | 30-42 ms | 51-53 ms |
+| Writing 1,300 new storage slots | 30-42 ms | 51-53 ms |
 
-Batas 30 juta gas per blok layak dipakai: native memakai kurang dari 2% slot. **Pengukuran ini belum mencakup fungsi kriptografi bawaan EVM**, yang ternyata jauh lebih lambat dan baru diukur di Tahap 5 ([hasil](BENCHMARK.md#blok-penuh-berisi-kontrak)). Angka di HP diukur saat aplikasi Android ada.
+A limit of 30 million gas per block is fine: native nodes use less than 2% of a slot. **This did not include the cryptographic functions of the EVM**, which turned out to be much slower and were measured in step 5 ([results](BENCHMARK.md#full-blocks-of-contracts)). Phones are measured once there is an Android app.
 
-**Harga precompile ML-DSA-44: 35.000 gas (usul).** Satu verifikasi butuh ±0,12 ms, setara ±35.000 gas hashing. Dengan harga 12.000 gas, blok penuh verifikasi akan 3x lebih lambat daripada blok penuh lainnya.
+**Price of the ML-DSA-44 precompile: 35,000 gas (proposal).** One verification takes about 0.12 ms, like 35,000 gas of hashing. For 12,000 gas, a block full of verifications would take 3 times as long as any other full block.
 
-## 3. Pemeriksaan keamanan dependensi
+## 3. Security of the dependencies
 
-`cargo audit` menemukan RUSTSEC-2026-0387 di `crypto-bigint` 0.5.5: kebocoran waktu saat menghitung dengan data rahasia. Crate ini hanya masuk lewat `revm`, untuk memverifikasi tanda tangan dari data publik. Advisory dikecualikan di `.cargo/audit.toml` beserta syaratnya: **jangan pernah menandatangani dengan `k256` atau `p256`** selama pengecualian itu ada.
+`cargo audit` found RUSTSEC-2026-0387 in `crypto-bigint` 0.5.5: its timing leaks secret data. The crate is only used by `revm`, to verify signatures from public data. The advisory is excluded in `.cargo/audit.toml` together with its condition: **never sign with `k256` or `p256`** as long as the exclusion exists.
 
-## 4. Yang belum terjawab
+## 4. What was not answered
 
-- **NAT sungguhan.** Uji memakai satu mesin dan relay lokal. TURN dan jaringan seluler baru diuji di Tahap 3.
-- **Firefox dan Safari.** Baru Chromium yang diuji.
-- **HP asli.** CI membuktikan `webrtc`, `revm`, dan `jmt` bisa dibangun untuk kedua ABI ARM, tetapi belum dijalankan di HP.
+- **Real NATs.** The tests used one machine and a local relay. TURN and mobile networks came later.
+- **Firefox and Safari.** Only Chromium was tested.
+- **Real phones.** CI proves that `webrtc`, `revm` and `jmt` build for both ARM ABIs, but nobody has run them on a phone.
 
-## Menjalankan ulang
+## Running it again
 
 ```bash
 cargo test --workspace
@@ -86,4 +86,4 @@ bun spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
 LOSS=0.02 DELAY_MS=50 bun spikes/browser-check.cjs target/release/kisi-spike-webrtc target/state
 ```
 
-Skrip browser membutuhkan paket npm `playwright`.
+The browser script needs the npm package `playwright`.

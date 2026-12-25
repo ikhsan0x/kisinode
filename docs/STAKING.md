@@ -1,137 +1,137 @@
 # Staking
 
-Aturan tentang siapa yang menjadi validator, dari mana reward datang, dan kapan stake hilang.
+Who becomes a validator, where rewards come from, and when stake is lost.
 
-| Kode | Isi |
+| Code | Content |
 |---|---|
-| `core/src/staking/` | Semua aturan uang: titipan, pemilihan, reward, denda, jadwal emisi |
-| `core/src/validators.rs` | Bobot suara dan giliran mengusul |
-| `chain/src/duties.rs` | Absen dan laporan otomatis dari node validator |
-| `chain/src/stakes.rs` | Angka untuk halaman web, RPC, dan CLI |
+| `core/src/staking/` | All rules about money: delegations, elections, rewards, penalties, schedule of the emission |
+| `core/src/validators.rs` | Weight of the votes, and whose turn it is to propose |
+| `chain/src/duties.rs` | Check-ins and reports that a validator node sends by itself |
+| `chain/src/stakes.rs` | Numbers for the website, RPC and the command line |
 
-## Ringkasnya
+## In short
 
-- Suara dan giliran mengusul mengikuti **stake**. Stake berasal dari pemilik validator dan dari siapa pun yang **menitipkan** KISI kepadanya.
-- Waktu dibagi menjadi **masa** satu jam. Blok pertama setiap masa membagikan reward masa sebelumnya dan memilih validator untuk blok-blok sesudahnya.
-- Validator yang curang kehilangan 5% stake, termasuk titipan orang, dan tidak bisa menjadi validator lagi. Yang mati tidak didenda, tetapi tidak mendapat reward.
+- Votes and turns follow the **stake**. It comes from the owner of the validator and from anybody who **delegates** KISI to it.
+- Time is divided into **periods** of one hour. The first block of a period pays the rewards of the one before, and elects the validators for the blocks after it.
+- A validator that cheats loses 5% of its stake, including what others have delegated, and can never be a validator again. One that is offline pays no penalty, but gets no rewards.
 
-## Angka
+## Numbers
 
-| Hal | Nilai | Tempat |
+| What | Value | Place |
 |---|---|---|
-| Masa | 600 slot (1 jam) | upgrade |
-| Validator aktif | Paling banyak 16, dari stake terbesar | upgrade |
-| Stake minimum validator | 1.000 KISI, titipan ikut dihitung | upgrade |
-| Pemilihan pertama | 4 validator yang absen, total 100.000 KISI | upgrade |
-| Penarikan | Menunggu 168 masa (7 hari) | upgrade |
-| Isi ulang faucet | Sampai 5.000 KISI setiap masa, dari kas | upgrade |
-| Biaya pendaftaran | 10 KISI, masuk kas | kode |
-| Titipan terkecil | 1 KISI | kode |
-| Komisi | 0-50%, tetap sejak mendaftar | kode |
-| Per akun | 16 validator dan 16 penarikan yang menunggu | kode |
-| Calon validator | 128. Kalau penuh, stake terkecil memberi tempat | kode |
-| Pembagian reward | 70% validator dan penitip, 30% kas komunitas | kode |
-| Denda | 5%. 10% darinya untuk pelapor, sisanya ke kas | kode |
+| Period | 600 slots (1 hour) | upgrade |
+| Active validators | 16 at most, those with the largest stake | upgrade |
+| Smallest stake of a validator | 1,000 KISI, delegations count | upgrade |
+| First election | 4 validators that have checked in, with 100,000 KISI together | upgrade |
+| Withdrawing | Takes 168 periods (7 days) | upgrade |
+| Refilling the faucet | Up to 5,000 KISI every period, from the pool | upgrade |
+| Fee for registering | 10 KISI, for the pool | code |
+| Smallest delegation | 1 KISI | code |
+| Commission | 0-50%, fixed when registering | code |
+| Per account | 16 validators, and 16 withdrawals that wait | code |
+| Candidates | 128. If the list is full, the smallest stake makes room | code |
+| Rewards | 70% for validators and delegators, 30% for the community pool | code |
+| Penalty | 5%. A tenth of it goes to the reporter, the rest to the pool | code |
 
-"Upgrade" berarti angkanya ada di `staking` pada `web/static/network.json`, dan bisa berbeda di jaringan lain.
+"Upgrade" means that the number is in `staking` of `web/static/network.json` and can differ on other networks.
 
-## Titipan
+## Delegations
 
-- Semua stake satu validator ada di satu **pot**. Setiap pemilik memegang sejumlah bagian. Reward menaikkan nilai semua bagian dan denda menurunkannya, jadi keduanya tidak perlu menyentuh satu per satu pemilik.
-- Reward langsung menambah titipan. Komisi masuk ke saldo validator.
-- KISI yang ditarik pindah ke pot lain (satu per validator per masa) dan masih bisa didenda sampai masa tunggunya selesai. Tanpa itu, orang bisa curang lalu pergi.
-- Kalau sisa titipan kurang dari 1 KISI, semuanya ikut ditarik.
+- All stake of one validator is in one **pot**. Every owner holds a number of shares. Rewards raise the value of all shares and penalties lower it, so neither has to touch every owner.
+- Rewards are added to the delegation right away. The commission goes to the balance of the validator.
+- KISI that is taken back moves to another pot (one per validator and period), and can still be punished until its waiting time is over. Otherwise people could cheat and leave.
+- If less than 1 KISI of a delegation would remain, all of it is taken back.
 
-## Pergantian validator
+## Changing the validators
 
-Di blok pertama setiap masa, sebelum transaksinya dijalankan:
+In the first block of every period, before its transactions:
 
-1. **Reward** dibagikan menurut bobot di masa yang baru selesai. Bagian validator yang tidak absen masuk kas.
-2. **Pemilihan.** Calon yang sudah absen dan stake-nya cukup diurutkan menurut stake, lalu diambil 16 teratas. Bobot suaranya adalah stake dalam KISI utuh.
-3. **Faucet** diisi dari kas.
+1. **Rewards** are paid by the weight in the period that has just ended. The part of validators that did not check in goes to the pool.
+2. **Election.** Candidates that have checked in and have enough stake are sorted by stake, and the first 16 are taken. The weight of their votes is their stake in whole KISI.
+3. **The faucet** is refilled from the pool.
 
-Blok itu sendiri masih diputuskan validator lama. Yang baru mulai di blok berikutnya, jadi satu ketinggian selalu memakai satu daftar.
+The old validators still decide on this block. The new ones begin with the next one, so one height always uses one list.
 
-Daftar lama **tetap dipakai** kalau salah satu ini terjadi:
+The old list **stays** in any of these cases:
 
-- Pemilik 1/3 bobot atau lebih belum absen. Kalau tidak, seseorang yang bisa menahan absen orang lain bisa mengambil alih rantai. Validator yang sudah menarik stake-nya atau dikeluarkan dianggap setuju pergi.
-- Total stake daftar baru di bawah batas pemilihan pertama.
-- Orangnya sama dan porsi suara setiap orang berubah kurang dari 0,1%. Setiap pergantian membuat node yang menyusul harus meminta satu kali lagi.
+- The owners of 1/3 of the weight or more have not checked in. Otherwise somebody who can hold back the check-ins of others could take over the chain. Validators that have taken back their stake or were banned count as agreeing to leave.
+- The total stake of the new list is below the limit of the first election.
+- The people are the same, and the share of nobody has changed by 0.1% or more. Every change makes nodes that catch up ask one more time.
 
-**Giliran mengusul** adalah hash dari benih dan nomor slot, dibagi menurut bobot. Benihnya hash dari ID blok terakhir masa sebelumnya. Pengusul blok itu bisa sedikit memengaruhi urutannya dengan memilih isi blok. Itu tidak memberinya suara tambahan.
+**Whose turn it is** comes from a hash of a seed and the number of the slot, divided by weight. The seed is a hash of the id of the last block in the period before. Whoever builds that block can influence the order a little by choosing its content. That gives no additional votes.
 
-### Peralihan dari validator yang ditunjuk
+### From appointed to elected validators
 
-Di jaringan uji publik, stake bisa dititipkan sejak slot 4800 (25 Desember 2026, 12.20 WIB).
+On the public test network, stake can be delegated since slot 4800 (December 25, 2026, 05:20 UTC).
 
-Sejak slot upgrade, stake boleh dikunci dan validator boleh mendaftar, tetapi validator dari genesis masih memutuskan. Mereka terdaftar otomatis dengan komisi 0%. Pemilihan pertama terjadi di awal masa pertama saat syaratnya terpenuhi, tanpa siapa pun memulai ulang programnya. Reward dihitung sejak saat itu.
+From the slot of the upgrade on, stake can be locked and validators can register, but the validators of the genesis still decide. They are registered automatically with a commission of 0%. The first election happens at the start of the first period in which its conditions are met, without anybody restarting a program. Rewards are counted from then on.
 
-## Absen
+## Checking in
 
-Validator mengirim satu transaksi absen di setiap masa, mulai pertengahan masa. Transaksi itu gratis, karena saldo validator boleh nol, dan hanya bisa sekali per masa.
+Validators send one transaction per period to check in, from the middle of the period on. It is free, because the balance of a validator may be zero, and possible only once per period.
 
-Kenapa tidak dicatat saja siapa yang memberi suara? Sertifikat bukan bagian dari blok. Memasukkannya menambah sampai 53 KB per blok, sedangkan daftar nama tanpa tanda tangan bisa dikarang pengusul.
+Why not just record who has voted? The certificate is not a part of the block. Adding it would make every block up to 53 KB larger, and a list of names without signatures could be made up by the proposer.
 
-Absen juga membuat rantai yang sepi tetap punya beberapa blok per jam.
+Checking in also gives a quiet chain a few blocks per hour. So if there is no block for more than about one and a half hours, something is wrong.
 
-## Hukuman
+## Penalties
 
-Hanya satu hal yang dihukum: **dua suara berbeda** dari kunci yang sama, untuk jenis, ketinggian, dan slot yang sama. Buktinya dua tanda tangan, jadi tidak bisa dipalsukan. Node validator melaporkannya sendiri, gratis.
+Only one thing is punished: **two different votes** with the same key, for the same kind, height and slot. The proof is two signatures, so nobody can forge it. Validator nodes report it by themselves, for free.
 
-- 5% dari stake dan dari semua yang sedang ditarik hilang. Validator itu dikeluarkan selamanya. Penitip bisa menarik sisanya.
-- Bukti berlaku 7 hari, sama dengan masa tunggu penarikan.
-- Usulan blok yang salah tidak dihukum, hanya ditolak.
+- 5% of the stake, and of everything on its way back, is lost. The validator is banned forever. Delegators can take back the rest.
+- A proof is valid for 7 days, as long as withdrawing takes.
+- Proposing a wrong block is not punished, only ignored.
 
-Program yang jujur tidak pernah memberi dua suara, juga setelah mati mendadak. Bahayanya hanya satu: **wallet yang sama menyala di dua mesin**. Karena itu:
+An honest program never votes twice, not even after a crash. There is only one danger: **the same wallet running on two machines**. Therefore:
 
-- Node dengan folder data kosong mendengarkan dulu selama satu setengah masa sebelum memberi suara, kalau validatornya sudah terpilih.
-- Node yang melihat suara dari kuncinya sendiri yang tidak ia buat langsung berhenti memberi suara.
+- A node with an empty data folder only listens for one and a half periods before it votes, if its validator is elected.
+- A node that sees a vote with its own key that it did not make stops voting at once.
 
-Keduanya membantu, tetapi bukan jaminan. Matikan mesin lama sebelum menyalakan yang baru.
+Both help, but neither is a guarantee. Turn off the old machine before you start the new one.
 
-## Emisi
+## Emission
 
-- Tahun pertama 101.500.000 KISI, lalu turun 10% setiap tahun selama 40 tahun. Satu tahun adalah 365 hari menurut slot, jadi jaringan yang berhenti tidak memperpanjang jadwalnya.
-- Tahun ke-40 membayar semua yang tersisa. Saldo genesis ditambah seluruh emisi tepat 1.000.000.000 KISI.
-- Emisi kumulatif selalu dihitung dari awal (`emitted_after`), jadi pembulatan tidak pernah menumpuk. Sisa pembulatan masuk kas.
-- Reward besar di awal: ±278.000 KISI per hari, sedangkan genesis hanya 1.000.000 KISI. Karena itu halaman web menulis KISI per hari, bukan persen per tahun.
+- 101,500,000 KISI in the first year, then 10% less every year for 40 years. A year has 365 days, counted in slots, so a network that stops does not make the schedule longer.
+- The last year pays everything that is left. The balances of the genesis and the whole emission are exactly 1,000,000,000 KISI together.
+- The total emission is always calculated from the start (`emitted_after`), so rounding never adds up. What rounding leaves goes to the pool.
+- Rewards are large at first: about 278,000 KISI per day, while the genesis has only 1,000,000 KISI. That is why the website shows KISI per day, and not percent per year.
 
-## Menjadi validator
+## Becoming a validator
 
-Butuh PC atau server yang menyala terus, dan 1.000 KISI (milik sendiri atau titipan).
+Takes a PC or a server that is always on, and 1,000 KISI, your own or delegated.
 
 ```bash
-kisinode wallet create validator.kisi          # simpan 24 katanya
-kisinode join data --wallet validator.kisi     # biarkan berjalan
-# di terminal lain, setelah wallet itu terisi:
-kisinode stake daftar validator.kisi 1000 --komisi 5
-kisinode stake lihat
+kisinode wallet create validator.kisi          # keep its 24 words
+kisinode join data --wallet validator.kisi     # leave it running
+# in another terminal, once the wallet has KISI:
+kisinode stake register validator.kisi 1000 --commission 5
+kisinode stake show
 ```
 
-Validator masuk daftar di masa sesudah absen pertamanya, jadi paling lama sekitar dua jam. Kalau PC dimatikan, ia keluar dari daftar di masa berikutnya dan kembali sendiri setelah dinyalakan.
+The validator joins in the period after its first check-in, which takes about two hours at most. If the PC is turned off, it leaves the list in the next period, and comes back by itself afterwards.
 
-Perintah lain: `kisinode stake titip`, `tarik`, dan `ambil`. Tanpa alamat, `titip` membagi rata ke semua validator aktif.
+Other commands are `kisinode stake delegate`, `withdraw` and `claim`. Without an address, `delegate` gives all active validators the same.
 
 ## RPC
 
-| Metode | Isi |
+| Method | Content |
 |---|---|
-| `kisi_getValidators` | Semua calon validator, masa berikutnya, reward per hari |
-| `kisi_getStaker(alamat)` | Titipan dan penarikan satu akun |
-| `kisi_prepareTransaction({from, action})` | Biaya dan nonce. `action` adalah aksi dalam encoding Borsh, hex |
+| `kisi_getValidators` | All candidates, the next period, rewards per day |
+| `kisi_getStaker(address)` | Delegations and withdrawals of one account |
+| `kisi_prepareTransaction({from, action})` | Fee and nonce. `action` is encoded with Borsh, in hex |
 
-Kontrak belum bisa menitipkan stake.
+Contracts cannot delegate stake yet.
 
-## Cara mengujinya
+## How it is tested
 
-- `core/tests/staking.rs` menghitung ulang **semua uang setelah setiap blok**: saldo, stake, dan yang sedang ditarik harus tepat sama dengan genesis ditambah emisi. Termasuk simulasi 40 tahun dan ratusan blok berisi aksi acak.
-- `chain/tests/network.rs` menjalankan jaringan dengan validator yang masuk, keluar, mati, dan curang.
-- `node/tests/cli.rs` dan `web/tests/browsers.js` memakai program sungguhan dari mendaftar sampai mengambil stake.
+- `core/tests/staking.rs` counts **all money after every block**: balances, stakes and withdrawals must be exactly the genesis plus the emission. That includes a simulation of 40 years and hundreds of blocks with random actions.
+- `chain/tests/network.rs` runs networks with validators that join, leave, crash and cheat.
+- `node/tests/cli.rs` and `web/tests/browsers.js` use the real programs, from registering to getting the stake back.
 
-## Yang belum ada
+## What is missing
 
-- **Pengeluaran kas** selain faucet, dan pemungutan suara untuk itu.
-- **Mengubah komisi**, dan memindahkan titipan langsung ke validator lain tanpa menunggu.
-- **Deposit akun** dan **hadiah untuk node tanpa stake.** Belum ada cara yang mencegah node palsu.
-- **Serangan jarak jauh.** Validator yang sudah menarik stake-nya lebih dari 7 hari lalu bisa menandatangani riwayat palsu untuk node yang belum pernah terhubung. Checkpoint di Tahap 7 menutupnya.
-- **Pemulihan** kalau 1/3 bobot atau lebih hilang selamanya. Rantai berhenti, dan butuh versi program baru.
+- **Spending the pool** on anything but the faucet, and votes about it.
+- **Changing the commission**, and moving a delegation to another validator without waiting.
+- **Deposits for accounts** and **rewards for nodes without stake.** Nobody knows a way yet that keeps fake nodes out.
+- **Long-range attacks.** Validators that got their stake back more than 7 days ago can sign a false history for nodes that were never connected. Checkpoints will close this.
+- **Recovery** if 1/3 of the weight or more is lost forever. The chain stops and needs a new version of the program.
