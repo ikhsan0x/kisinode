@@ -321,7 +321,7 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 4a | Rules that can be updated | **Done**: a simulation passes an upgrade, and old nodes stop cleanly and catch up after an update |
 | 4b | Several validators and finality | **Done**: deterministic simulations pass (crashes, split networks, cheaters), and 4 real validators go on while one is off ([results](BENCHMARK.md#the-real-network)) |
 | 5 | `revm`, Solidity and RPC | **Done**: an ERC-20 token was created on the website, sent to somebody, and read with `viem` and `ethers` ([guide](CONTRACTS.md)) |
-| 6 | Staking, rewards, penalties, faucet | The emission of 40 simulated years is exactly 1 billion: **passed**. On the test network since slot 4800 ([rules](STAKING.md)) |
+| 6 | Staking, rewards, penalties, faucet | The emission of 40 simulated years is exactly 1 billion: **passed**. **Done**: on the test network since slot 4800, with rewards every hour and a faucet ([rules](STAKING.md)) |
 | 7a | English, short addresses, details of contract calls | **Done**: old links, addresses and wallets still work |
 | 7b | Landing page | **Done**: runs on phones, in both languages and themes, and without animations |
 | 7c | KisiScan, a public explorer with verified contracts and an API | **Done**: [kisiscan.kevincode.space](https://kisiscan.kevincode.space) shows the whole history, every balance equals the one of a node, and Hardhat and Foundry verify contracts there |
