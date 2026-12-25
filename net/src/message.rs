@@ -56,6 +56,10 @@ pub enum Message {
     /// Suggests the next block. Like votes, only sent to nodes that want them.
     Proposal(NewProposal),
     Vote(Vote),
+    /// Offers proposals and votes of others by the hash of the whole message. Only
+    /// sent to nodes that speak version 4, see [`Hello::node`].
+    HaveVotes(Vec<Hash>),
+    GetVotes(Vec<Hash>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -68,6 +72,9 @@ pub struct Hello {
     pub rules: Hash,
     /// Random for every start of a node. Reveals connections to oneself and
     /// double connections.
+    ///
+    /// The last four bytes are `kv0` and the newest version that this node speaks.
+    /// `version` stays at 3 until nobody is left who refuses everything else.
     pub node: [u8; 16],
     /// Whether to send this node proposals and votes. Only validators and the
     /// servers between them need those.

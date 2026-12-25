@@ -10,6 +10,9 @@ use kisi_core::{
 use crate::message::{Hello, Message, NewBlock, NewProposal};
 
 const VERSION: u16 = 3;
+/// The version with [`Message::HaveVotes`]. See [`Hello::node`].
+const OFFERS_VOTES: u8 = 4;
+const NEWEST: [u8; 4] = [b'k', b'v', b'0', OFFERS_VOTES];
 
 /// Most blocks per request while catching up. Every node keeps the certificates
 /// of the heights that this divides, so a request always ends at one of them.
@@ -23,6 +26,8 @@ const MAX_KNOWN: usize = 10_000;
 /// Messages that may wait until this node has the block before. Enough for two
 /// slots with all votes of 32 validators.
 const MAX_EARLY: usize = 256;
+/// Proposals and votes that this node waits for. Far more than there can be.
+const MAX_WANTED: usize = 1_000;
 /// Invalid transactions a peer may send. Some are normal, because two nodes can
 /// be a block apart. Recovers by one per second.
 const MAX_BAD_TRANSACTIONS: u32 = 100;
@@ -32,6 +37,8 @@ const HELLO_TIMEOUT_MS: u64 = 10_000;
 const RETRY_WAITING_MS: u64 = 1_000;
 /// After this, a transaction may be requested from someone else.
 const TRANSACTION_TIMEOUT_MS: u64 = 5_000;
+/// The same for a proposal or vote, which is needed soon.
+const VOTE_TIMEOUT_MS: u64 = 1_000;
 /// How long a peer may take for a block it claims to have. A 100 KB block needs
 /// up to 5 seconds on a very bad connection, see docs/PHASE-0B.md.
 const ANSWER_TIMEOUT_MS: u64 = 10_000;
@@ -173,10 +180,22 @@ pub struct Engine {
     /// A new block and a proposal that still lack some transactions.
     new_block: Option<Assembly<NewBlock>>,
     proposal: Option<Assembly<NewProposal>>,
+    /// Block of the last proposal that was passed on, even if it is invalid. Others
+    /// may still ask for its transactions, and must not think that nobody answers.
+    passed_on: Option<Block>,
     /// Proposals and votes that need the next block first, and the height of this
     /// node when the last one came.
     early: Vec<(PeerId, Message)>,
     early_height: u64,
+    /// Valid proposals and votes on the next block by hash, for those who ask, and
+    /// the height they were collected at.
+    relayed: BTreeMap<Hash, Message>,
+    relayed_height: u64,
+    /// Those that were not offered to anyone yet.
+    new_votes: Vec<Hash>,
+    /// Hashes of all proposals and votes that have arrived, valid or not.
+    seen: BTreeSet<Hash>,
+    wanted: BTreeMap<Hash, Wanted>,
     /// Transactions on their way, and when to give up on them. Keeps the node
     /// from requesting the same one from every peer that offers it.
     requested: BTreeMap<Hash, u64>,
@@ -203,6 +222,10 @@ struct Peer {
     ask_waiting: Option<u64>,
     /// Whether it wants proposals and votes.
     votes: bool,
+    /// Whether it prefers to choose from the votes of others by their hash.
+    offers: bool,
+    /// Proposals and votes that it can still ask for.
+    offered: BTreeSet<Hash>,
     /// Transactions, proposals and votes that it has, so there is no point in
     /// sending them.
     known: BTreeSet<Hash>,
@@ -218,6 +241,13 @@ struct Peer {
     latency: Option<u64>,
     bad_transactions: u32,
     bad_since: u64,
+}
+
+/// A proposal or vote that was offered, but has not arrived yet.
+struct Wanted {
+    /// Who else has it.
+    others: Vec<PeerId>,
+    deadline: u64,
 }
 
 struct Download {
@@ -344,7 +374,8 @@ fn misbehaved(reason: &str) -> Failure {
 /// return what the caller has to do. An error means that the storage failed.
 impl Engine {
     /// `node` has to be random. See [`Hello::node`] and [`Hello::votes`].
-    pub fn new(node: [u8; 16], votes: bool, chain: &impl Chain) -> Self {
+    pub fn new(mut node: [u8; 16], votes: bool, chain: &impl Chain) -> Self {
+        node[12..].copy_from_slice(&NEWEST);
         Self {
             node,
             votes,
@@ -352,8 +383,14 @@ impl Engine {
             download: None,
             new_block: None,
             proposal: None,
+            passed_on: None,
             early: Vec::new(),
             early_height: 0,
+            relayed: BTreeMap::new(),
+            relayed_height: 0,
+            new_votes: Vec::new(),
+            seen: BTreeSet::new(),
+            wanted: BTreeMap::new(),
             requested: BTreeMap::new(),
             announced: chain.tip().id(),
             output: Vec::new(),
@@ -415,6 +452,8 @@ impl Engine {
             has_helped: false,
             first_block: 0,
             votes: false,
+            offers: false,
+            offered: BTreeSet::new(),
             ask_waiting: Some(now),
             known: BTreeSet::new(),
             connected_at: now,
@@ -540,6 +579,9 @@ impl Engine {
         for id in late {
             self.disconnect(id, DisconnectReason::Timeout);
         }
+        self.forget_old_votes(chain);
+        self.offer_votes();
+        self.ask_again_for_votes(now);
         let behind = self.is_surely_behind(chain);
         chain.tick(behind)?;
         self.advance(chain, now)
@@ -595,8 +637,7 @@ impl Engine {
             Message::Block(block) => self.on_block(id, &block, chain, now)?,
             Message::NewBlock(new) => self.on_new_block(id, new, chain, now)?,
             Message::Proposal(ref new) => {
-                let key = key(&message);
-                remember(&mut self.peer(id).known, [key]);
+                self.has_arrived(id, &message);
                 match chain.check_proposal(new)? {
                     Relevance::New => self.on_proposal(id, new.clone(), chain, now)?,
                     Relevance::Early => self.keep_for_later(id, message, chain),
@@ -604,16 +645,35 @@ impl Engine {
                 }
             }
             Message::Vote(ref vote) => {
-                let key = key(&message);
-                remember(&mut self.peer(id).known, [key]);
+                self.has_arrived(id, &message);
                 match chain.vote(vote.clone())? {
-                    Relevance::New => self.gossip(&message),
+                    Relevance::New => self.relay(message, chain),
                     Relevance::Early => self.keep_for_later(id, message, chain),
                     Relevance::NotNeeded => {}
                 }
             }
+            Message::HaveVotes(keys) => {
+                if keys.len() > MAX_IDS {
+                    return Err(misbehaved("too many votes"));
+                }
+                self.ask_for_votes(id, keys, now);
+            }
+            Message::GetVotes(keys) => {
+                if keys.len() > MAX_IDS {
+                    return Err(misbehaved("too many votes"));
+                }
+                for key in keys {
+                    // Once per offer, so nobody can ask for the same all the time
+                    if self.peer(id).offered.remove(&key)
+                        && let Some(message) = self.relayed.get(&key)
+                    {
+                        self.output.push(Output::Send(id, message.clone()));
+                    }
+                }
+            }
             Message::GetBlockTransactions { block, positions } => {
-                if let Some(found) = chain.block_with_id(&block)? {
+                let passed_on = || self.passed_on.clone().filter(|b| b.header.id() == block);
+                if let Some(found) = chain.block_with_id(&block)?.or_else(passed_on) {
                     let transactions = positions
                         .iter()
                         .map(|position| found.transactions.get(usize::from(*position)).cloned())
@@ -642,7 +702,7 @@ impl Engine {
                 if ids.len() > MAX_IDS {
                     return Err(misbehaved("too many ids"));
                 }
-                if self.is_behind(chain) {
+                if self.is_surely_behind(chain) {
                     self.peer(id).ask_waiting = Some(now);
                 } else {
                     let wanted: Vec<Hash> = ids
@@ -748,6 +808,7 @@ impl Engine {
         if !chain.accepts_rules(&hello.rules) {
             return Err(Failure::Peer(DisconnectReason::OtherRules));
         }
+        let offers = hello.node[12..15] == NEWEST[..3] && hello.node[15] >= OFFERS_VOTES;
         if hello.votes {
             for message in chain.round() {
                 let key = key(&message);
@@ -756,6 +817,7 @@ impl Engine {
             }
         }
         let peer = self.peer(id);
+        peer.offers = offers;
         peer.node = Some(hello.node);
         peer.votes = hello.votes;
         (peer.height, peer.claim) = (height, claim);
@@ -920,7 +982,7 @@ impl Engine {
         now: u64,
     ) -> Result<(), Failure> {
         if let Some(block) = chain.block_with_id(&new.proposal.ballot.block)? {
-            self.gossip(&Message::Proposal(new.clone()));
+            self.relay(Message::Proposal(new.clone()), chain);
             return Ok(chain.consider(new, block)?);
         }
         let slot = |new: &NewProposal| new.proposal.ballot.slot;
@@ -984,7 +1046,8 @@ impl Engine {
                 let new = assembly.announced;
                 // Time has passed since it arrived
                 if chain.check_proposal(&new)? == Relevance::New {
-                    self.gossip(&Message::Proposal(new.clone()));
+                    self.passed_on = Some(block.clone());
+                    self.relay(Message::Proposal(new.clone()), chain);
                     chain.consider(new, block)?;
                 }
             }
@@ -1003,14 +1066,124 @@ impl Engine {
         }
     }
 
-    /// Passes a proposal or vote on to everyone who wants it and lacks it.
-    fn gossip(&mut self, message: &Message) {
+    fn has_arrived(&mut self, id: PeerId, message: &Message) {
         let key = key(message);
+        self.wanted.remove(&key);
+        remember(&mut self.seen, [key]);
+        remember(&mut self.peer(id).known, [key]);
+    }
+
+    /// Sends an own proposal or vote to everybody who wants it.
+    fn publish(&mut self, message: Message, chain: &impl Chain) {
+        let key = self.keep(&message, chain);
+        self.push(key, &message, |_| true);
+    }
+
+    /// Passes on what somebody else has sent. In a network where everybody is
+    /// connected to everybody, all the others have it already, or soon will. So most
+    /// peers only get an offer.
+    fn relay(&mut self, message: Message, chain: &impl Chain) {
+        let key = self.keep(&message, chain);
+        self.push(key, &message, |peer| !peer.offers);
+        self.new_votes.push(key);
+    }
+
+    fn push(&mut self, key: Hash, message: &Message, to: impl Fn(&Peer) -> bool) {
         for (id, peer) in &mut self.peers {
-            if peer.votes && !peer.known.contains(&key) {
+            if peer.votes && !peer.known.contains(&key) && to(peer) {
                 remember(&mut peer.known, [key]);
                 self.output.push(Output::Send(*id, message.clone()));
             }
+        }
+    }
+
+    /// Keeps a message for those who will ask for it.
+    fn keep(&mut self, message: &Message, chain: &impl Chain) -> Hash {
+        self.forget_old_votes(chain);
+        let key = key(message);
+        remember(&mut self.seen, [key]);
+        self.relayed.insert(key, message.clone());
+        key
+    }
+
+    /// Nobody needs votes anymore once their block is final.
+    fn forget_old_votes(&mut self, chain: &impl Chain) {
+        let height = chain.tip().height;
+        if height > self.relayed_height {
+            self.relayed_height = height;
+            self.relayed.clear();
+            self.new_votes.clear();
+            self.wanted.clear();
+            self.peers
+                .values_mut()
+                .for_each(|peer| peer.offered.clear());
+        }
+    }
+
+    /// Offers all that is new since the last tick, in one message per peer.
+    fn offer_votes(&mut self) {
+        let new = std::mem::take(&mut self.new_votes);
+        for (id, peer) in &mut self.peers {
+            if !peer.votes || !peer.offers {
+                continue;
+            }
+            let lacking = new.iter().filter(|key| !peer.known.contains(*key));
+            let lacking: Vec<Hash> = lacking.copied().collect();
+            if !lacking.is_empty() {
+                remember(&mut peer.known, lacking.iter().copied());
+                peer.offered.extend(&lacking);
+                let offer = Message::HaveVotes(lacking);
+                self.output.push(Output::Send(*id, offer));
+            }
+        }
+    }
+
+    fn ask_for_votes(&mut self, id: PeerId, keys: Vec<Hash>, now: u64) {
+        remember(&mut self.peer(id).known, keys.iter().copied());
+        let mut missing = Vec::new();
+        for key in keys {
+            if self.seen.contains(&key) {
+                continue;
+            }
+            let has_room = self.wanted.len() < MAX_WANTED;
+            match self.wanted.get_mut(&key) {
+                Some(wanted) if wanted.others.contains(&id) => {}
+                Some(wanted) => wanted.others.push(id),
+                None if has_room => {
+                    let wanted = Wanted {
+                        others: Vec::new(),
+                        deadline: now + VOTE_TIMEOUT_MS,
+                    };
+                    self.wanted.insert(key, wanted);
+                    missing.push(key);
+                }
+                None => {}
+            }
+        }
+        if !missing.is_empty() {
+            self.send(id, Message::GetVotes(missing));
+        }
+    }
+
+    /// Asks the next one if somebody has not sent what it offered.
+    fn ask_again_for_votes(&mut self, now: u64) {
+        let mut requests: BTreeMap<PeerId, Vec<Hash>> = BTreeMap::new();
+        let peers = &self.peers;
+        self.wanted.retain(|key, wanted| {
+            if now <= wanted.deadline {
+                return true;
+            }
+            wanted.deadline = now + VOTE_TIMEOUT_MS;
+            while let Some(other) = wanted.others.pop() {
+                if peers.contains_key(&other) {
+                    requests.entry(other).or_default().push(*key);
+                    return true;
+                }
+            }
+            false
+        });
+        for (id, keys) in requests {
+            self.send(id, Message::GetVotes(keys));
         }
     }
 
@@ -1042,7 +1215,7 @@ impl Engine {
         }
         self.announce(chain, now)?;
         for message in chain.take_outbox() {
-            self.gossip(&message);
+            self.publish(message, chain);
         }
         self.catch_up(chain, now);
         Ok(std::mem::take(&mut self.output))
@@ -1050,7 +1223,7 @@ impl Engine {
 
     fn announce(&mut self, chain: &mut impl Chain, now: u64) -> anyhow::Result<()> {
         // Until then, blocks are old news and transactions cannot be judged
-        if self.is_behind(chain) {
+        if self.is_surely_behind(chain) {
             return Ok(());
         }
         for (id, peer) in &mut self.peers {

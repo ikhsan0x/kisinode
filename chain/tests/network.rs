@@ -555,6 +555,85 @@ fn name(message: &Message) -> &'static str {
         Message::Transactions(_) => "Transactions",
         Message::Proposal(_) => "Proposal",
         Message::Vote(_) => "Vote",
+        Message::HaveVotes(_) => "HaveVotes",
+        Message::GetVotes(_) => "GetVotes",
+    }
+}
+
+/// The first versions sent every vote to everybody who might lack it. With 16
+/// validators, that took 20 MB for each block.
+#[test]
+fn many_validators_do_not_drown_in_votes() {
+    // Everybody is connected to everybody, or only to two servers in between
+    for all_connected in [true, false] {
+        let mut network = Network::new(0, 3);
+        network.members.clear();
+        for number in 0..7 {
+            let node = load(&spec(7), usize::MAX, Disk::new());
+            network.join_as(node, Some(number));
+        }
+        if all_connected {
+            network.connect_all(7);
+        } else {
+            for home in 2..7 {
+                network.connect(home, 0);
+                network.connect(home, 1);
+            }
+        }
+        network.run(3_000);
+        network.sent.clear();
+        network.submit(3, transfer(1, 0, 0));
+        let time = network.run_until(1);
+        network.run(1_000);
+        network.assert_agreement();
+        println!("{time} ms, {:?}", network.sent);
+        assert!(time < 8_500, "{time} ms");
+        // Everybody needs the votes of the six others in both rounds. Only a few
+        // come twice, if they were on their way already
+        let needed = 7 * 6 * 2;
+        let votes = network.sent("Vote");
+        assert!(votes < needed * 13 / 10, "{votes} votes");
+        assert!(votes >= needed / 2);
+    }
+}
+
+/// Offers cost nothing, so a peer may lie about them.
+#[test]
+fn votes_come_from_somebody_else_if_a_peer_does_not_answer() {
+    let mut network = Network::of_validators(4, 21);
+    network.with(0, |engine, chain, now| {
+        engine.connected(EVIL, false, chain, now)
+    });
+    let mut hello = Attack::new().hello();
+    hello.genesis = spec(4).hash();
+    hello.rules = spec(4).fingerprint(0);
+    hello.votes = true;
+    let mut say = |network: &mut Network, message: &Message| {
+        network.with(0, |engine, chain, now| {
+            engine.received(EVIL, &message.encode(), chain, now)
+        })
+    };
+    say(&mut network, &Message::Hello(hello));
+    network.run(500);
+    let lies: Vec<Hash> = (0..1_000u32)
+        .map(|i| sha3_256(&[&i.to_le_bytes()]))
+        .collect();
+    let output = say(&mut network, &Message::HaveVotes(lies.clone()));
+    assert!(matches!(&output[..], [Output::Send(EVIL, Message::GetVotes(all))] if *all == lies));
+    // Never twice, and nothing for things that were never offered
+    assert_eq!(say(&mut network, &Message::HaveVotes(lies.clone())), []);
+    assert_eq!(say(&mut network, &Message::GetVotes(lies.clone())), []);
+    // It gets what it does not have directly, since it speaks an old version
+    network.submit(0, transfer(1, 0, 0));
+    network.run_until(1);
+    network.assert_agreement();
+    let too_many = [&lies[..], &lies[..1]].concat();
+    for message in [
+        Message::HaveVotes(too_many.clone()),
+        Message::GetVotes(too_many),
+    ] {
+        let output = say(&mut network, &message);
+        assert!(output.is_empty() || misbehaved(&output));
     }
 }
 
@@ -1083,17 +1162,22 @@ fn an_invalid_proposal_gets_no_votes() {
         tip: None,
         first_block: 1,
     };
-    network.submit(0, block.transactions[0].clone());
     network.with(0, |engine, chain, now| {
         engine.connected(EVIL, false, chain, now)
     });
     let mut say = |message: &Message| {
-        network.with(0, |engine, chain, now| {
+        let output = network.with(0, |engine, chain, now| {
             engine.received(EVIL, &message.encode(), chain, now)
-        })
+        });
+        network.carry_out(0, output);
     };
     say(&Message::Hello(hello));
     say(&propose(&lie));
+    // Nobody else has this transaction, so everybody has to ask for it
+    say(&Message::BlockTransactions {
+        block: lie.header.id(),
+        transactions: lie.transactions.clone(),
+    });
     // Only the first proposal of a slot counts, even if the second one is fine
     say(&propose(&block));
     assert!(matches!(
@@ -1101,7 +1185,12 @@ fn an_invalid_proposal_gets_no_votes() {
         [Fault::InvalidBlock { slot: 1, .. }]
     ));
     assert_eq!(network.sent("Vote"), 0);
+    // Whoever passes it on can still tell what is in it, so nobody blames another
+    network.run(12_000);
+    let disconnects = network.members.iter().flat_map(|m| &m.disconnects);
+    assert_eq!(disconnects.count(), 0);
     // The others go on without it
+    network.submit(0, transfer(2, 0, 0));
     network.run_until(1);
     assert_ne!(network.members[0].node.tip().id(), lie.header.id());
 }
@@ -1467,7 +1556,8 @@ fn strangers_are_turned_away() {
         DisconnectReason::OtherNetwork
     );
     // Connected to itself
-    assert_eq!(reason(&|h| h.node = [1; 16]), DisconnectReason::Duplicate);
+    let itself = *b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01kv0\x04";
+    assert_eq!(reason(&|h| h.node = itself), DisconnectReason::Duplicate);
 
     assert!(misbehaved(&Attack::new().send(&Message::GetWaiting)));
     assert!(misbehaved(&Attack::new().send_bytes(b"garbage")));
@@ -1475,6 +1565,49 @@ fn strangers_are_turned_away() {
     let mut silent = Attack::new();
     assert!(!is_disconnected(&silent.tick_after(9_000)));
     assert!(is_disconnected(&silent.tick_after(11_000)));
+}
+
+/// Nobody can check blocks of validators that were elected later. But then the
+/// claim must not have any power either.
+#[test]
+fn a_claim_about_unknown_validators_is_only_a_hint() {
+    let mut attack = Attack::new();
+    let (mut block, certificate) = attack.next_block();
+    block.header.validators_root = [7; 32];
+    block.header.height = 1_000;
+    let mut hello = attack.hello();
+    hello.tip = Some((block.header.clone(), certificate.clone()));
+    let output = attack.send(&Message::Hello(hello));
+    let asks = |output: &[Output]| {
+        let asked = Output::Send(EVIL, Message::GetBlocks { from: 4 });
+        output.contains(&asked)
+    };
+    assert!(asks(&output));
+    // The validator goes on as if nobody had said anything
+    let member = &mut attack.network.members[0];
+    member.node.submit(transfer(1, 0, 0)).unwrap();
+    attack.tick_after(6_000);
+    assert_eq!(attack.network.members[0].node.tip().height, 4);
+    let mut announcement = NewBlock::new(&block, certificate.clone());
+    announcement.header.height = 2_000;
+    assert!(!is_disconnected(
+        &attack.send(&Message::NewBlock(announcement))
+    ));
+    // It never shows any of its blocks
+    assert!(is_disconnected(&attack.tick_after(11_000)));
+    assert!(!attack.is_behind());
+
+    // Such blocks do not help either
+    let mut attack = Attack::new();
+    let mut hello = attack.hello();
+    hello.tip = Some((block.header.clone(), certificate.clone()));
+    assert!(asks(&attack.send(&Message::Hello(hello))));
+    let headers = vec![block.header];
+    let lie = Message::Headers {
+        headers,
+        certificate,
+    };
+    assert!(misbehaved(&attack.send(&lie)));
 }
 
 /// If a mere claim were enough, anyone could keep the validator waiting forever.
