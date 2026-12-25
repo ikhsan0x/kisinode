@@ -1263,6 +1263,7 @@ fn a_browser_can_be_a_validator_and_leave_without_a_trace() {
 /// The same wallet is open on a computer and a phone. Whoever checks in first goes on,
 /// and the other one notices it.
 #[test]
+#[cfg(not(target_arch = "wasm32"))] // Takes longer than 20 seconds there
 fn only_one_of_two_browsers_votes() {
     let spec = spec_with_stakes(4);
     let mut network = Network::with_spec(&spec, 62);
