@@ -366,7 +366,7 @@ export const en: Messages = {
 		atLeast: 'Every validator has to get at least 1 KISI.',
 		tooMany: (n) => `At most ${n} validators.`,
 		risk: (days) => `The KISI stay yours, and you can take them back after ${days} days. If the validator cheats, you lose 5% of this stake too.`,
-		soon: (day, time) => `Staking starts ${day} at ${time}.`,
+		soon: (day, time) => `Start of staking: ${day}, ${time}.`,
 		unavailable: 'There is no staking on this network yet.',
 		notEnough: (needed, now) => `Rewards start once at least 4 validators hold ${needed} KISI together. Now there are ${now} KISI.`,
 		howTitle: 'How it works',

@@ -309,7 +309,7 @@ Asumsi: 100 ribu transaksi per hari (±7 per slot, jadi semua slot berisi blok) 
 | 4a | Aturan yang bisa diperbarui | **Selesai**: simulasi melewati upgrade, node lama berhenti rapi lalu menyusul setelah diperbarui |
 | 4b | Banyak validator dan finalisasi | **Selesai**: simulasi deterministik lulus (node mati, jaringan pecah, validator curang), dan 4 validator asli tetap jalan saat 1 dimatikan ([hasil](BENCHMARK.md#jaringan-asli)) |
 | 5 | `revm`, Solidity, dan RPC | **Selesai**: ERC-20 dibuat dari web, dikirim ke orang lain, dan terbaca lewat `viem` dan `ethers` ([cara pakai](CONTRACTS.md)) |
-| 6 | Staking, reward, slashing, faucet | Total emisi simulasi tepat 1B |
+| 6 | Staking, reward, slashing, faucet | Total emisi simulasi 40 tahun tepat 1B: **lulus**. Berlaku di jaringan uji sejak slot 4800 ([aturannya](STAKING.md)). Sisanya: pemilihan pertama, yang menunggu 100.000 KISI dititipkan |
 | 7 | Explorer publik, snapshot, Chainlist | Berjalan 30 hari, pemakaian data terukur |
 | 8 | Audit dan evaluasi | Temuan kritis ditutup |
 | 9 | APK Android | 2 browser + 1 HP sinkron |
@@ -422,6 +422,7 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 | Validator 3 | Railway, Amerika Barat, `node3.kevincode.space` | Sama seperti validator 1 |
 | Validator 4 | Railway, Amsterdam, `node4.kevincode.space` | Sama seperti validator 1 |
 | RPC publik | Northflank, `rpc.kevincode.space` | Layanan kedua, tanpa volume |
+| Faucet | Worker `kisinode-faucet` + Durable Object + Turnstile, `faucet.kevincode.space`. Kodenya di repo privat `ikhsan0x/kisinode-faucet` | Sama seperti signaling |
 
 - Signaling **wajib** memakai WebSocket hibernation. Tanpa itu, koneksi yang diam tetap memakan kuota durasi.
 - Worker hanya mempertemukan peer; data blok lewat WebRTC.
@@ -433,6 +434,8 @@ R8 tidak mengecilkan library native Rust. Ukurannya diatur di `Cargo.toml`, dan 
 - `PEERS` berisi validator yang dihubungi. Dari setiap pasangan cukup satu yang menghubungi: 1 → 2, 2 → 3 dan 4, 3 → 1 dan 4, 4 → 1.
 - Validator tanpa volume tidak boleh dipakai. Setelah restart ia lupa suaranya dan bisa memilih dua blok berbeda. Node biasa (`join-network`) aman tanpa volume, karena bisa mengunduh ulang rantainya.
 - Kontrak berlaku sejak slot 2498 (25 Desember 2026, 08.30 WIB), lewat upgrade pertama jaringan ini.
+- Staking berlaku sejak slot 4800 (25 Desember 2026, 12.20 WIB), lewat upgrade kedua.
+- **Kunci wallet faucet hanya ada di Durable Object-nya.** Alamatnya tertulis di aturan jaringan, jadi menghapus objek itu berarti mengganti alamat lewat upgrade.
 - **RPC publik bukan validator.** Ia node biasa (`join-network --rpc 0.0.0.0:8545`), supaya permintaan yang berat tidak pernah memperlambat pemungutan suara.
 - Tiap host menulis alamat asli pengunjung di header yang berbeda: Railway `X-Real-IP`, Northflank `X-Envoy-External-Address`. Pilih dengan `--behind-proxy=HEADER`, dan pastikan host itu menimpa nilai kiriman pengunjung.
 - **Domain tetap harus diputuskan sebelum wallet dirilis ke publik.** Browser mengikat data ke alamat situs, jadi pindah domain berarti setiap pengguna memulihkan wallet dari seed phrase. Passkey terikat lebih kuat lagi: di domain baru passkey lama tidak bisa dipakai sama sekali, sehingga hanya 24 kata yang menolong.

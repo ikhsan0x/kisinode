@@ -363,7 +363,7 @@ export const id = {
 		atLeast: 'Setiap validator harus mendapat minimal 1 KISI.',
 		tooMany: (n: number) => `Paling banyak ${n} validator.`,
 		risk: (days: number) => `KISI tetap milik Anda dan bisa ditarik, dengan masa tunggu ${days} hari. Kalau validatornya curang, 5% titipan Anda ikut hilang.`,
-		soon: (day: string, time: string) => `Staking dimulai ${day} pukul ${time}.`,
+		soon: (day: string, time: string) => `Mulai staking: ${day}, pukul ${time}.`,
 		unavailable: 'Staking belum ada di jaringan ini.',
 		notEnough: (needed: string, now: string) => `Reward dimulai setelah minimal 4 validator memegang ${needed} KISI bersama-sama. Sekarang baru ${now} KISI.`,
 		howTitle: 'Cara kerjanya',

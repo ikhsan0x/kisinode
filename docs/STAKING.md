@@ -62,6 +62,8 @@ Daftar lama **tetap dipakai** kalau salah satu ini terjadi:
 
 ### Peralihan dari validator yang ditunjuk
 
+Di jaringan uji publik, stake bisa dititipkan sejak slot 4800 (25 Desember 2026, 12.20 WIB).
+
 Sejak slot upgrade, stake boleh dikunci dan validator boleh mendaftar, tetapi validator dari genesis masih memutuskan. Mereka terdaftar otomatis dengan komisi 0%. Pemilihan pertama terjadi di awal masa pertama saat syaratnya terpenuhi, tanpa siapa pun memulai ulang programnya. Reward dihitung sejak saat itu.
 
 ## Absen
