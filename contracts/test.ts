@@ -57,7 +57,7 @@ try {
 	const alice = after(run('wallet', 'show', 'a.kisi', ...api), 'Address:');
 	const bob = getAddress(`0x${'b0'.repeat(20)}`);
 	const paid = run('contract', 'call', 'a.kisi', token, 'transfer(address,uint256)', bob, '70', ...api);
-	const hash = `0x${paid.match(/Transaksi ([0-9a-f]{64})/)![1]}` as Hash;
+	const hash = `0x${paid.match(/Transaction ([0-9a-f]{64})/)![1]}` as Hash;
 
 	// --- viem
 	const chain = defineChain({

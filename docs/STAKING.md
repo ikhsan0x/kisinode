@@ -64,7 +64,7 @@ The old list **stays** in any of these cases:
 
 On the public test network, stake can be delegated since slot 4800 (December 25, 2026, 05:20 UTC).
 
-From the slot of the upgrade on, stake can be locked and validators can register, but the validators of the genesis still decide. They are registered automatically with a commission of 0%. The first election happens at the start of the first period in which its conditions are met, without anybody restarting a program. Rewards are counted from then on.
+From the slot of the upgrade on, stake can be locked and validators can register, but the validators of the genesis still decide. They are registered automatically with a commission of 0%. The first election happens at the start of the first period in which its conditions are met, without anybody restarting a program. Rewards are counted from then on. On the public network that was block 149 on December 25, 2026, with 900,000 KISI delegated to four validators.
 
 ## Checking in
 

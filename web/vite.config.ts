@@ -26,7 +26,7 @@ export default defineConfig({
 					'media-src': ['self', 'blob:'],
 					'manifest-src': ['self'],
 					// Any node may be a peer, but only encrypted, or on this computer
-					'connect-src': ['self', 'wss:', 'ws://localhost:*', 'ws://127.0.0.1:*'],
+					'connect-src': ['self', 'https://rpc.kevincode.space', 'wss:', 'ws://localhost:*', 'ws://127.0.0.1:*'],
 					'base-uri': ['none'],
 					'form-action': ['none']
 				}

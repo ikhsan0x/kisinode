@@ -54,6 +54,7 @@
 		"wss://node3.kevincode.space",
 		"wss://node4.kevincode.space"
 	],
+	"faucet": "https://faucet.kevincode.space",
 	"iceServers": [
 		{
 			"urls": "stun:stun.cloudflare.com:3478"

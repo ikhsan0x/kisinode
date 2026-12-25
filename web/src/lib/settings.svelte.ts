@@ -14,6 +14,8 @@ export interface SavedContract {
 	abi: Abi;
 }
 
+export type SettingsLanguage = 'en' | 'id';
+
 interface Stored {
 	/** Raised whenever older values mean something else, see `renew`. */
 	version: number;

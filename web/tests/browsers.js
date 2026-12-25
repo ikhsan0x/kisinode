@@ -1,6 +1,6 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|landing]
 // The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -762,6 +762,91 @@ async function checkPasskeys(browser, site, network, pay) {
 	await dewi.page.context().close();
 }
 
+/** What the landing page gets from the public RPC, without asking it. */
+function answerRpc({ id, method, params }) {
+	const word = (n) => BigInt(n).toString(16).padStart(64, '0');
+	const text = (t) => word(32) + word(t.length) + Buffer.from(t).toString('hex').padEnd(64, '0');
+	const tokens = { '0x06fdde03': text('Kopi'), '0x95d89b41': text('KOPI'), '0x18160ddd': word(5n * 10n ** 18n) };
+	const result = {
+		eth_blockNumber: () => '0x30',
+		eth_getBlockByNumber: () => ({ timestamp: `0x${Math.floor(Date.now() / 1000 - 300).toString(16)}` }),
+		eth_call: () => `0x${tokens[params[0].data]}`
+	}[method]();
+	return { jsonrpc: '2.0', id, result };
+}
+
+/** The first thing that strangers see: both languages, both themes, all widths. */
+async function checkLanding(browser, site) {
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const page = await context.newPage();
+	page.setDefaultTimeout(20_000);
+	page.on('pageerror', (error) => errors.push(`landing page: ${error}`));
+	page.on('console', (message) => message.type() === 'error' && errors.push(`landing page: ${message.text()}`));
+	await page.route('https://rpc.kevincode.space/**', (route) =>
+		route.fulfill({
+			headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' },
+			json: route.request().postDataJSON()?.map(answerRpc)
+		})
+	);
+	const fits = async (what) => {
+		for (const width of [320, 390, 768, 1280, 1920]) {
+			await page.setViewportSize({ width, height: 800 });
+			const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+			assert.ok(wide <= width, `${what} is ${wide} wide on a screen of ${width}`);
+		}
+		await page.setViewportSize({ width: 1280, height: 800 });
+	};
+	await page.goto(site);
+	await page.getByText('Block 48, 5 minutes ago. Final.').waitFor();
+	assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+	await fits('the landing page');
+
+	// Every section appears on the way down
+	for (const id of ['how', 'quantum', 'finality', 'staking', 'contracts', 'start', 'limits', 'questions']) {
+		await page.locator(`#${id} h2`).scrollIntoViewIfNeeded();
+		await page.locator(`#${id} .risen, #${id} .head:not(.rise)`).first().waitFor();
+	}
+	await page.getByText('KOPI', { exact: true }).waitFor();
+	await page.getByRole('slider').fill('40');
+	await page.getByText('1,000,000,000', { exact: true }).waitFor();
+	await page.getByRole('button', { name: 'Measure it on this device' }).click();
+	await page.getByText(/^Your device signs in [\d.]+ ms and checks/).waitFor();
+	await page.getByText('Does my browser mine?').click();
+	await page.getByText(/^No\. It checks signatures/).waitFor();
+
+	// The section stays when the language changes, and so does the theme
+	await page.getByRole('button', { name: 'Switch between light and dark' }).click();
+	await page.locator('html[data-theme=light]').waitFor();
+	await page.locator('#questions').scrollIntoViewIfNeeded();
+	await page.evaluate(() => document.getElementById('questions').scrollIntoView({ behavior: 'instant' }));
+	await page.getByRole('link', { name: 'Bahasa Indonesia' }).click();
+	await page.waitForURL('**/id#questions');
+	await page.getByText('Apakah browser saya menambang?').waitFor();
+	assert.equal(await page.locator('html').getAttribute('lang'), 'id');
+	assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+	await fits('the Indonesian landing page');
+	await page.getByRole('link', { name: 'Kembali ke atas' }).click();
+	await page.waitForFunction(() => scrollY === 0);
+	// The wallet goes on in the same language
+	await page.getByRole('link', { name: 'Buka wallet' }).first().click();
+	await page.getByText('Buka aplikasi, jadi node.').waitFor();
+	await context.close();
+
+	// Everything is there without scripts, and nothing moves for people who do not want it
+	for (const options of [{ javaScriptEnabled: false }, { reducedMotion: 'reduce' }]) {
+		const context = await browser.newContext(options);
+		const page = await context.newPage();
+		await page.route('https://rpc.kevincode.space/**', (route) => route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: route.request().postDataJSON()?.map(answerRpc) }));
+		await page.goto(site);
+		await page.waitForTimeout(1_300);
+		const hidden = await page.evaluate(
+			() => [...document.querySelectorAll('main h2, main p, main li, main dt')].filter((e) => getComputedStyle(e).opacity !== '1').length
+		).catch(() => 0);
+		assert.equal(hidden, 0, JSON.stringify(options));
+		await context.close();
+	}
+}
+
 /** Every page of the app, with things that exist. */
 const PAGES = [
 	'', 'send', 'receive', 'history', 'transaction?id=ID', 'map', 'node', 'explore', 'block?n=2',
@@ -853,6 +938,7 @@ async function main() {
 	try {
 		if (process.argv[4] === 'contracts') return await checkContracts(browser, site);
 		if (process.argv[4] === 'stakes') return await checkStakes(browser, site);
+		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
 		await ani.button('Create with 24 words').waitFor();
 		await ani.picture('welcome');
@@ -938,6 +1024,9 @@ async function main() {
 
 		await checkStakes(browser, site);
 		log('people delegate stake, earn rewards, and get their money back');
+
+		await checkLanding(browser, site);
+		log('the landing page explains itself in both languages');
 
 		await checkUpgrade(browser, site, genesis);
 		log('a page that missed an upgrade asks to be loaded again');
