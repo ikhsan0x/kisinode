@@ -3,11 +3,11 @@ use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
 use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
-    ChainView, Duty, Fault, Fee, Node, OwnTransaction, PoolError, Position, RecentStore, Storage,
-    SubmitError, Token, TokenTransfer,
+    ChainView, Checkpoint, Duty, Fault, Fee, Node, OwnTransaction, PoolError, Position,
+    RecentStore, Storage, SubmitError, Token, TokenTransfer,
     explorer::{BlockSummary, Explorer, gas_price, kind, paid_fee, receiver, signers},
-    genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas, unhex,
-    unhex_vec,
+    genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas,
+    trusted_slots, unhex, unhex_vec,
 };
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionBody,
@@ -61,6 +61,8 @@ pub struct WebNode {
     tokens: RefCell<BTreeMap<Address, Option<Token>>>,
     /// Why it is no longer a validator, if it was one since the page was loaded.
     ended: Option<Ended>,
+    /// Height of the block whose state it has started from, or zero.
+    base: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -133,6 +135,11 @@ struct Status {
     first_block: u64,
     /// Highest block that a connected node has.
     best_height: u64,
+    /// How much of a snapshot has arrived, from 0 to 1, while the node waits for one.
+    snapshot: Option<f64>,
+    /// Unix time of the block whose state this node has started from. It knows nothing
+    /// about what happened before.
+    known_from: Option<u64>,
     peers: usize,
     /// Peer and milliseconds until it answers.
     latencies: Vec<(PeerId, u64)>,
@@ -478,15 +485,8 @@ impl WebNode {
             .map(|entry| (bytes(entry.get(0)), bytes(entry.get(1))));
         let store = RecentStore::load(address, RecentStore::MAX_BLOCKS, entries);
         let mut node = Node::with_store(spec, store).map_err(|_| fail("damaged"))?;
-        for tx in node.store().kept_waiting().map_err(storage_error)? {
-            let id = tx.body.id();
-            match node.submit(tx) {
-                Ok(_) | Err(SubmitError::Invalid(InvalidTransaction::NonceTooHigh { .. })) => {}
-                Err(SubmitError::Storage(error)) => return Err(storage_error(error)),
-                // Replaced, or included while this node was not looking
-                Err(_) => node.store_mut().drop_waiting(&id),
-            }
-        }
+        send_again(&mut node)?;
+        let base = base_of(&node).map_err(storage_error)?;
         let engine = Engine::new(exactly(random)?, false, &ChainView::at(&mut node, 0));
         Ok(Self {
             node,
@@ -496,7 +496,38 @@ impl WebNode {
             slots: None,
             tokens: RefCell::default(),
             ended: None,
+            base,
         })
+    }
+
+    /// Tells the node about a block that belongs to the chain for sure, as `height:id`.
+    /// `seen` is the Unix time in seconds at which it was one of the newest. A node that
+    /// lacks more than `most` blocks starts from there, if that was not too long ago. By
+    /// default, that is what it would keep anyway. Fails with `damaged` if the stored
+    /// chain is another one.
+    pub fn trust(
+        &mut self,
+        checkpoint: &str,
+        seen: f64,
+        most: Option<u32>,
+        unix: f64,
+    ) -> Result<(), JsError> {
+        let checkpoint: Checkpoint = checkpoint.parse().map_err(|_| fail("bad_input"))?;
+        let now = (unix / 1_000.0) as u64;
+        let genesis = self.node.genesis();
+        let slot = genesis.slot_at(now).unwrap_or(0);
+        let trusted = trusted_slots(self.node.spec(), slot);
+        let trusted = trusted.saturating_mul(genesis.rules.slot_seconds);
+        let is_fresh = now.saturating_sub(seen as u64) <= trusted;
+        self.node
+            .trust(checkpoint, is_fresh)
+            .map_err(|_| fail("damaged"))?;
+        let missing = checkpoint.height.saturating_sub(self.node.tip().height);
+        let most = most.map_or(RecentStore::MAX_BLOCKS as u64, u64::from);
+        if is_fresh && missing > most {
+            self.node.start_from_checkpoint();
+        }
+        Ok(())
     }
 
     /// Makes this node a validator with the key of the wallet. From then on, no
@@ -808,6 +839,8 @@ impl WebNode {
             time: genesis.slot_time(tip.slot),
             first_block: node.store().first_block().map_err(storage_error)?,
             best_height: self.engine.best_height().max(tip.height),
+            snapshot: node.arrived(),
+            known_from: self.known_from().map_err(storage_error)?,
             peers: self.engine.peer_count(),
             latencies: self.engine.latencies().collect(),
             syncing: self.is_syncing(),
@@ -1076,6 +1109,13 @@ impl WebNode {
         if self.node.take_faults().contains(&Fault::SameKey) {
             self.end(Ended::OtherDevice)?;
         }
+        let base = base_of(&self.node).map_err(storage_error)?;
+        if base != self.base {
+            // Everything was replaced, except for what belongs to the user
+            self.base = base;
+            self.explorer = Explorer::default();
+            send_again(&mut self.node)?;
+        }
         Ok(output.into_iter().map(output_to_js).collect())
     }
 
@@ -1165,7 +1205,12 @@ impl WebNode {
     }
 
     fn is_syncing(&self) -> bool {
-        self.engine.best_height() > self.node.tip().height
+        self.engine.best_height() > self.node.tip().height || !self.node.is_anchored()
+    }
+
+    fn known_from(&self) -> anyhow::Result<Option<u64>> {
+        let base = self.node.store().base()?;
+        Ok(base.map(|base| self.node.genesis().slot_time(base.slot)))
     }
 
     fn sign_and_queue(
@@ -1564,4 +1609,22 @@ fn submit_error(error: SubmitError) -> JsError {
             "rejected"
         }
     })
+}
+
+fn base_of(node: &Node<RecentStore>) -> anyhow::Result<u64> {
+    Ok(node.store().base()?.map_or(0, |base| base.height))
+}
+
+/// Queues the transactions of the user that were not in a block yet.
+fn send_again(node: &mut Node<RecentStore>) -> Result<(), JsError> {
+    for tx in node.store().kept_waiting().map_err(storage_error)? {
+        let id = tx.body.id();
+        match node.submit(tx) {
+            Ok(_) | Err(SubmitError::Invalid(InvalidTransaction::NonceTooHigh { .. })) => {}
+            Err(SubmitError::Storage(error)) => return Err(storage_error(error)),
+            // Replaced, or included while this node was not looking
+            Err(_) => node.store_mut().drop_waiting(&id),
+        }
+    }
+    Ok(())
 }

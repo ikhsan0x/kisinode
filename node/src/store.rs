@@ -3,13 +3,13 @@ use std::{ops::RangeInclusive, path::Path};
 use anyhow::{Context, Result, ensure};
 use kisi_chain::{Storage, keeps_certificate};
 use kisi_core::{
-    Address, Transaction, TransactionBody,
+    Address, Transaction, TransactionBody, ValidatorSet,
     block::{Block, Header},
     consensus::Certificate,
     crypto::{Hash, PublicKey, Signature},
     evm::Outcome,
     ledger::BlockResult,
-    state::{Account, StateStore, StateUpdate},
+    state::{Account, Entry, StateStore, StateUpdate},
 };
 use rusqlite::{
     Connection, OptionalExtension, Transaction as SqlTransaction, params, params_from_iter,
@@ -54,10 +54,10 @@ const SCHEMA: &str = "
     CREATE INDEX stale_values_version ON stale_values (version);
 ";
 
-/// Results of transactions, which older programs do not know. The version of the
+/// Tables that older programs do not know. The version of the
 /// schema stays the same, so that such a program still accepts the file if somebody
 /// has to go back to it before the first contract exists.
-const RESULTS_SCHEMA: &str = "
+const NEWER_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS outcomes (height INTEGER PRIMARY KEY, outcomes BLOB NOT NULL);
     -- Only finds the transactions, whose logs are in `outcomes`
     CREATE TABLE IF NOT EXISTS logs (
@@ -78,9 +78,38 @@ const RESULTS_SCHEMA: &str = "
         account BLOB NOT NULL,
         PRIMARY KEY (height, address)
     ) WITHOUT ROWID;
+    -- Blocks whose whole state is kept for new nodes
+    CREATE TABLE IF NOT EXISTS snapshots (height INTEGER PRIMARY KEY);
+    -- Values that nothing but this snapshot and older ones need
+    CREATE TABLE IF NOT EXISTS kept_values (
+        snapshot INTEGER NOT NULL, key BLOB NOT NULL, version INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS kept_values_snapshot ON kept_values (snapshot);
+    -- One row if this node has started from the state after some block. Of that one, and
+    -- of block 0, it only has the headers
+    CREATE TABLE IF NOT EXISTS base (height INTEGER PRIMARY KEY);
     CREATE INDEX IF NOT EXISTS logs_address ON logs (address, height);
     CREATE INDEX IF NOT EXISTS logs_topic ON logs (topic, height);
 ";
+
+/// All tables. Starting from a snapshot empties them.
+const CHAIN_TABLES: [&str; 15] = [
+    "blocks",
+    "certificates",
+    "ballot",
+    "transactions",
+    "state_nodes",
+    "state_values",
+    "stale_nodes",
+    "stale_values",
+    "outcomes",
+    "logs",
+    "electorates",
+    "accounts",
+    "snapshots",
+    "kept_values",
+    "base",
+];
 
 /// Blocks and state in one SQLite file.
 pub struct Store {
@@ -120,7 +149,7 @@ impl Store {
                 "the database has format {version}, but this program needs {SCHEMA_VERSION}"
             ),
         }
-        db.execute_batch(&format!("BEGIN; {RESULTS_SCHEMA} COMMIT;"))?;
+        db.execute_batch(&format!("BEGIN; {NEWER_SCHEMA} COMMIT;"))?;
         Ok(Self { db })
     }
 
@@ -228,6 +257,8 @@ impl Store {
 
 impl Storage for Store {
     const KEPT_STATES: u64 = 1_000;
+    // New nodes may use a checkpoint that is a few days old, see `kisi_chain::Checkpoint`
+    const KEPT_SNAPSHOTS: usize = 30;
 
     fn header(&self, height: u64) -> Result<Option<Header>> {
         self.db
@@ -267,8 +298,10 @@ impl Storage for Store {
     }
 
     fn block(&self, height: u64) -> Result<Option<Block>> {
-        // Everybody can build block 0, so nobody asks for it
-        let Some(header) = self.header(height)?.filter(|_| height > 0) else {
+        if height < self.first_block()? {
+            return Ok(None);
+        }
+        let Some(header) = self.header(height)? else {
             return Ok(None);
         };
         let mut query = self.db.prepare_cached(
@@ -296,7 +329,10 @@ impl Storage for Store {
     }
 
     fn first_block(&self) -> Result<u64> {
-        Ok(1)
+        let mut query = self.db.prepare_cached("SELECT height FROM base")?;
+        let base: Option<i64> = query.query_row([], |row| row.get(0)).optional()?;
+        // Everybody can build block 0, so nobody asks for it
+        Ok(u64::try_from(base.unwrap_or(0))? + 1)
     }
 
     fn electorate(&self, root: &Hash) -> Result<Option<Vec<(Address, u64)>>> {
@@ -338,9 +374,7 @@ impl Storage for Store {
                 .execute([sql(previous.height)?])?;
         }
         if let Some(elected) = &result.elected {
-            let members: Vec<_> = elected.members().collect();
-            tx.prepare_cached("INSERT INTO electorates (root, members) VALUES (?, ?)")?
-                .execute(params![elected.root(), borsh::to_vec(&members)?])?;
+            insert_electorate(&tx, elected)?;
         }
         {
             let mut insert = tx.prepare_cached(
@@ -371,13 +405,113 @@ impl Storage for Store {
              WHERE key IN (SELECT key FROM stale_nodes WHERE version <= ?)",
             [oldest],
         )?;
+        // A value was the current one from `old_version` until just before `version`
         tx.execute(
-            "DELETE FROM state_values WHERE (key, version) IN
-             (SELECT key, old_version FROM stale_values WHERE version <= ?)",
+            "INSERT INTO kept_values SELECT snapshot, key, old_version FROM (
+                SELECT key, old_version, (
+                    SELECT max(height) FROM snapshots WHERE height >= old_version AND height < version
+                ) AS snapshot
+                FROM stale_values WHERE version <= ? AND old_version < version
+             ) WHERE snapshot IS NOT NULL",
+            [oldest],
+        )?;
+        tx.execute(
+            "DELETE FROM state_values WHERE (key, version) IN (
+                SELECT key, old_version FROM stale_values
+                WHERE version <= ? AND old_version < version AND NOT EXISTS (
+                    SELECT 1 FROM snapshots WHERE height >= old_version AND height < version
+                )
+             )",
+            [oldest],
+        )?;
+        // Without the marker of a deletion, an older value that a snapshot still needs
+        // would seem to be the newest one
+        tx.execute(
+            "INSERT INTO kept_values SELECT snapshot, key, version FROM (
+                SELECT key, version, (
+                    SELECT max(height) FROM snapshots WHERE height < stale.version
+                ) AS snapshot
+                FROM stale_values AS stale
+                WHERE version <= ? AND old_version = version AND EXISTS (
+                    SELECT 1 FROM state_values AS older
+                    WHERE older.key = stale.key AND older.version < stale.version
+                )
+             ) WHERE snapshot IS NOT NULL",
+            [oldest],
+        )?;
+        tx.execute(
+            "DELETE FROM state_values WHERE (key, version) IN (
+                SELECT key, version FROM stale_values AS stale
+                WHERE version <= ? AND old_version = version AND NOT EXISTS (
+                    SELECT 1 FROM state_values AS older
+                    WHERE older.key = stale.key AND older.version < stale.version
+                )
+             )",
             [oldest],
         )?;
         tx.execute("DELETE FROM stale_nodes WHERE version <= ?", [oldest])?;
         tx.execute("DELETE FROM stale_values WHERE version <= ?", [oldest])?;
+        Ok(tx.commit()?)
+    }
+
+    fn snapshots(&self) -> Result<Vec<u64>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT height FROM snapshots ORDER BY height")?;
+        let heights = query.query_map([], |row| row.get::<_, i64>(0))?;
+        heights.map(|height| Ok(height?.try_into()?)).collect()
+    }
+
+    fn keep_snapshot(&mut self, height: u64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.prepare_cached("INSERT OR IGNORE INTO snapshots VALUES (?)")?
+            .execute([sql(height)?])?;
+        let newest_old: Option<i64> = tx
+            .prepare_cached("SELECT height FROM snapshots ORDER BY height DESC LIMIT 1 OFFSET ?")?
+            .query_row([sql(Self::KEPT_SNAPSHOTS as u64)?], |row| row.get(0))
+            .optional()?;
+        if let Some(height) = newest_old {
+            tx.execute(
+                "DELETE FROM state_values WHERE (key, version) IN
+                 (SELECT key, version FROM kept_values WHERE snapshot <= ?)",
+                [height],
+            )?;
+            tx.execute("DELETE FROM kept_values WHERE snapshot <= ?", [height])?;
+            tx.execute("DELETE FROM snapshots WHERE height <= ?", [height])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    fn entries(&self, height: u64, first: &Hash, last: &Hash) -> Result<Vec<Entry>> {
+        // SQLite takes the value from the row with the largest version
+        let mut query = self.db.prepare_cached(
+            "SELECT key, value, max(version) FROM state_values
+             WHERE key BETWEEN ? AND ? AND version <= ? GROUP BY key ORDER BY key",
+        )?;
+        let rows = query.query_map(params![first, last, sql(height)?], |row| {
+            Ok((row.get(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+        })?;
+        let entries =
+            rows.filter_map(|row| row.map(|(key, value)| Some((key, value?))).transpose());
+        Ok(entries.collect::<Result<_, _>>()?)
+    }
+
+    fn restore(
+        &mut self,
+        genesis: &Header,
+        base: &Header,
+        electorate: &ValidatorSet,
+        state: StateUpdate,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for table in CHAIN_TABLES {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        insert_block(&tx, genesis, None)?;
+        insert_block(&tx, base, None)?;
+        tx.execute("INSERT INTO base VALUES (?)", [sql(base.height)?])?;
+        insert_electorate(&tx, electorate)?;
+        insert_state(&tx, state)?;
         Ok(tx.commit()?)
     }
 
@@ -411,6 +545,13 @@ fn insert_block(
         tx.prepare_cached("INSERT INTO certificates (height, certificate) VALUES (?, ?)")?
             .execute(params![sql(header.height)?, borsh::to_vec(certificate)?])?;
     }
+    Ok(())
+}
+
+fn insert_electorate(tx: &SqlTransaction<'_>, elected: &ValidatorSet) -> Result<()> {
+    let members: Vec<_> = elected.members().collect();
+    tx.prepare_cached("INSERT INTO electorates (root, members) VALUES (?, ?)")?
+        .execute(params![elected.root(), borsh::to_vec(&members)?])?;
     Ok(())
 }
 

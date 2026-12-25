@@ -4,7 +4,8 @@ use std::{
 };
 
 use kisi_chain::{
-    Fee, Storage, SubmitError, explorer::signers, revert_reason, suggested_fee, unhex_vec,
+    Checkpoint, Fee, Storage, SubmitError, explorer::signers, revert_reason, suggested_fee,
+    unhex_vec,
 };
 use kisi_core::{
     Action, Address, Amount, Genesis, Transaction,
@@ -132,6 +133,22 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
         "kisi_getStaker" => {
             let own = node.stakes_of(params.address(0)?)?;
             Ok(views::own_stakes(&own, node.genesis()))
+        }
+
+        // A checkpoint for those who trust the owner of this node
+        "kisi_getCheckpoint" => {
+            let header = node.newest_snapshot()?;
+            Ok(header
+                .map(|header| {
+                    json!({
+                        "network": bytes(&node.spec().hash()),
+                        "height": quantity(header.height),
+                        "hash": bytes(&header.id()),
+                        "time": quantity(node.genesis().slot_time(header.slot)),
+                        "checkpoint": Checkpoint::from(&header).to_string(),
+                    })
+                })
+                .into())
         }
 
         "kisi_getBlock" => {
@@ -650,9 +667,12 @@ fn find_block(node: &Node, block: &Value) -> Result<Option<Header>, RpcError> {
             }
         },
     };
-    match height {
-        Some(height) if height <= node.tip().height => Ok(node.store().header(height)?),
-        _ => Ok(None),
+    // Of the block with which a snapshot starts, there is only the header
+    let first = node.store().first_block()?;
+    let known = |height: &u64| *height == 0 || (first..=node.tip().height).contains(height);
+    match height.filter(known) {
+        Some(height) => Ok(node.store().header(height)?),
+        None => Ok(None),
     }
 }
 

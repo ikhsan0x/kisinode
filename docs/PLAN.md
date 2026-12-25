@@ -91,11 +91,11 @@ What we accept for that:
 | Validator | PC, server, browser, later the app | Check, propose and vote |
 | Archive and entrance | PC or server | The whole history, and the way into the network |
 
-Nodes in browsers still **check every block completely**, from the first one on, and then keep only the newest state and the last 1,000 blocks. That is enough for a small test network. A new node has to find at least one server with all blocks, until there are snapshots (step 7e).
+Nodes in browsers still **check every block completely**, from the first one on, and then keep only the newest state and the last 1,000 blocks. If a browser lacks more than that, it starts with a [snapshot](CONSENSUS.md#new-nodes) instead.
 
 ### How light nodes stay light
 
-Planned for step 7e. With 32 validators, one certificate has 22 votes, about 53 KB. If every slot had a block, taking all of them would use about 760 MB per day. Therefore:
+Planned for the Android app (step 9). Browsers do not need it as long as there are few blocks. With 32 validators, one certificate has 22 votes, about 53 KB. If every slot had a block, taking all of them would use about 760 MB per day. Therefore:
 
 1. Headers are followed **without certificates**. Every header contains the hash of the one before, so one certificate proves all headers behind it.
 2. A certificate is fetched every 10 minutes, or right away while the user waits for a transaction.
@@ -118,7 +118,8 @@ All of these are in the genesis, not in the code. Except for the length of a slo
 | ML-DSA-44 precompile | 35,000 gas. Others are in [CONTRACTS.md](CONTRACTS.md#built-in-functions) |
 | Validators | 16 at most, elected every hour ([STAKING.md](STAKING.md)) |
 | Finality | Every block, usually less than 2 seconds after it was proposed |
-| Trusted checkpoint | To be decided in step 7e. Shorter than the 7 days that withdrawing takes |
+| Trusted checkpoint | At most 5 days old. Shorter than the 7 days that withdrawing takes |
+| Snapshot | Every 6 hours. Servers keep the last 30 |
 | Decimals of KISI | 18 |
 
 ### Fees
@@ -181,7 +182,7 @@ Known limits:
 
 ### Coming back after a long time
 
-The app brings a trusted checkpoint. A node that was offline for less than its age catches up with proofs for the changes of the validators. After more time, it takes a new checkpoint from a release of the app. The age must be shorter than the time that withdrawing takes, so that old validators that cheat can still be punished.
+The website, or the program itself, names a recent block that has to be a part of the chain. A browser that lacks more than 1,000 blocks takes the state after that block from others, and checks everything from there on. All rules are in [CONSENSUS.md](CONSENSUS.md#new-nodes).
 
 ## 6. Transactions and wallet
 
@@ -324,11 +325,11 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 7a | English, short addresses, details of contract calls | **Done**: old links, addresses and wallets still work |
 | 7b | Landing page | **Done**: runs on phones, in both languages and themes, and without animations |
 | 7c | KisiScan, a public explorer with verified contracts and an API | **Done**: [kisiscan.kevincode.space](https://kisiscan.kevincode.space) shows the whole history, every balance equals the one of a node, and Hardhat and Foundry verify contracts there |
-| 7d | Validators in browsers | Start and stop work in a real browser, and no crash leads to two votes: **passed** in Chromium and in simulations. Real phones are missing |
-| 7e | Snapshots, checkpoints, light nodes | New nodes start without checking every block, and old validators cannot fool them |
+| 7d | Validators in browsers | Start and stop work in a real browser, and no crash leads to two votes: **passed** in Chromium, on the public network, and in simulations. Real phones are missing |
+| 7e | Snapshots and checkpoints | **Done**: new nodes start without checking every block, and old validators cannot fool them ([rules](CONSENSUS.md#new-nodes)) |
 | 7f | Chainlist, TURN, 30 days | The network has run for 30 days, and its traffic is known |
 | 8 | Audit and evaluation | Critical findings are fixed |
-| 9 | Android app | 2 browsers and 1 phone are in sync |
+| 9 | Android app, light nodes | 2 browsers and 1 phone are in sync |
 
 ## 11. Decisions
 
@@ -345,8 +346,8 @@ Decided for step 7 (December 25, 2026):
 - The explorer is called KisiScan, at `kisiscan.kevincode.space`, with its code in the private repository `ikhsan0x/kisinode-explorer`
 - No backup of KisiScan's database. The chain brings everything back except the verified source code, which its author can send again
 - No empty blocks ([why](CONSENSUS.md#why-blocks-are-only-made-when-there-are-transactions))
-
-Still open: the age of a checkpoint (step 7e), which must be shorter than 7 days.
+- Checkpoints are good for 5 days, and come from the website or the program. Snapshots every 6 hours. Servers keep checking all blocks by default
+- Light nodes come with the Android app
 
 To be decided before the wallet is released to the public: the final domain (section 15).
 
@@ -481,11 +482,10 @@ All nodes use the same chain. Only the amount of history differs.
 
 | Node | Keeps |
 |---|---|
-| Phone, web | The final checkpoint, the newest headers, its own transactions |
-| Validator in a browser | The newest state, the last 1,000 blocks with their signatures |
+| Browser | The newest state, the last 1,000 blocks with their signatures, its own transactions |
+| Server with `--snapshot` | Everything since its checkpoint |
 | Explorer, archive (PC or server) | Everything since the first block |
 
-Old data comes from archives and is compared with the final hash.
 
 Nodes in browsers must be able to catch up again if IndexedDB was deleted. That is normal: Safari deletes the data of websites that were not touched during 7 days of use, unless they were added to the home screen. So the web wallet has to insist on writing down the words from the start.
 

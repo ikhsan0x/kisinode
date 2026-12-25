@@ -1,15 +1,15 @@
-use std::collections::{BTreeMap, btree_map::Range};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Range};
 
 use anyhow::{Context, Result};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_core::{
-    Action, Address, Amount, Transaction, TransactionBody,
+    Action, Address, Amount, Transaction, TransactionBody, ValidatorSet,
     block::{Block, HEADER_LEN, Header},
     consensus::Certificate,
     crypto::Hash,
     evm::{Log, Outcome},
     ledger::BlockResult,
-    state::{StateStore, StateUpdate},
+    state::{Entry, StateStore, StateUpdate},
 };
 
 use crate::{Storage, keeps_certificate, token::address_in};
@@ -18,6 +18,7 @@ use crate::{Storage, keeps_certificate, token::address_in};
 pub type Changes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 /// First byte of every key. Part of the stored format.
+#[derive(Clone, Copy)]
 #[repr(u8)]
 enum Table {
     /// Header of block 0, which proves the network that the data belongs to.
@@ -48,7 +49,31 @@ enum Table {
     Electorates = 11,
     /// What this validator remembers about its check-ins.
     Claim = 12,
+    /// Height of a snapshot and any other key that nothing but it and older ones need.
+    Kept = 13,
+    /// Heights of the snapshots.
+    Snapshots = 14,
+    /// Header of the block whose state this node has started from.
+    Base = 15,
 }
+
+/// Everything about the chain itself, and not about the user.
+const CHAIN: [Table; 14] = [
+    Table::Genesis,
+    Table::Blocks,
+    Table::Nodes,
+    Table::Values,
+    Table::Stale,
+    Table::Certificates,
+    Table::Signers,
+    Table::Ballot,
+    Table::Outcomes,
+    Table::Electorates,
+    Table::Claim,
+    Table::Kept,
+    Table::Snapshots,
+    Table::Base,
+];
 
 impl Table {
     fn key(self, parts: &[&[u8]]) -> Vec<u8> {
@@ -210,6 +235,24 @@ impl RecentStore {
         existed
     }
 
+    /// Header of the block whose state this node has started from, if it has not checked
+    /// the blocks before.
+    pub fn base(&self) -> Result<Option<Header>> {
+        let base = self.entries.get(&Table::Base.key(&[]));
+        base.map(|bytes| decode(bytes)).transpose()
+    }
+
+    fn put_electorate(&mut self, elected: &ValidatorSet) {
+        let members: Vec<_> = elected.members().collect();
+        self.put(Table::Electorates.key(&[&elected.root()]), encode(&members));
+    }
+
+    /// Lets a value live until this snapshot is dropped.
+    fn keep_for(&mut self, snapshot: u64, value: &[u8]) {
+        let key = Table::Kept.key(&[&snapshot.to_be_bytes(), value]);
+        self.put(key, Vec::new());
+    }
+
     fn write_state(&mut self, update: StateUpdate) {
         let version = update.version.to_be_bytes();
         for (key, node) in update.nodes {
@@ -266,19 +309,24 @@ impl RecentStore {
 impl Storage for RecentStore {
     // Most entries belong to the state, and a browser reads them all at once
     const KEPT_STATES: u64 = 100;
+    // Enough for somebody who has just been told about the newest one
+    const KEPT_SNAPSHOTS: usize = 2;
 
     fn header(&self, height: u64) -> Result<Option<Header>> {
         if height == 0 {
             let header = self.entries.get(&Table::Genesis.key(&[]));
             return header.map(|bytes| decode(bytes)).transpose();
         }
-        Ok(self.block(height)?.map(|block| block.header))
+        if let Some(block) = self.block(height)? {
+            return Ok(Some(block.header));
+        }
+        Ok(self.base()?.filter(|base| base.height == height))
     }
 
     fn tip(&self) -> Result<Option<Header>> {
         match self.table(Table::Blocks).next_back() {
             Some((_, block)) => Ok(Some(decode::<Block>(block)?.header)),
-            None => self.header(0),
+            None => Ok(self.base()?.or(self.header(0)?)),
         }
     }
 
@@ -290,9 +338,10 @@ impl Storage for RecentStore {
     }
 
     fn first_block(&self) -> Result<u64> {
-        let first = self.table(Table::Blocks).next();
-        let height = first.and_then(|(key, _)| key[1..].first_chunk());
-        Ok(height.map_or(1, |height| u64::from_be_bytes(*height)))
+        if let Some((key, _)) = self.table(Table::Blocks).next() {
+            return Ok(height_in(key));
+        }
+        Ok(self.base()?.map_or(0, |base| base.height) + 1)
     }
 
     fn certificate(&self, height: u64) -> Result<Option<Certificate>> {
@@ -341,8 +390,7 @@ impl Storage for RecentStore {
             self.delete(Table::Certificates.key(&[&previous.height.to_be_bytes()]));
         }
         if let Some(elected) = &result.elected {
-            let members: Vec<_> = elected.members().collect();
-            self.put(Table::Electorates.key(&[&elected.root()]), encode(&members));
+            self.put_electorate(elected);
         }
         let height = block.header.height.to_be_bytes();
         if let Some(certificate) = certificate {
@@ -388,10 +436,105 @@ impl Storage for RecentStore {
         let end = Table::Stale.key(&[&oldest.saturating_add(1).to_be_bytes()]);
         let old = self.entries.range(vec![Table::Stale as u8]..end);
         let old: Vec<_> = old.map(|(key, _)| key.clone()).collect();
+        let snapshots: BTreeSet<u64> = self.snapshots()?.into_iter().collect();
+        let mut deletions = Vec::new();
         for key in old {
-            self.delete(key[9..].to_vec());
+            let (until, entry) = (height_in(&key), key[9..].to_vec());
             self.delete(key);
+            if entry[0] != Table::Values as u8 {
+                self.delete(entry);
+                continue;
+            }
+            let since = version_in(&entry);
+            if since == until {
+                deletions.push(entry);
+                continue;
+            }
+            match snapshots.range(since..until).next_back() {
+                Some(snapshot) => self.keep_for(*snapshot, &entry),
+                None => {
+                    self.delete(entry);
+                }
+            }
         }
+        // Without the marker of a deletion, an older value that a snapshot still needs
+        // would seem to be the newest one
+        for entry in deletions {
+            let hidden = first_version(&entry)..entry.clone();
+            match snapshots.range(..version_in(&entry)).next_back() {
+                Some(snapshot) if self.entries.range(hidden).next().is_some() => {
+                    self.keep_for(*snapshot, &entry);
+                }
+                _ => {
+                    self.delete(entry);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn snapshots(&self) -> Result<Vec<u64>> {
+        let snapshots = self.table(Table::Snapshots);
+        Ok(snapshots.map(|(key, _)| height_in(key)).collect())
+    }
+
+    fn keep_snapshot(&mut self, height: u64) -> Result<()> {
+        self.put(Table::Snapshots.key(&[&height.to_be_bytes()]), Vec::new());
+        let snapshots = self.snapshots()?;
+        let old = snapshots.len().saturating_sub(Self::KEPT_SNAPSHOTS);
+        for height in &snapshots[..old] {
+            let prefix = Table::Kept.key(&[&height.to_be_bytes()]);
+            let end = Table::Kept.key(&[&(height + 1).to_be_bytes()]);
+            let kept = self.entries.range(prefix..end);
+            let kept: Vec<_> = kept.map(|(key, _)| key.clone()).collect();
+            for key in kept {
+                self.delete(key[9..].to_vec());
+                self.delete(key);
+            }
+            self.delete(Table::Snapshots.key(&[&height.to_be_bytes()]));
+        }
+        Ok(())
+    }
+
+    fn entries(&self, height: u64, first: &Hash, last: &Hash) -> Result<Vec<Entry>> {
+        let from = Table::Values.key(&[first, &[0; 8]]);
+        let to = Table::Values.key(&[last, &[0xff; 8]]);
+        let mut newest: BTreeMap<Hash, &[u8]> = BTreeMap::new();
+        for (key, value) in self.entries.range(from..=to) {
+            if version_in(key) <= height {
+                newest.insert(
+                    *key[1..].first_chunk().context("a key is too short")?,
+                    value,
+                );
+            }
+        }
+        let mut entries = Vec::new();
+        for (key, value) in newest {
+            if let Some(value) = decode(value)? {
+                entries.push((key, value));
+            }
+        }
+        Ok(entries)
+    }
+
+    fn restore(
+        &mut self,
+        genesis: &Header,
+        base: &Header,
+        electorate: &ValidatorSet,
+        state: StateUpdate,
+    ) -> Result<()> {
+        for table in CHAIN {
+            let keys: Vec<_> = self.table(table).map(|(key, _)| key.clone()).collect();
+            for key in keys {
+                self.delete(key);
+            }
+        }
+        (self.blocks, self.block_bytes) = (0, 0);
+        self.put(Table::Genesis.key(&[]), encode(genesis));
+        self.put(Table::Base.key(&[]), encode(base));
+        self.put_electorate(electorate);
+        self.write_state(state);
         Ok(())
     }
 
@@ -437,6 +580,26 @@ fn root_of(block: &[u8]) -> Hash {
     decode::<Header>(&block[..HEADER_LEN.min(block.len())])
         .map(|header| header.validators_root)
         .unwrap_or_default()
+}
+
+/// The number right after the first byte of a key.
+fn height_in(key: &[u8]) -> u64 {
+    let bytes = key[1..].first_chunk().expect("the table has such keys");
+    u64::from_be_bytes(*bytes)
+}
+
+/// The block that has written a value, from its key.
+fn version_in(value: &[u8]) -> u64 {
+    let bytes = value.last_chunk().expect("the table has such keys");
+    u64::from_be_bytes(*bytes)
+}
+
+/// The smallest key that another version of the same value can have.
+fn first_version(value: &[u8]) -> Vec<u8> {
+    let mut key = value.to_vec();
+    let end = key.len() - 8;
+    key[end..].fill(0);
+    key
 }
 
 fn encode<T: BorshSerialize>(value: &T) -> Vec<u8> {

@@ -1,5 +1,5 @@
 /** The state of the app: one node, one wallet, and what the pages show of them. */
-import { loadConfig, type NetworkConfig } from './config';
+import { loadCheckpoint, loadConfig, type NetworkConfig } from './config';
 import { movedBy, nameOf } from './format';
 import { t } from './i18n/index.svelte';
 import { kisiscan } from './kisiscan.svelte';
@@ -185,7 +185,10 @@ class App {
 				this.status = event.status;
 				this.slots = event.slots;
 				if (event.history) this.replaceHistory(event.history);
-				this.network ??= this.connect(event.status.network);
+				if (!this.network) {
+					this.network = this.connect(event.status.network);
+					void this.anchor(event.status.network);
+				}
 				break;
 			case 'reconnect':
 				this.network?.stop();
@@ -196,6 +199,18 @@ class App {
 				break;
 			case 'crashed':
 				this.crash();
+		}
+	}
+
+	/** Tells the node which chain is the right one. It starts without waiting for that. */
+	private async anchor(network: string): Promise<void> {
+		const checkpoint = await loadCheckpoint(network, this.config!);
+		if (!checkpoint) return;
+		const { block, seen } = checkpoint;
+		try {
+			await this.call('trust', block, seen, this.config!.mostMissing);
+		} catch (error) {
+			console.error('The checkpoint is of no use', error);
 		}
 	}
 

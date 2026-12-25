@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use kisi_chain::genesis_file;
+use kisi_chain::{Checkpoint, genesis_file, trusted_slots};
 use kisi_core::{Address, ChainSpec, Genesis, Rules, crypto::tagged_hash};
 use kisinode::{Explain, Node, SharedNode, Store, api, network, random, rpc, unix_time};
 use serde::Deserialize;
@@ -25,6 +25,23 @@ struct PublicNetwork {
     genesis: Box<RawValue>,
     upgrades: Box<RawValue>,
     nodes: Vec<String>,
+    /// Missing on a network that is still new.
+    checkpoint: Option<PublicCheckpoint>,
+}
+
+/// Comes with the program, so it is as trustworthy as the program itself.
+#[derive(Deserialize)]
+struct PublicCheckpoint {
+    block: String,
+    /// Unix time at which this block belonged to the chain, and was one of the newest.
+    seen: u64,
+}
+
+/// What a node believes before it has heard from others.
+#[derive(Clone, Copy)]
+pub struct Start {
+    pub checkpoint: Option<Checkpoint>,
+    pub snapshot: bool,
 }
 
 fn public_network() -> Result<PublicNetwork> {
@@ -121,6 +138,7 @@ pub fn join(
     listen: SocketAddr,
     rpc: Option<SocketAddr>,
     mut network: network::Config,
+    start: Start,
 ) -> Result<()> {
     let public = public_network()?;
     let genesis = genesis_file::parse(public.genesis.get())?;
@@ -142,7 +160,7 @@ pub fn join(
     if network.peers.is_empty() {
         network.peers = public.nodes;
     }
-    run(dir, wallet, listen, rpc, network)
+    run(dir, wallet, listen, rpc, network, start)
 }
 
 fn read_genesis(path: &Path) -> Result<Genesis> {
@@ -182,10 +200,12 @@ pub fn run(
     listen: SocketAddr,
     rpc: Option<SocketAddr>,
     network: network::Config,
+    start: Start,
 ) -> Result<()> {
     let key = wallet.map(wallet::open).transpose()?.map(|a| a.into_key());
     let mut node = open(dir)?;
     println!("Newest block: {}", node.tip().height);
+    prepare(&mut node, start)?;
     let total = node.validators().keys().len();
     if let Some(key) = key {
         node.vote_with(key, random())?;
@@ -199,6 +219,54 @@ pub fn run(
         println!("Without the wallet of a validator, this node only follows {total} validators.");
     }
     tokio::runtime::Runtime::new()?.block_on(serve(node, listen, rpc, network))
+}
+
+/// Tells the node which chain is the right one.
+fn prepare(node: &mut Node, start: Start) -> Result<()> {
+    let public = public_network()?;
+    let is_public = node.genesis().hash() == genesis_file::parse(public.genesis.get())?.hash();
+    let built_in = public.checkpoint.filter(|_| is_public);
+    let now = unix_time().as_secs();
+    let genesis = node.genesis();
+    let slot = genesis.slot_at(now).unwrap_or(0);
+    let trusted = trusted_slots(node.spec(), slot).saturating_mul(genesis.rules.slot_seconds);
+    let tip_age = now.saturating_sub(genesis.slot_time(node.tip().slot));
+    let is_fresh = built_in
+        .as_ref()
+        .is_some_and(|checkpoint| now.saturating_sub(checkpoint.seen) <= trusted);
+    let built_in = built_in.map(|checkpoint| checkpoint.block.parse());
+    let checkpoint = start.checkpoint.or(built_in.transpose()?);
+    if let Some(checkpoint) = checkpoint {
+        node.trust(checkpoint, false)
+            .context("this folder does not hold the right chain. Use an empty one")?;
+    }
+    let has_blocks = node.tip().height > 0;
+    if start.snapshot && has_blocks {
+        println!("This folder has blocks already, so --snapshot changes nothing.");
+    } else if start.snapshot {
+        ensure!(
+            start.checkpoint.is_some() || is_fresh,
+            "this program is too old to know a recent block. Update it, or look one up at \
+             https://kisiscan.kevincode.space/checkpoint and pass it with --checkpoint"
+        );
+        node.start_from_checkpoint();
+        if let Some(checkpoint) = checkpoint {
+            println!(
+                "Asking others for the state after block {}.",
+                checkpoint.height
+            );
+        }
+    }
+    let is_safe = start.checkpoint.is_some() || is_fresh;
+    if has_blocks && tip_age > trusted && !is_safe {
+        println!(
+            "WARNING: this node was off for {} days. Validators that have left since then could \
+             show it a false chain without losing anything. To be sure, look up a recent block at \
+             https://kisiscan.kevincode.space/checkpoint and pass it with --checkpoint.",
+            tip_age / 86_400
+        );
+    }
+    Ok(())
 }
 
 async fn serve(

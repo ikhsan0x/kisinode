@@ -9,6 +9,7 @@ use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
+use kisi_chain::Checkpoint;
 use kisinode::network;
 use tokio_tungstenite::tungstenite::http::HeaderName;
 
@@ -93,9 +94,25 @@ struct NetworkOptions {
         default_missing_value = "X-Real-IP"
     )]
     behind_proxy: Option<HeaderName>,
+    /// A block that has to be a part of the chain, from somebody you trust. For the
+    /// public network: https://kisiscan.kevincode.space/checkpoint
+    #[arg(long, value_name = "HEIGHT:ID")]
+    checkpoint: Option<Checkpoint>,
+    /// Start with the state at the checkpoint, which takes seconds, instead of checking
+    /// all blocks before it. Only for a new folder. Such a node cannot tell anybody about
+    /// older blocks.
+    #[arg(long)]
+    snapshot: bool,
 }
 
 impl NetworkOptions {
+    fn start(&self) -> serve::Start {
+        serve::Start {
+            checkpoint: self.checkpoint,
+            snapshot: self.snapshot,
+        }
+    }
+
     fn config(self) -> Result<network::Config> {
         ensure!(
             self.behind_proxy.is_none() || self.p2p.is_some() || self.rpc.is_some(),
@@ -117,16 +134,18 @@ pub fn run(cli: Cli) -> Result<()> {
             wallet,
             network,
         } => {
-            let (listen, rpc) = (network.listen, network.rpc);
-            serve::run(&dir, wallet.as_deref(), listen, rpc, network.config()?)
+            let (listen, rpc, start) = (network.listen, network.rpc, network.start());
+            let wallet = wallet.as_deref();
+            serve::run(&dir, wallet, listen, rpc, network.config()?, start)
         }
         Command::Join {
             dir,
             wallet,
             network,
         } => {
-            let (listen, rpc) = (network.listen, network.rpc);
-            serve::join(&dir, wallet.as_deref(), listen, rpc, network.config()?)
+            let (listen, rpc, start) = (network.listen, network.rpc, network.start());
+            let wallet = wallet.as_deref();
+            serve::join(&dir, wallet, listen, rpc, network.config()?, start)
         }
         Command::Export { dir } => export::run(&dir),
         Command::Bench(options) => bench::run(&options),

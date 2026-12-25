@@ -13,6 +13,11 @@
 		"not_found_handling": "404-page",
 		"run_worker_first": ["/api/*"]
 	},
+	// Both have to name the same block before new devices trust it
+	"vars": {
+		"RPC_URL": "https://rpc.kevincode.space",
+		"EXPLORER_URL": "https://kisiscan.kevincode.space"
+	},
 	"durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
 	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
 	// New connections per address and minute

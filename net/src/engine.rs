@@ -5,6 +5,7 @@ use kisi_core::{
     block::{Block, Header},
     consensus::{Certificate, Vote},
     crypto::{Hash, sha3_256},
+    state::{Entry, Outline},
 };
 
 use crate::message::{Hello, Message, NewBlock, NewProposal};
@@ -12,7 +13,9 @@ use crate::message::{Hello, Message, NewBlock, NewProposal};
 const VERSION: u16 = 3;
 /// The version with [`Message::HaveVotes`]. See [`Hello::node`].
 const OFFERS_VOTES: u8 = 4;
-const NEWEST: [u8; 4] = [b'k', b'v', b'0', OFFERS_VOTES];
+/// The version with [`Message::GetSnapshot`].
+const HAS_SNAPSHOTS: u8 = 5;
+const NEWEST: [u8; 4] = [b'k', b'v', b'0', HAS_SNAPSHOTS];
 
 /// Most blocks per request while catching up. Every node keeps the certificates
 /// of the heights that this divides, so a request always ends at one of them.
@@ -42,6 +45,11 @@ const VOTE_TIMEOUT_MS: u64 = 1_000;
 /// How long a peer may take for a block it claims to have. A 100 KB block needs
 /// up to 5 seconds on a very bad connection, see docs/PHASE-0B.md.
 const ANSWER_TIMEOUT_MS: u64 = 10_000;
+/// The same for a part of a snapshot. The other node may have to read its whole state
+/// first.
+const PIECE_TIMEOUT_MS: u64 = 30_000;
+/// How long to look for somebody with the snapshot before going on without.
+const GIVE_UP_AFTER_MS: u64 = 15_000;
 /// Shows that a peer is alive, and how long messages take. Proxies also close
 /// connections that are silent for about a minute.
 const PING_EVERY_MS: u64 = 10_000;
@@ -87,8 +95,26 @@ pub trait Chain {
     ) -> Result<(), ImportError>;
 
     /// Called several times per second. `behind` tells whether other nodes have
-    /// blocks that this one lacks.
-    fn tick(&mut self, behind: bool) -> anyhow::Result<()>;
+    /// blocks that this one lacks, and `connected` whether there are any.
+    fn tick(&mut self, behind: bool, connected: bool) -> anyhow::Result<()>;
+
+    /// Whether this node has the newest block that it was told about by its user.
+    fn is_anchored(&self) -> bool;
+    /// Somebody has other final blocks. One of the two is on a false chain.
+    fn doubt(&mut self);
+    /// The block whose state this node wants instead of the blocks before it.
+    fn wanted_snapshot(&self) -> Option<Hash>;
+    /// What it still needs for that, apart from what was requested already.
+    fn next_piece(&self, requested: &BTreeSet<Piece>) -> Option<Piece>;
+    /// These check what has arrived. The last part changes the tip of the chain.
+    fn add_outline(&mut self, header: Header, outline: Outline) -> Result<(), ImportError>;
+    fn add_part(&mut self, number: u32, entries: Vec<Entry>) -> Result<(), ImportError>;
+    /// Nobody has the snapshot, so the node has to start with the first block.
+    fn give_up_snapshot(&mut self);
+    /// An own snapshot for somebody else, or `None` if this node does not have it.
+    fn snapshot(&mut self, block: &Hash) -> anyhow::Result<Option<(Header, Outline)>>;
+    fn snapshot_part(&mut self, block: &Hash, number: u32) -> anyhow::Result<Option<Vec<Entry>>>;
+
     /// Checks everything about a proposal that does not need its transactions.
     fn check_proposal(&self, new: &NewProposal) -> Result<Relevance, ImportError>;
     /// Handles a proposal that passed `check_proposal`, with its block.
@@ -106,6 +132,13 @@ pub trait Chain {
     /// Ids of transactions that started waiting since the last call.
     fn take_new_transactions(&mut self) -> Vec<Hash>;
     fn submit(&mut self, tx: Transaction) -> anyhow::Result<TransactionVerdict>;
+}
+
+/// Something that a node needs to start from a snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Piece {
+    Outline,
+    Part(u32),
 }
 
 #[derive(Debug)]
@@ -177,6 +210,10 @@ pub struct Engine {
     peers: BTreeMap<PeerId, Peer>,
     /// Blocks being downloaded to catch up.
     download: Option<Download>,
+    /// Parts of a snapshot on their way, and when to give up on them.
+    pieces: BTreeMap<PeerId, (Piece, u64)>,
+    /// Since when nobody has the snapshot that this node wants.
+    in_vain_since: Option<u64>,
     /// A new block and a proposal that still lack some transactions.
     new_block: Option<Assembly<NewBlock>>,
     proposal: Option<Assembly<NewProposal>>,
@@ -224,6 +261,8 @@ struct Peer {
     votes: bool,
     /// Whether it prefers to choose from the votes of others by their hash.
     offers: bool,
+    /// Whether it may have the snapshot that this node wants.
+    snapshots: bool,
     /// Proposals and votes that it can still ask for.
     offered: BTreeSet<Hash>,
     /// Transactions, proposals and votes that it has, so there is no point in
@@ -383,6 +422,8 @@ impl Engine {
             votes,
             peers: BTreeMap::new(),
             download: None,
+            pieces: BTreeMap::new(),
+            in_vain_since: None,
             new_block: None,
             proposal: None,
             passed_on: None,
@@ -416,7 +457,7 @@ impl Engine {
     pub fn is_behind(&self, chain: &impl Chain) -> bool {
         let height = chain.tip().height;
         let ahead = |peer: &Peer| peer.height.max(peer.claim) > height;
-        self.peers.values().any(ahead)
+        !chain.is_anchored() || self.peers.values().any(ahead)
     }
 
     /// The same, but only believes what was proven, or claimed by somebody whose
@@ -428,7 +469,7 @@ impl Engine {
             let claim = if peer.has_helped { peer.claim } else { 0 };
             peer.height.max(claim) > height
         };
-        self.peers.values().any(ahead)
+        !chain.is_anchored() || self.peers.values().any(ahead)
     }
 
     /// Highest block that any peer has, as far as this node knows. Tells how far a
@@ -455,6 +496,7 @@ impl Engine {
             first_block: 0,
             votes: false,
             offers: false,
+            snapshots: false,
             offered: BTreeSet::new(),
             ask_waiting: Some(now),
             known: BTreeSet::new(),
@@ -524,7 +566,12 @@ impl Engine {
     ) -> anyhow::Result<()> {
         match self.handle(id, message, chain, now) {
             Ok(()) => {}
-            Err(Failure::Peer(reason)) => self.disconnect(id, reason),
+            Err(Failure::Peer(reason)) => {
+                if reason == DisconnectReason::OtherBranch {
+                    chain.doubt();
+                }
+                self.disconnect(id, reason);
+            }
             Err(Failure::Storage(error)) => return Err(error),
         }
         Ok(())
@@ -573,7 +620,9 @@ impl Engine {
             self.new_block.as_ref().map(|a| (a.peer, a.deadline)),
             self.proposal.as_ref().map(|a| (a.peer, a.deadline)),
         ];
-        for (peer, deadline) in deadlines.into_iter().flatten() {
+        let pieces = self.pieces.iter();
+        let pieces = pieces.map(|(peer, (_, deadline))| (*peer, *deadline));
+        for (peer, deadline) in deadlines.into_iter().flatten().chain(pieces) {
             if now > deadline {
                 late.insert(peer);
             }
@@ -585,7 +634,7 @@ impl Engine {
         self.offer_votes();
         self.ask_again_for_votes(now);
         let behind = self.is_surely_behind(chain);
-        chain.tick(behind)?;
+        chain.tick(behind, self.peer_count() > 0)?;
         self.advance(chain, now)
     }
 
@@ -601,6 +650,7 @@ impl Engine {
     fn forget(&mut self, id: PeerId) {
         self.peers.remove(&id);
         self.download.take_if(|download| download.peer == id);
+        self.pieces.remove(&id);
         self.new_block.take_if(|assembly| assembly.peer == id);
         self.proposal.take_if(|assembly| assembly.peer == id);
     }
@@ -670,6 +720,39 @@ impl Engine {
                         && let Some(message) = self.relayed.get(&key)
                     {
                         self.output.push(Output::Send(id, message.clone()));
+                    }
+                }
+            }
+            Message::GetSnapshot(block) => {
+                let content = chain.snapshot(&block)?;
+                self.send(id, Message::Snapshot { block, content });
+            }
+            Message::Snapshot { block, content } => {
+                if self.expects(id, Piece::Outline, &block, chain) {
+                    match content {
+                        Some((header, outline)) => chain.add_outline(header, outline)?,
+                        None => self.peer(id).snapshots = false,
+                    }
+                }
+            }
+            Message::GetSnapshotPart { block, number } => {
+                let entries = chain.snapshot_part(&block, number)?;
+                let answer = Message::SnapshotPart {
+                    block,
+                    number,
+                    entries,
+                };
+                self.send(id, answer);
+            }
+            Message::SnapshotPart {
+                block,
+                number,
+                entries,
+            } => {
+                if self.expects(id, Piece::Part(number), &block, chain) {
+                    match entries {
+                        Some(entries) => chain.add_part(number, entries)?,
+                        None => self.peer(id).snapshots = false,
                     }
                 }
             }
@@ -810,7 +893,8 @@ impl Engine {
         if !chain.accepts_rules(&hello.rules) {
             return Err(Failure::Peer(DisconnectReason::OtherRules));
         }
-        let offers = hello.node[12..15] == NEWEST[..3] && hello.node[15] >= OFFERS_VOTES;
+        let is_new = hello.node[12..15] == NEWEST[..3];
+        let speaks = |version| is_new && hello.node[15] >= version;
         if hello.votes {
             for message in chain.round() {
                 let key = key(&message);
@@ -819,7 +903,8 @@ impl Engine {
             }
         }
         let peer = self.peer(id);
-        peer.offers = offers;
+        peer.offers = speaks(OFFERS_VOTES);
+        peer.snapshots = speaks(HAS_SNAPSHOTS);
         peer.node = Some(hello.node);
         peer.votes = hello.votes;
         (peer.height, peer.claim) = (height, claim);
@@ -880,7 +965,13 @@ impl Engine {
         let Some(last) = headers.last().filter(|_| headers.len() as u64 <= BATCH) else {
             return Err(misbehaved("wrong number of headers"));
         };
-        chain.check_final(last, &certificate)?;
+        match chain.check_final(last, &certificate) {
+            // Before the checkpoint, it may as well be this node that is wrong
+            Err(ImportError::UnknownValidators) if !chain.is_anchored() => {
+                return Err(Failure::Peer(DisconnectReason::OtherBranch));
+            }
+            result => result?,
+        }
         // Every header names its parent, so the certificate confirms them all
         let linked = headers.windows(2).all(|two| {
             two[1].parent == two[0].id() && Some(two[1].height) == two[0].height.checked_add(1)
@@ -1268,8 +1359,54 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether this node has asked the peer for exactly this. Does not wait for it anymore
+    /// afterwards.
+    fn expects(&mut self, id: PeerId, piece: Piece, block: &Hash, chain: &impl Chain) -> bool {
+        let expected = chain.wanted_snapshot().as_ref() == Some(block)
+            && self
+                .pieces
+                .get(&id)
+                .is_some_and(|(other, _)| *other == piece);
+        if expected {
+            self.pieces.remove(&id);
+        }
+        expected
+    }
+
+    /// Requests one piece from everybody who has nothing else to send.
+    fn ask_for_snapshot(&mut self, block: Hash, chain: &mut impl Chain, now: u64) {
+        let peers = self.peers.iter();
+        let idle = peers.filter(|(id, peer)| peer.snapshots && !self.pieces.contains_key(id));
+        let idle: Vec<PeerId> = idle.map(|(id, _)| *id).collect();
+        let mut requested: BTreeSet<Piece> = self.pieces.values().map(|(p, _)| *p).collect();
+        for id in idle {
+            let Some(piece) = chain.next_piece(&requested) else {
+                break;
+            };
+            requested.insert(piece);
+            self.pieces.insert(id, (piece, now + PIECE_TIMEOUT_MS));
+            let request = match piece {
+                Piece::Outline => Message::GetSnapshot(block),
+                Piece::Part(number) => Message::GetSnapshotPart { block, number },
+            };
+            self.send(id, request);
+        }
+        if !self.pieces.is_empty() || self.peer_count() == 0 {
+            self.in_vain_since = None;
+            return;
+        }
+        let since = *self.in_vain_since.get_or_insert(now);
+        if now.saturating_sub(since) > GIVE_UP_AFTER_MS {
+            self.in_vain_since = None;
+            chain.give_up_snapshot();
+        }
+    }
+
     /// Requests the next blocks if some peer has more than this node.
-    fn catch_up(&mut self, chain: &impl Chain, now: u64) {
+    fn catch_up(&mut self, chain: &mut impl Chain, now: u64) {
+        if let Some(block) = chain.wanted_snapshot() {
+            return self.ask_for_snapshot(block, chain, now);
+        }
         if self.download.is_some() || self.new_block.is_some() {
             return;
         }

@@ -3,6 +3,7 @@
 use std::{io::Read, net::TcpListener, process::Stdio, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Message, client::IntoClientRequest},
@@ -509,4 +510,127 @@ fn joins_the_public_network_without_preparation() {
     succeed(dir, &["init", "other", "--wallet", "a.kisi"]);
     let other = fail(dir, &["join", "other", "--listen", &address]);
     assert!(other.contains("another network"), "{other}");
+}
+
+/// A checkpoint of a running node, as `HEIGHT:ID`.
+fn checkpoint(node: &Running) -> Option<String> {
+    let request =
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "kisi_getCheckpoint", "params": [] });
+    let mut response = ureq::post(&node.rpc).send_json(request).unwrap();
+    let answer: Value = response.body_mut().read_json().unwrap();
+    let checkpoint = answer["result"]["checkpoint"].as_str();
+    checkpoint.map(str::to_owned)
+}
+
+#[test]
+fn a_new_server_starts_with_a_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
+    let bob = after(&bob, "Address:").to_owned();
+    let init = ["init", "net", "--wallet", "a.kisi", "--slot-seconds", "1"];
+    succeed(dir, &init);
+    // Periods of two seconds, so that there is a snapshot every twelve. There is never
+    // enough stake to elect anybody
+    let upgrades = json!([{ "slot": 1, "staking": {
+        "period_slots": 2, "max_validators": 4, "min_stake": "1", "unbonding_periods": 1_000,
+        "min_total_stake": "900000000", "min_validators": 4, "faucet": null,
+    }}]);
+    std::fs::write(dir.join("net/upgrades.json"), upgrades.to_string()).unwrap();
+    for name in ["late", "full", "wrong"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+        for file in ["genesis.json", "upgrades.json"] {
+            std::fs::copy(dir.join("net").join(file), dir.join(name).join(file)).unwrap();
+        }
+    }
+    let any = "127.0.0.1:0";
+    let public = ["--p2p", any, "--rpc", any];
+    let validator = [&["net", "--wallet", "a.kisi"][..], &public].concat();
+    let validator = Running::start_with(dir, &validator);
+    let send = |node: &Running| {
+        let args = ["wallet", "send", "a.kisi", &bob, "1", "--node", &node.url];
+        succeed(dir, &args)
+    };
+    assert_eq!(checkpoint(&validator), None);
+    let mut found = None;
+    wait_until("there is a snapshot", || {
+        send(&validator);
+        found = checkpoint(&validator);
+        found.is_some()
+    });
+    let found = found.unwrap();
+    let height: u64 = found.split_once(':').unwrap().0.parse().unwrap();
+    assert!(height > 1, "{found}");
+    send(&validator);
+
+    let agree = |a: &Running, b: &Running| a.status().block == b.status().block;
+    let join = |name, more: &[&str]| {
+        let peer = ["--peer", &validator.p2p, "--checkpoint", &found];
+        Running::start_with(dir, &[&[name][..], &public, &peer, more].concat())
+    };
+    let late = join("late", &["--snapshot"]);
+    wait_until("the state arrives", || agree(&late, &validator));
+    let ask = |node: &Running, method: &str, params: Value| {
+        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let mut response = ureq::post(&node.rpc).send_json(request).unwrap();
+        response.body_mut().read_json::<Value>().unwrap()["result"].clone()
+    };
+    for (method, params) in [
+        ("eth_getBalance", json!([bob, "latest"])),
+        (
+            "eth_getBlockByNumber",
+            json!([format!("0x{:x}", height + 1), false]),
+        ),
+        ("kisi_getCheckpoint", json!([])),
+    ] {
+        let expected = ask(&validator, method, params.clone());
+        assert!(!expected.is_null(), "{method}");
+        assert_eq!(ask(&late, method, params), expected, "{method}");
+    }
+    // It has never seen the blocks before
+    for number in [1, height] {
+        let block = json!([format!("0x{number:x}"), false]);
+        assert!(ask(&late, "eth_getBlockByNumber", block.clone()).is_null());
+        assert!(ask(&late, "kisi_getBlock", block).is_null());
+    }
+    // Goes on after a crash, and passes the snapshot on
+    drop(late);
+    send(&validator);
+    let late = join("late", &["--snapshot"]);
+    wait_until("the node goes on", || agree(&late, &validator));
+    send(&late);
+
+    // Without --snapshot, it checks all blocks, but only on the right chain
+    let full = join("full", &[]);
+    wait_until("the node catches up", || agree(&full, &validator));
+    let first = json!(["0x1", false]);
+    let expected = ask(&validator, "eth_getBlockByNumber", first.clone());
+    assert_eq!(ask(&full, "eth_getBlockByNumber", first), expected);
+    drop(full);
+    let false_one = format!("{height}:{}", "ab".repeat(32));
+    let args = [
+        "wrong",
+        "--peer",
+        &validator.p2p,
+        "--checkpoint",
+        &false_one,
+    ];
+    let wrong = Running::start_with(dir, &args);
+    wait_until("the node stops before the block", || {
+        wrong.status().height == height - 1
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(wrong.status().height, height - 1);
+    assert!(wrong.status().syncing);
+
+    let error = fail(dir, &["run", "full", "--checkpoint", &false_one]);
+    assert!(error.contains("does not hold the right chain"), "{error}");
+    let error = fail(dir, &["run", "new", "--checkpoint", "12:34"]);
+    assert!(error.contains("64 hexadecimal digits"), "{error}");
+    let empty = dir.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::copy(dir.join("net/genesis.json"), empty.join("genesis.json")).unwrap();
+    let error = fail(dir, &["run", "empty", "--snapshot"]);
+    assert!(error.contains("--checkpoint"), "{error}");
 }

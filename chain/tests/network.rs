@@ -7,15 +7,16 @@ use std::{
 };
 
 use kisi_chain::{
-    ChainView, Changes, Duty, Fault, Node, RecentStore, Storage, SubmitError, mentions,
+    ChainView, Changes, Checkpoint, Duty, Fault, Node, RecentStore, Storage, SubmitError, mentions,
 };
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, Rules, Transaction, TransactionBody, Upgrade,
-    block::Block,
+    block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, PublicKey, SecretKey, sha3_256},
     ledger::InvalidTransaction,
     staking::{StakeAction, StakingRules},
+    state::{Entry, Outline},
     wallet::{Account, SeedPhrase},
 };
 use kisi_net::{DisconnectReason, Engine, Hello, Message, NewBlock, NewProposal, Output, PeerId};
@@ -221,6 +222,8 @@ struct Network {
     /// no matter which of them it comes from.
     browser_votes: BTreeMap<(u64, u64, VoteKind), Hash>,
     known_votes: BTreeSet<Hash>,
+    /// Whether some members have another chain on purpose.
+    has_liars: bool,
 }
 
 impl Network {
@@ -239,6 +242,7 @@ impl Network {
             faults: Vec::new(),
             browser_votes: BTreeMap::new(),
             known_votes: BTreeSet::new(),
+            has_liars: false,
         };
         network.join_as(new_node(usize::MAX), Some(0));
         (1..size).for_each(|_| network.join());
@@ -358,7 +362,7 @@ impl Network {
         } else {
             write(&mut member.disk, changes);
         }
-        while member.compared < member.node.tip().height {
+        while !self.has_liars && member.compared < member.node.tip().height {
             member.compared += 1;
             let header = member.node.store().header(member.compared).unwrap();
             // Some members forget old blocks
@@ -641,6 +645,10 @@ fn name(message: &Message) -> &'static str {
         Message::Vote(_) => "Vote",
         Message::HaveVotes(_) => "HaveVotes",
         Message::GetVotes(_) => "GetVotes",
+        Message::GetSnapshot(_) => "GetSnapshot",
+        Message::Snapshot { .. } => "Snapshot",
+        Message::GetSnapshotPart { .. } => "GetSnapshotPart",
+        Message::SnapshotPart { .. } => "SnapshotPart",
     }
 }
 
@@ -1713,6 +1721,316 @@ fn different_signatures_fall_back_to_the_full_block() {
     assert_eq!(network.sent("Block"), 0);
 }
 
+/// An outline of a state so small that it needs only one part.
+fn one_part(entries: &[Entry]) -> Outline {
+    Outline::new(|first, last| {
+        let some = entries
+            .iter()
+            .filter(|(key, _)| (first..=last).contains(&key));
+        Ok(some.cloned().collect())
+    })
+    .unwrap()
+}
+
+/// A network with elected validators that has existed for a while. `extra` accounts make
+/// its state larger.
+fn grown_network(seed: u8, extra: u32) -> (Network, ChainSpec) {
+    let mut genesis = genesis(4);
+    genesis.balances.extend((0..extra).map(|number| {
+        let hash = sha3_256(&[b"extra", &number.to_le_bytes()]);
+        let address = Address::from_bytes(*hash.first_chunk().unwrap());
+        (address, Amount::from_units(1))
+    }));
+    let upgrade = spec_with_stakes(4).upgrades()[0].clone();
+    let spec = ChainSpec::new(genesis, vec![upgrade]).unwrap();
+    let mut network = Network::with_spec(&spec, seed);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    while network.members[0].node.store().snapshots().unwrap().len() < 2 {
+        network.pay(1, 1);
+        network.pay(2, 2);
+        network.run(20_000);
+    }
+    network.run(20_000);
+    (network, spec)
+}
+
+fn newest_checkpoint(network: &Network, member: usize) -> Checkpoint {
+    let header = network.members[member].node.newest_snapshot().unwrap();
+    Checkpoint::from(&header.unwrap())
+}
+
+/// A new node that starts from a snapshot.
+fn latecomer(spec: &ChainSpec, checkpoint: Checkpoint) -> Node<RecentStore> {
+    let mut node = load(spec, usize::MAX, Disk::new());
+    node.trust(checkpoint, true).unwrap();
+    node.start_from_checkpoint();
+    node
+}
+
+fn assert_same_state(network: &Network, a: usize, b: usize) {
+    let [a, b] = [a, b].map(|member| &network.members[member].node);
+    let entries = |node: &Node<RecentStore>| {
+        let height = node.tip().height;
+        node.store().entries(height, &[0; 32], &[0xff; 32]).unwrap()
+    };
+    assert_eq!(a.tip(), b.tip());
+    assert!(entries(a) == entries(b), "the states are different");
+}
+
+#[test]
+fn a_new_node_starts_from_a_snapshot() {
+    let (mut network, spec) = grown_network(31, 0);
+    let checkpoint = newest_checkpoint(&network, 0);
+    assert!(checkpoint.height > 5, "{checkpoint}");
+    let before = network.sent("Block");
+    network.join_as(latecomer(&spec, checkpoint), None);
+    assert_eq!(network.members[4].node.arrived(), Some(0.0));
+    network.connect(4, 1);
+    network.connect(4, 2);
+    network.run(3_000);
+    network.assert_agreement();
+    assert_same_state(&network, 0, 4);
+    let node = &network.members[4].node;
+    assert_eq!(node.arrived(), None);
+    assert_eq!(node.store().first_block().unwrap(), checkpoint.height + 1);
+    let missing = node.tip().height - checkpoint.height;
+    assert_eq!(network.sent("Block") - before, missing as usize);
+    assert_eq!(network.sent("SnapshotPart"), 1);
+
+    // It is a full member from now on, also after a restart
+    for round in 0..3 {
+        network.pay(4, 3);
+        network.pay(1, 1);
+        network.run(20_000);
+        network.assert_agreement();
+        assert_same_state(&network, 0, 4);
+        if round == 1 {
+            network.restart(4, &spec);
+            network.connect(4, 3);
+        }
+    }
+
+    // And others can start from it
+    network.join_as(latecomer(&spec, checkpoint), None);
+    network.connect(5, 4);
+    network.run(3_000);
+    network.assert_agreement();
+    assert_same_state(&network, 0, 5);
+    assert!(network.members.iter().all(|m| m.disconnects.is_empty()));
+}
+
+#[test]
+fn a_large_snapshot_survives_a_bad_connection() {
+    let (mut network, spec) = grown_network(32, 12_000);
+    let checkpoint = newest_checkpoint(&network, 0);
+    network.join_as(latecomer(&spec, checkpoint), None);
+    let mut seen = BTreeSet::new();
+    let mut peer = 0;
+    while let Some(arrived) = network.members[4].node.arrived() {
+        seen.insert((arrived * 100.0) as u32);
+        assert!(network.now < 10_000_000, "{seen:?}");
+        // Never connected for long, and never to more than two
+        network.connect(4, peer % 4);
+        network.connect(4, (peer + 1) % 4);
+        network.run(300);
+        network.cut(4, peer % 4);
+        peer += 1;
+    }
+    // Something of it has arrived in most of these moments, and was not lost again
+    assert!(seen.len() > 3, "{seen:?}");
+    network.connect(4, 0);
+    network.run(10_000);
+    network.assert_agreement();
+    assert_same_state(&network, 0, 4);
+    let parts = network.sent("SnapshotPart");
+    assert!((8..40).contains(&parts), "{parts}");
+}
+
+/// Nodes that are too new or too old to have the snapshot must not keep anybody from
+/// joining.
+#[test]
+fn without_a_snapshot_a_node_checks_all_blocks() {
+    let (mut network, spec) = grown_network(33, 0);
+    let tip = Checkpoint::from(network.members[0].node.tip());
+    assert_ne!(tip, newest_checkpoint(&network, 0));
+    network.join_as(latecomer(&spec, tip), None);
+    // Without anybody to ask, it only waits
+    network.run(60_000);
+    assert!(network.members[4].node.arrived().is_some());
+    network.connect(4, 0);
+    network.connect(4, 1);
+    network.run(10_000);
+    assert!(network.members[4].node.arrived().is_some());
+    network.run(20_000);
+    network.assert_agreement();
+    assert_eq!(network.members[4].node.store().first_block().unwrap(), 1);
+    assert!(network.members[4].disconnects.is_empty());
+}
+
+/// Whoever could vote in the past may have nothing to lose anymore, and sell the key.
+#[test]
+fn old_validators_cannot_lead_a_new_node_astray() {
+    let (mut network, spec) = grown_network(34, 0);
+    // The same people, but another history. It is as valid as the real one, and longer
+    let (mut other, _) = grown_network(35, 0);
+    for _ in 0..30 {
+        other.pay(3, 3);
+        other.run(7_000);
+    }
+    // Otherwise some of its blocks would come from the future
+    while network.now <= other.now {
+        network.run(10_000);
+    }
+    let checkpoint = newest_checkpoint(&network, 0);
+    assert!(other.members[0].node.tip().height > checkpoint.height);
+    let false_disk = other.members[0].disk.clone();
+    // Their nodes do not tell anybody that they are different
+    let join_liar = |network: &mut Network| {
+        network.join_as(load(&spec, usize::MAX, false_disk.clone()), None);
+        network.members.len() - 1
+    };
+    network.has_liars = true;
+    let liar = join_liar(&mut network);
+    let join = |network: &mut Network, node| {
+        network.join_as(node, None);
+        network.members.len() - 1
+    };
+
+    // Without a checkpoint, there is no way to tell
+    let naive = join(&mut network, load(&spec, usize::MAX, Disk::new()));
+    network.connect(naive, liar);
+    network.run(12_000);
+    assert_eq!(
+        network.members[naive].node.tip(),
+        network.members[liar].node.tip()
+    );
+
+    // With one, it notices in time
+    let mut node = load(&spec, usize::MAX, Disk::new());
+    node.trust(checkpoint, true).unwrap();
+    let careful = join(&mut network, node);
+    network.connect(careful, liar);
+    network.run(12_000);
+    assert_eq!(network.sent("GetSnapshot"), 0);
+    let node = &network.members[careful].node;
+    assert_eq!(node.tip().height, checkpoint.height - 1);
+    assert!(!node.is_anchored());
+    assert!(
+        network.members[careful]
+            .disconnects
+            .contains(&DisconnectReason::OtherBranch)
+    );
+    let is_behind = |network: &mut Network| {
+        network.with(careful, |engine, chain, _| Ok(engine.is_behind(chain)))
+    };
+    assert!(is_behind(&mut network));
+
+    // The honest ones have other blocks before that, so it has to start over
+    for _ in 0..10 {
+        network.connect(careful, 0);
+        network.connect(careful, liar);
+        network.run(20_000);
+    }
+    let node = &network.members[careful].node;
+    assert!(node.is_anchored());
+    assert_eq!(node.tip(), network.members[0].node.tip());
+    assert!(!is_behind(&mut network));
+
+    // The liar cannot deliver the snapshot either, and its data are of no use
+    let cautious = join(&mut network, latecomer(&spec, checkpoint));
+    network.connect(cautious, liar);
+    network.run(10_000);
+    assert_eq!(network.members[cautious].node.tip().height, 0);
+    network.connect(cautious, 2);
+    network.run(5_000);
+    assert_eq!(
+        network.members[cautious].node.tip(),
+        network.members[0].node.tip()
+    );
+    let mut fooled = load(&spec, usize::MAX, false_disk);
+    assert!(fooled.trust(checkpoint, true).is_err());
+}
+
+/// A machine with a copy of the wallet knows nothing about the votes of the first one.
+#[test]
+fn a_validator_with_a_snapshot_listens_first() {
+    let (mut network, spec) = grown_network(36, 0);
+    let checkpoint = newest_checkpoint(&network, 0);
+    network.join_as(latecomer(&spec, checkpoint), Some(2));
+    network.connect(4, 0);
+    network.connect(4, 1);
+    network.run(5_000);
+    assert_eq!(network.members[4].node.tip(), network.members[0].node.tip());
+    assert!(network.members[4].node.is_listening());
+    // Also if it was stopped before it was sure
+    network.restart(4, &spec);
+    assert!(network.members[4].node.is_validator());
+    network.connect(4, 0);
+    network.connect(4, 1);
+    network.run(5_000);
+    network.pay(1, 1);
+    network.run(10_000);
+    assert!(network.members[4].node.is_listening());
+    let cheated = network
+        .faults
+        .iter()
+        .any(|fault| matches!(fault, Fault::DoubleVote { .. }));
+    assert!(!cheated, "{:?}", network.faults);
+}
+
+/// A device that skips blocks cannot know who has voted with its key in the meantime.
+#[test]
+fn a_browser_forgets_its_claim_with_a_snapshot() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 37);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "150"));
+    register(&mut network, 4);
+    let join = |network: &mut Network| {
+        network.join_with(load(&spec, usize::MAX, Disk::new()), Some(4), true);
+        let member = network.members.len() - 1;
+        (0..4).for_each(|other| network.connect(member, other));
+        member
+    };
+    let first = join(&mut network);
+    network.run_until_elected(&[0, 1, 2, 3, 4]);
+    network.run(PERIOD * 6_000);
+    assert!(duty(&network, first).votes);
+    // It disappears, and another one takes over
+    network.crash(first);
+    let second = join(&mut network);
+    for _ in 0..60 {
+        network.pay(1, 1);
+        network.run(12_000);
+    }
+    assert!(duty(&network, second).votes);
+    let checkpoint = newest_checkpoint(&network, 0);
+    network.restart(first, &spec);
+    let member = &mut network.members[first];
+    assert!(checkpoint.height > member.node.tip().height);
+    member.node.trust(checkpoint, true).unwrap();
+    member.node.start_from_checkpoint();
+    (0..4).for_each(|other| network.connect(first, other));
+    // Even before the next check-in tells that somebody else is there
+    while network.members[first].node.arrived().is_some() {
+        network.run(100);
+    }
+    assert!(!duty(&network, first).votes);
+    for _ in 0..5 {
+        network.pay(1, 1);
+        network.run(6_000);
+        assert!(!duty(&network, first).votes);
+    }
+    // Votes of both would have been noticed by the simulation
+    assert_eq!(
+        network.members[first].node.tip(),
+        network.members[0].node.tip()
+    );
+    assert!(network.members[first].node.store().first_block().unwrap() > checkpoint.height);
+}
+
 /// One real node, and a peer whose messages are written by hand.
 struct Attack {
     network: Network,
@@ -1823,6 +2141,116 @@ fn misbehaved(output: &[Output]) -> bool {
     })
 }
 
+/// Everything about a snapshot is checked, no matter who sends it.
+#[test]
+fn a_false_snapshot_is_refused() {
+    let (network, spec) = grown_network(38, 0);
+    let honest = &network.members[0].node;
+    let checkpoint = newest_checkpoint(&network, 0);
+    let block = checkpoint.id;
+    let header = honest.store().header(checkpoint.height).unwrap().unwrap();
+    let state = honest
+        .store()
+        .entries(checkpoint.height, &[0; 32], &[0xff; 32]);
+    let entries = state.unwrap();
+    let outline = one_part(&entries);
+    assert_eq!(outline.root(), Some(header.state_root));
+
+    // Speaks for itself, because the other helpers belong to another network
+    let start = |version: u8| {
+        let mut network = Network::new(0, 39);
+        network.members.clear();
+        network.now = 10_000_000;
+        network.join_as(latecomer(&spec, checkpoint), None);
+        let hello = Hello {
+            version: 3,
+            genesis: spec.hash(),
+            rules: spec.fingerprint(1_000),
+            node: [&[0xee; 12][..], b"kv0", &[version]]
+                .concat()
+                .try_into()
+                .unwrap(),
+            votes: false,
+            tip: None,
+            first_block: 1,
+        };
+        network.with(0, |engine, chain, now| {
+            engine.connected(EVIL, false, chain, now)
+        });
+        let output = say(&mut network, &Message::Hello(hello));
+        (network, output)
+    };
+    fn say(network: &mut Network, message: &Message) -> Vec<Output> {
+        let bytes = message.encode();
+        network.with(0, |engine, chain, now| {
+            engine.received(EVIL, &bytes, chain, now)
+        })
+    }
+    let asks = |output: &[Output], message| output.contains(&Output::Send(EVIL, message));
+    let first = Message::GetSnapshotPart { block, number: 0 };
+    let offer = |header: &Header, outline: &Outline| Message::Snapshot {
+        block,
+        content: Some((header.clone(), outline.clone())),
+    };
+    let part = |number, entries: &[Entry]| Message::SnapshotPart {
+        block,
+        number,
+        entries: Some(entries.to_vec()),
+    };
+
+    // Programs from before do not know these messages, and would hang up
+    let (_, output) = start(4);
+    assert!(!is_disconnected(&output));
+    assert!(!asks(&output, Message::GetSnapshot(block)));
+
+    // The right one, for comparison. What was not requested is ignored
+    let (mut network, output) = start(5);
+    assert!(asks(&output, Message::GetSnapshot(block)));
+    assert_eq!(say(&mut network, &part(0, &entries)), []);
+    assert!(asks(
+        &say(&mut network, &offer(&header, &outline)),
+        first.clone()
+    ));
+    assert_eq!(say(&mut network, &offer(&header, &outline)), []);
+    assert_eq!(say(&mut network, &part(1, &entries)), []);
+    assert_eq!(network.members[0].node.tip().height, 0);
+    say(&mut network, &part(0, &entries));
+    assert_eq!(*network.members[0].node.tip(), header);
+    assert_eq!(say(&mut network, &part(0, &entries)), []);
+
+    // Another block with the same state, another state, or both
+    let mut later = header.clone();
+    later.slot += 1;
+    let mut other = header.clone();
+    other.state_root[0] ^= 1;
+    let mut richer = entries.clone();
+    richer[0].1[0] ^= 1;
+    let rich = one_part(&richer);
+    let mut consistent = header.clone();
+    consistent.state_root = rich.root().unwrap();
+    for lie in [
+        offer(&later, &outline),
+        offer(&other, &outline),
+        offer(&header, &rich),
+        offer(&consistent, &rich),
+    ] {
+        let (mut network, _) = start(5);
+        assert!(misbehaved(&say(&mut network, &lie)));
+        assert!(network.members[0].node.arrived().is_some());
+    }
+    for lie in [&richer[..], &entries[1..], &[]] {
+        let (mut network, _) = start(5);
+        say(&mut network, &offer(&header, &outline));
+        assert!(misbehaved(&say(&mut network, &part(0, lie))));
+        assert_eq!(network.members[0].node.tip().height, 0);
+    }
+    // Nobody can keep the others waiting
+    let (mut network, _) = start(5);
+    network.now += 31_000;
+    let output = network.with(0, |engine, chain, now| engine.tick(chain, now));
+    assert!(is_disconnected(&output));
+}
+
 #[test]
 fn strangers_are_turned_away() {
     let reason = |change: &dyn Fn(&mut Hello)| {
@@ -1841,7 +2269,7 @@ fn strangers_are_turned_away() {
         DisconnectReason::OtherNetwork
     );
     // Connected to itself
-    let itself = *b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01kv0\x04";
+    let itself = *b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01kv0\x05";
     assert_eq!(reason(&|h| h.node = itself), DisconnectReason::Duplicate);
 
     assert!(misbehaved(&Attack::new().send(&Message::GetWaiting)));
@@ -2087,6 +2515,20 @@ fn damaged_messages_never_crash_a_node() {
         Message::HaveTransactions(vec![tx.body.id()]),
         Message::GetTransactions(vec![tx.body.id()]),
         Message::Transactions(vec![tx]),
+        Message::GetSnapshot(id),
+        Message::Snapshot {
+            block: id,
+            content: Some((block.header.clone(), one_part(&[(id, vec![1])]))),
+        },
+        Message::GetSnapshotPart {
+            block: id,
+            number: 0,
+        },
+        Message::SnapshotPart {
+            block: id,
+            number: 0,
+            entries: Some(vec![(id, vec![1])]),
+        },
     ]
     .map(|message| message.encode());
     for round in 0..FUZZ_ROUNDS {

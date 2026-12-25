@@ -1,3 +1,4 @@
+import { answerCheckpoint, type Sources } from './checkpoint';
 import type { Env } from './room';
 
 export { Room } from './room';
@@ -10,6 +11,7 @@ export default {
 		if (request.method !== 'GET' || !/^[0-9a-f]{64}$/.test(network)) {
 			return new Response('Bad request', { status: 400 });
 		}
+		if (url.pathname === '/api/checkpoint') return answerCheckpoint(network, env);
 		// Every network gets its own room, so test networks never meet
 		const room = env.ROOMS.getByName(network);
 
@@ -33,4 +35,4 @@ export default {
 		}
 		return new Response('Not found', { status: 404 });
 	}
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env & Sources>;

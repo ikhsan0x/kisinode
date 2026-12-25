@@ -22,12 +22,13 @@ function workerd(): string {
 
 const text = (value: string) => JSON.stringify(value);
 
-const settings = (port: number, date: string) => `
+const settings = (port: number, date: string, rpc: string) => `
 using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
     (name = "main", worker = .main),
     (name = "files", disk = (path = ${text(join(web, 'build'))})),
+    (name = "internet", network = (allow = ["public", "local"])),
   ],
   sockets = [(name = "http", address = "127.0.0.1:${port}", http = (), service = "main")],
 );
@@ -37,14 +38,17 @@ const main :Workerd.Worker = (
   bindings = [
     (name = "ROOMS", durableObjectNamespace = "Room"),
     (name = "FILES", service = "files"),
+    (name = "RPC_URL", text = ${text(rpc)}),
   ],
   durableObjectNamespaces = [(className = "Room", uniqueKey = "rooms", enableSql = true)],
   durableObjectStorage = (inMemory = void),
+  globalOutbound = "internet",
 );
 `;
 
-/** Resolves once the site answers. The result stops it. */
-export async function serve(port: number): Promise<() => void> {
+/** Resolves once the site answers. The result stops it. `rpc` is the address of a node that
+ * knows checkpoints. */
+export async function serve(port: number, rpc = ''): Promise<() => void> {
 	const dir = mkdtempSync(join(tmpdir(), 'kisinode-site-'));
 	const built = await Bun.build({
 		entrypoints: [join(web, 'worker/local.ts')],
@@ -55,7 +59,7 @@ export async function serve(port: number): Promise<() => void> {
 	const { compatibility_date: date } = Bun.JSONC.parse(
 		await Bun.file(join(web, 'wrangler.jsonc')).text()
 	) as { compatibility_date: string };
-	await Bun.write(join(dir, 'config.capnp'), settings(port, date));
+	await Bun.write(join(dir, 'config.capnp'), settings(port, date, rpc));
 
 	const site = Bun.spawn([workerd(), 'serve', join(dir, 'config.capnp')], { stdout: 'inherit', stderr: 'inherit' });
 	const stop = () => {

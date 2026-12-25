@@ -20,6 +20,7 @@ use crate::{
     claim::{self, Claim},
     mempool::{Mempool, Pending, PoolError},
     round::{Round, Signer},
+    snapshot::Trust,
 };
 
 /// The chain of one node together with the transactions waiting for a block.
@@ -40,6 +41,7 @@ pub struct Node<S> {
     /// Contradicting votes that this validator will report.
     pub(crate) proofs: Vec<DoubleVote>,
     pub(crate) outdated: bool,
+    pub(crate) trust: Trust,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -88,7 +90,7 @@ impl<S: Storage> Node<S> {
         };
         let validators = validators_after(&spec, &tip, &store)?;
         let claim = claim::read(store.claim()?);
-        Ok(Self {
+        let mut node = Self {
             round: Round::new(validators, None, tip.slot, Memory::default()),
             spec,
             store,
@@ -100,7 +102,10 @@ impl<S: Storage> Node<S> {
             faults: Vec::new(),
             proofs: Vec::new(),
             outdated: false,
-        })
+            trust: Trust::default(),
+        };
+        node.find_snapshot()?;
+        Ok(node)
     }
 
     pub fn spec(&self) -> &ChainSpec {
@@ -296,7 +301,8 @@ impl<S: Storage> Node<S> {
         result: BlockResult,
     ) -> Result<()> {
         self.store.append(block, certificate, result)?;
-        self.tip = block.header.clone();
+        let parent = std::mem::replace(&mut self.tip, block.header.clone());
+        self.follow_snapshots(&parent)?;
         let validators = validators_after(&self.spec, &self.tip, &self.store)?;
         self.follow_claim(block, &validators)?;
         self.start_round(validators);

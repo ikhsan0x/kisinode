@@ -20,6 +20,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - The voting rules are in `docs/CONSENSUS.md` and `consensus/src/lib.rs`. After changing them, also run the ignored tests of `kisi-consensus`, and break the new rule on purpose to see that `exhaustive.rs` notices.
 - A vote must be on the disk before it leaves the machine. `Node::decide` saves it, and the engine sends the outbox only afterwards. In browsers, `web/src/lib/node/worker.ts` also holds every message back until IndexedDB has finished.
 - Validators in browsers follow the rules of `chain/src/claim.rs`, see "Validators in browsers" in `docs/STAKING.md`. After changing them, break each one on purpose to see that the simulations with `brows` in their name notice.
+- New nodes follow "New nodes" in `docs/CONSENSUS.md`. After changing `chain/src/snapshot.rs`, `core/src/state/snapshot.rs` or what a storage keeps, break each rule on purpose to see that `chain/tests/network.rs` or `node/tests/store.rs` notices.
+- Update `checkpoint` in `web/static/network.json` with every release of the node. Take it from `/api/checkpoint` of the live site.
 - A block is stored only if it is final. There are no branches, and nothing is ever undone.
 - Change rules of the public network only with an entry in `upgrades` of `web/static/network.json`, at a slot that lies far enough ahead to update every validator before.
 - The browser node writes each step to IndexedDB in one transaction and stops writing after the first failure. Never let it skip changes.

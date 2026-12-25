@@ -184,7 +184,7 @@ pub(crate) fn commit_genesis(
 
 // Changes come in a BTreeMap, because a hash map would hand them over in a
 // different order on every machine
-fn commit(
+pub(super) fn commit(
     store: &impl StateStore,
     changes: BTreeMap<Hash, Option<Vec<u8>>>,
     version: u64,

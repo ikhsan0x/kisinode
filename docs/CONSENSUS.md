@@ -114,7 +114,8 @@ An example of the list:
 ## How it is tested
 
 - **Trying everything** (`consensus/src/exhaustive.rs`): 4 validators of which 1 cheats, with equal and unequal weights, messages that arrive in any order or never, and honest validators that crash and come back with a clock that goes backwards. That makes millions of different states, and none of them has two final blocks. The search was also shown to find bugs: ignoring locks, accepting old polkas, forgetting votes in a crash, voting in old slots, and accepting a weight of exactly 2/3 were all noticed. After changing the rules, also run `cargo test -p kisi-consensus -- --ignored`.
-- **Simulated networks** (`chain/tests/network.rs`): real blocks and signatures, links that break at random, split networks, all validators crashing at the worst moment, validators that join and leave, and one validator key running on two machines, or in three browsers.
+- **Simulated networks** (`chain/tests/network.rs`): real blocks and signatures, links that break at random, split networks, all validators crashing at the worst moment, validators that join and leave, and one validator key running on two machines, or in three browsers. Also former validators with a false history, false snapshots, and snapshots over connections that never last.
+- **Old states** (`node/tests/store.rs`): both storages go through random histories, and have to keep exactly what a snapshot needs, and nothing else.
 - **Real programs** (`node/tests/cli.rs`, `web/tests/browsers.js`): four processes, of which one is killed and comes back.
 
 ## How votes spread
@@ -124,7 +125,43 @@ An example of the list:
 - A node that passes on a proposal remembers its content until the next one, even if it turns out to be wrong. Otherwise a proposer that cheats could make honest validators believe that the others do not answer.
 - Offers exist since version 4 of the protocol. Nodes of version 3 refuse any other version number, so version 4 is hidden in the last four bytes of the node id in the first message.
 
+## New nodes
+
+Certificates prove everything to somebody who was there all the time. A node that was never connected has a problem: whoever could vote in the past, but has taken the stake back since, can sign another history without losing anything. It would look just as real. No blockchain with stakes can solve this from the inside. It takes one piece of information from somebody whom the user trusts anyway.
+
+**A checkpoint** is the height and the id of one block, such as `1200:9f86d0...`. A node with a checkpoint only accepts a chain with this block in it. Until it has reached the block, it says that it is catching up, does not vote, and does not call anything final.
+
+| Who | Where the checkpoint comes from |
+|---|---|
+| Browser | `/api/checkpoint` of the website, which also delivers the program. Two nodes with separate copies of the chain have to agree on it (`web/worker/checkpoint.ts`). If they do not answer, the one in `network.json` |
+| Server | The one that is built into the program, or `--checkpoint HEIGHT:ID`, for example from [KisiScan](https://kisiscan.kevincode.space/checkpoint) |
+
+A checkpoint is good for **5 days** (5/7 of the time that withdrawing takes, `trusted_slots`). Everybody who could vote back then still has a stake that can be punished, with two days left to notice and report a false history. As a mere condition ("this block has to be there") it never gets too old.
+
+**A snapshot** is the whole state after one block. With a checkpoint, a node can start there and skip everything before:
+
+- Every node keeps the state after the first block of every sixth period (six hours). Servers keep the last 30, browsers the last 2. A checkpoint is always one of these blocks.
+- The state is cut into parts of at most 100 KB by the first bits of the keys. An *outline* has the hashes of all parts, which together give the `state_root` in the header of the checkpoint. So **every part is checked the moment it arrives**, no matter who has sent it, and somebody who sends nonsense is disconnected. Different parts can come from different nodes.
+- When everything is there, the node builds the tree again, compares its root once more, and replaces its data in one step. From then on it checks every block completely, like all others.
+- An outline names a lone entry in full. With only its hash, somebody could pass off a whole branch as one entry, and honest parts would then look wrong.
+- It works up to a state of about 200 MB. After that, the outline needs another level.
+
+| | Checks everything | Starts with a snapshot |
+|---|---|---|
+| Server | By default, because the network needs nodes with the whole history | With `--snapshot`, and only in a new folder. It cannot tell others about older blocks |
+| Browser | If it lacks at most 1,000 blocks, which is what it keeps anyway | If it lacks more |
+
+Four things that are easy to get wrong:
+
+- **Voting.** Neither a new folder nor a snapshot knows what a key has voted for elsewhere. A server that has never voted listens for one and a half periods first, even if it is restarted in between. A browser forgets its claim ([STAKING.md](STAKING.md#validators-in-browsers)), because it did not see who checked in during the blocks that it has skipped.
+- **Being on a false chain already.** If a node has not reached its checkpoint, and three others have different blocks, or nothing new comes for two minutes, then what it has is probably false. A browser throws it away and starts with the snapshot. A server says so, and leaves the decision to its owner.
+- **Nobody has the snapshot.** After 15 seconds, the node checks the blocks instead.
+- **Own history.** A wallet that starts with a snapshot has the right balance, but does not know older transactions. It says so, and links to KisiScan.
+
+A server that was off for more than 5 days, and gets no newer checkpoint, prints a warning and goes on. That is a decision: otherwise a network whose validators were all off for a week could never start again by itself.
+
+These messages exist since version 5 of the protocol. Nodes of older versions are never asked.
+
 ## What is missing
 
-- **Validators in browsers.** They have to be sure that a vote is on the disk before they send it.
-- **Snapshots.** New nodes still check all blocks from the beginning.
+- **Light nodes** that only follow headers and certificates. Browsers check everything, which is safer, and cheap as long as there are few blocks. The Android app will need them ([PLAN.md](PLAN.md#how-light-nodes-stay-light)).

@@ -4,6 +4,7 @@ use kisi_core::{
     block::{Block, Header},
     consensus::{Certificate, Proposal, Vote},
     crypto::Hash,
+    state::{Entry, Outline},
 };
 
 /// Largest encoded message. WebRTC data channels carry no more than this.
@@ -60,6 +61,25 @@ pub enum Message {
     /// sent to nodes that speak version 4, see [`Hello::node`].
     HaveVotes(Vec<Hash>),
     GetVotes(Vec<Hash>),
+
+    /// Asks for the state after this block. Like the next three, only sent to nodes that
+    /// speak version 5, see [`Hello::node`].
+    GetSnapshot(Hash),
+    /// The header of the block and the hashes of all parts of its state. `None` if this
+    /// node does not have the snapshot.
+    Snapshot {
+        block: Hash,
+        content: Option<(Header, Outline)>,
+    },
+    GetSnapshotPart {
+        block: Hash,
+        number: u32,
+    },
+    SnapshotPart {
+        block: Hash,
+        number: u32,
+        entries: Option<Vec<Entry>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

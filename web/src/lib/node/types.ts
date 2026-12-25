@@ -18,6 +18,11 @@ export interface Status {
 	time: number;
 	firstBlock: number;
 	bestHeight: number;
+	/** How much of a snapshot has arrived, from 0 to 1, while the node waits for one. */
+	snapshot: number | null;
+	/** Unix time of the block whose state this node has started from. It knows nothing about
+	 * what happened before. */
+	knownFrom: number | null;
 	peers: number;
 	/** Milliseconds until a peer answers. Missing until it was measured. */
 	latencies: [peer: number, ms: number][];
@@ -327,6 +332,8 @@ export type StakeRequest =
 export interface NodeApi {
 	/** Opens the storage. Resolves to the wallet, if there is one. */
 	open(genesis: string, upgrades: string): WalletInfo | null;
+	/** Names a block that belongs to the chain for sure, see `Checkpoint`. */
+	trust(checkpoint: string, seen: number, mostMissing?: number): Promise<void>;
 	newPhrase(): string;
 	checkPhrase(words: string): void;
 	suggestWords(prefix: string): string[];

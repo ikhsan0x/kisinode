@@ -34,7 +34,7 @@ cargo install --path node
 kisinode join
 ```
 
-This node keeps all blocks in the folder `kisinode-data`, but does not vote. If the folder holds an older network, use another one: `kisinode join new-folder`. With Docker: `docker build -f deploy/Dockerfile -t kisinode .`, then `docker run kisinode join-network`.
+This node keeps all blocks in the folder `kisinode-data`, but does not vote. If the folder holds an older network, use another one: `kisinode join new-folder`. To start in seconds instead, without the old blocks: `kisinode join new-folder --snapshot` ([how that is safe](docs/CONSENSUS.md#new-nodes)). With Docker: `docker build -f deploy/Dockerfile -t kisinode .`, then `docker run kisinode join-network`.
 
 ### Delegating stake, or becoming a validator
 

@@ -253,6 +253,22 @@ const handlers: Handlers = {
 		return wallet ? infoOf(wallet) : null;
 	},
 
+	async trust(...checkpoint) {
+		const [block, seen, most] = checkpoint;
+		try {
+			running().trust(block, seen, most, Date.now());
+		} catch (error) {
+			if (codeOf(error) !== 'damaged' || !wallet) throw error;
+			console.error('Starting over, because the stored chain is false');
+			stop();
+			await writing;
+			await storage.clearChain();
+			await start(wallet.address);
+			running().trust(block, seen, most, Date.now());
+			post({ type: 'reconnect' });
+		}
+	},
+
 	newPhrase: () => newPhrase(random(32)),
 	checkPhrase: (words) => checkPhrase(words),
 	suggestWords: (prefix) => suggestWords(prefix, 4),

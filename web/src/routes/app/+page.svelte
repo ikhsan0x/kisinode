@@ -24,7 +24,9 @@
 		status ? fromUnits(toUnits(status.balance) - toUnits(status.available)) : '0'
 	);
 	const progress = $derived(
-		status ? Math.floor((status.height / Math.max(1, status.bestHeight)) * 100) : 0
+		status
+			? Math.floor((status.snapshot ?? status.height / Math.max(1, status.bestHeight)) * 100)
+			: 0
 	);
 	const canScan = 'BarcodeDetector' in window;
 	const tokens = latest(() => app.call('tokens'), { timed: false });
@@ -108,7 +110,9 @@
 		</a>
 		<Lattice slots={app.slots} rows={4} />
 		{#if status?.syncing}
-			<p class="muted">{t().home.catchingUpText}</p>
+			<p class="muted">
+				{status.snapshot === null ? t().home.catchingUpText : t().home.snapshotText}
+			</p>
 		{:else}
 			<p class="legend small muted">
 				<span><Hexagon kind="b" />{t().home.block}</span>

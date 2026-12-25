@@ -13,6 +13,7 @@ mod mempool;
 mod node;
 mod recent;
 mod round;
+mod snapshot;
 mod stakes;
 mod token;
 mod transfer;
@@ -20,13 +21,13 @@ mod view;
 
 use anyhow::Result;
 use kisi_core::{
-    Address,
+    Address, ValidatorSet,
     block::{Block, Header},
     consensus::Certificate,
     crypto::Hash,
     evm::Outcome,
     ledger::BlockResult,
-    state::{StateStore, StateUpdate},
+    state::{Entry, StateStore, StateUpdate},
 };
 
 pub use address::{hex_address, parse_address};
@@ -35,6 +36,7 @@ pub use mempool::{Pending, PoolError};
 pub use node::{Node, SubmitError};
 pub use recent::{Changes, OwnTransaction, RecentStore, mentions};
 pub use round::Fault;
+pub use snapshot::{Checkpoint, trusted_slots};
 pub use stakes::{OwnStakes, OwnUnbonding, StakedValidator, Stakes};
 pub use token::{Token, TokenTransfer};
 pub use transfer::{
@@ -48,13 +50,16 @@ pub use view::ChainView;
 pub trait Storage: StateStore {
     /// Blocks whose state stays available, for example to look up old balances.
     const KEPT_STATES: u64;
+    /// Snapshots that stay available for new nodes, see [`Storage::keep_snapshot`].
+    const KEPT_SNAPSHOTS: usize;
 
     fn header(&self, height: u64) -> Result<Option<Header>>;
     /// Header of the newest block, or `None` if there is not even block 0.
     fn tip(&self) -> Result<Option<Header>>;
     /// A complete block, or `None` if it is not available.
     fn block(&self, height: u64) -> Result<Option<Block>>;
-    /// Every block from this height up to the tip is available.
+    /// Every block from this height up to the tip is available. Not the one whose state
+    /// this node has started from, of which there is only the header.
     fn first_block(&self) -> Result<u64>;
     /// Proof that this block and all before it are final. Only kept where
     /// [`keeps_certificate`] says so, and for the newest block.
@@ -81,8 +86,27 @@ pub trait Storage: StateStore {
         certificate: Option<&Certificate>,
         result: BlockResult,
     ) -> Result<()>;
-    /// Drops state that only versions before `oldest` need.
+    /// Drops state that only versions before `oldest` need, except for snapshots.
     fn prune_state(&mut self, oldest: u64) -> Result<()>;
+
+    /// Blocks whose whole state is kept for new nodes, oldest first.
+    fn snapshots(&self) -> Result<Vec<u64>>;
+    /// Keeps all entries of the state after this block, until there are
+    /// [`Storage::KEPT_SNAPSHOTS`] newer ones. The state must still be available.
+    fn keep_snapshot(&mut self, height: u64) -> Result<()>;
+    /// Entries of the state after a block with keys from `first` to `last`, sorted.
+    /// Only right for snapshots, and for states that were not pruned.
+    fn entries(&self, height: u64, first: &Hash, last: &Hash) -> Result<Vec<Entry>>;
+    /// Replaces the whole chain by the state after one block, in one step. `electorate`
+    /// decides from the next block on. Votes and claims from before are worthless, and
+    /// have to be forgotten.
+    fn restore(
+        &mut self,
+        genesis: &Header,
+        base: &Header,
+        electorate: &ValidatorSet,
+        state: StateUpdate,
+    ) -> Result<()>;
 
     /// What this validator must not forget about its votes, see [`Node::vote_with`].
     fn ballot(&self) -> Result<Option<Vec<u8>>>;

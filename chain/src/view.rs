@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use anyhow::Result;
 use kisi_core::{
     Transaction,
@@ -6,8 +8,9 @@ use kisi_core::{
     crypto::Hash,
     ledger::{BlockError, InvalidTransaction},
     staking::StakeError,
+    state::{Entry, Outline},
 };
-use kisi_net::{Chain, ImportError, Message, NewProposal, Relevance, TransactionVerdict};
+use kisi_net::{Chain, ImportError, Message, NewProposal, Piece, Relevance, TransactionVerdict};
 
 use crate::{Node, Storage, SubmitError};
 
@@ -78,10 +81,16 @@ impl<S: Storage> Chain for ChainView<'_, S> {
     }
 
     fn first_block(&self) -> Result<u64> {
-        self.node.store().first_block()
+        // Soon it will no longer have the older ones
+        let first = self.node.wanted_snapshot().map(|wanted| wanted.height + 1);
+        first.map_or_else(|| self.node.store().first_block(), Ok)
     }
 
     fn certified_tip(&self) -> Result<Option<(Header, Certificate)>> {
+        // What it has may be false. Then nobody would talk to it
+        if self.node.wanted_snapshot().is_some() {
+            return Ok(None);
+        }
         self.node.certified_tip()
     }
 
@@ -111,6 +120,9 @@ impl<S: Storage> Chain for ChainView<'_, S> {
         block: &Block,
         certificate: Option<&Certificate>,
     ) -> Result<(), ImportError> {
+        if self.node.contradicts_checkpoint(&block.header) {
+            return Err(ImportError::OtherBranch);
+        }
         match self.node.import(block, certificate) {
             Ok(()) => Ok(()),
             Err(BlockError::Storage(error)) => Err(ImportError::Storage(error)),
@@ -122,7 +134,8 @@ impl<S: Storage> Chain for ChainView<'_, S> {
         }
     }
 
-    fn tick(&mut self, behind: bool) -> Result<()> {
+    fn tick(&mut self, behind: bool, connected: bool) -> Result<()> {
+        self.node.notice_false_chain(self.now, connected);
         let genesis = self.node.genesis();
         let Some(slot) = genesis.slot_at(self.now) else {
             return Ok(());
@@ -136,6 +149,42 @@ impl<S: Storage> Chain for ChainView<'_, S> {
             return Ok(());
         }
         self.node.do_duties(slot)
+    }
+
+    fn is_anchored(&self) -> bool {
+        self.node.is_anchored()
+    }
+
+    fn doubt(&mut self) {
+        self.node.doubt();
+    }
+
+    fn wanted_snapshot(&self) -> Option<Hash> {
+        self.node.wanted_snapshot().map(|wanted| wanted.id)
+    }
+
+    fn next_piece(&self, requested: &BTreeSet<Piece>) -> Option<Piece> {
+        self.node.next_piece(requested)
+    }
+
+    fn add_outline(&mut self, header: Header, outline: Outline) -> Result<(), ImportError> {
+        self.node.add_outline(header, outline)
+    }
+
+    fn add_part(&mut self, number: u32, entries: Vec<Entry>) -> Result<(), ImportError> {
+        self.node.add_part(number, entries)
+    }
+
+    fn give_up_snapshot(&mut self) {
+        self.node.give_up_snapshot();
+    }
+
+    fn snapshot(&mut self, block: &Hash) -> Result<Option<(Header, Outline)>> {
+        self.node.snapshot(block)
+    }
+
+    fn snapshot_part(&mut self, block: &Hash, number: u32) -> Result<Option<Vec<Entry>>> {
+        self.node.snapshot_part(block, number)
     }
 
     fn check_proposal(&self, new: &NewProposal) -> Result<Relevance, ImportError> {

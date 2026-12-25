@@ -3,11 +3,12 @@
  * the files, knows where a visitor is, and limits nobody. See scripts/serve.ts.
  */
 import worker from './index';
+import type { Sources } from './checkpoint';
 import type { Env } from './room';
 
 export { Room } from './room';
 
-interface LocalEnv extends Env {
+interface LocalEnv extends Env, Sources {
 	FILES: Fetcher;
 }
 

@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use kisi_chain::{ChainView, Fault, hex};
+use kisi_chain::{ChainView, Fault, Storage, hex};
 use kisi_net::{DisconnectReason, Engine, MAX_MESSAGE_LEN, Message, Output, PeerId};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -204,6 +204,8 @@ struct Log {
     outdated: bool,
     voting: bool,
     listening: bool,
+    /// Whether it waits for a snapshot, and how much of it was there last time.
+    arrived: Option<f64>,
 }
 
 impl Log {
@@ -213,10 +215,22 @@ impl Log {
             outdated: false,
             voting: node.is_validator(),
             listening: false,
+            arrived: node.arrived(),
         }
     }
 
     fn update(&mut self, node: &mut Node, behind: bool) -> Result<()> {
+        let arrived = node.arrived();
+        if arrived != self.arrived {
+            if let Some(share) = arrived {
+                println!("{:.0}% of the state has arrived.", share * 100.0);
+            } else if node.store().first_block()? > 1 {
+                println!("The state after block {} is complete.", node.tip().height);
+            } else {
+                println!("Nobody has this state, so this node checks all blocks instead.");
+            }
+            self.arrived = arrived;
+        }
         let tip = node.tip();
         // Thousands of old blocks would only hide everything else
         if tip.height > self.height && !behind {
@@ -240,7 +254,7 @@ impl Log {
             println!(
                 "{}",
                 if self.listening {
-                    "This data folder is new, so the node only listens for one and a half hours. \
+                    "This data folder has never voted, so the node only listens for one and a half hours. \
                  If another machine still uses this wallet, both could be punished."
                 } else {
                     "Done listening. This node votes from now on."
@@ -287,7 +301,9 @@ fn explain(reason: &DisconnectReason) -> String {
         DisconnectReason::Duplicate => "already connected to the same node.".into(),
         DisconnectReason::Timeout => "it does not answer.".into(),
         DisconnectReason::OtherBranch => {
-            "its final block is different. That should be impossible, please report it.".into()
+            "its final blocks are different. If this happens with all others, this folder holds \
+             a false chain, and you need an empty one."
+                .into()
         }
         DisconnectReason::OtherRules => {
             "it follows other rules. One of the two programs has to be updated.".into()

@@ -103,6 +103,7 @@ export const id = {
 		nodeSearching: 'Mencari node lain',
 		catchingUp: 'Menyusul jaringan',
 		connected: (n: number) => `${n} terhubung`,
+		snapshotText: 'Mengambil keadaan terbaru, bukan semua blok. Setiap bagiannya diperiksa.',
 		catchingUpText: 'Anda bisa mengirim setelah node ini selesai menyusul.',
 		latest: 'Transaksi terakhir',
 		empty: 'Wallet Anda masih kosong',
@@ -304,7 +305,13 @@ export const id = {
 		requestAmount: 'Jumlah yang diminta',
 		note: 'Hanya untuk KISI di jaringan uji. Koin lain yang dikirim ke sini akan hilang.'
 	},
-	history: { title: 'Riwayat', in: 'Masuk', out: 'Keluar', empty: 'Belum ada transaksi.' },
+	history: {
+		title: 'Riwayat',
+		in: 'Masuk',
+		out: 'Keluar',
+		empty: 'Belum ada transaksi.',
+		knownFrom: (day: string) => `Perangkat ini hanya tahu yang terjadi sejak ${day}. Saldo Anda tetap lengkap.`
+	},
 	map: {
 		title: 'Peta node',
 		count: (n: number) => `${n} node di peta`,

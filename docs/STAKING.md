@@ -136,6 +136,7 @@ Other commands are `kisinode stake delegate`, `withdraw` and `claim`. Without an
 | `kisi_getValidators` | All candidates, the next period, rewards per day |
 | `kisi_getStaker(address)` | Delegations and withdrawals of one account |
 | `kisi_getBlock(block)` | Everything about a block: who signed it, every transaction with its kind, stakes and events, and the new balance of every account that it has touched |
+| `kisi_getCheckpoint` | The newest block that a new node can start from ([why](CONSENSUS.md#new-nodes)) |
 | `kisi_prepareTransaction({from, action})` | Fee and nonce. `action` is encoded with Borsh, in hex |
 
 Contracts cannot delegate stake yet.
@@ -151,5 +152,4 @@ Contracts cannot delegate stake yet.
 - **Spending the pool** on anything but the faucet, and votes about it.
 - **Changing the commission**, and moving a delegation to another validator without waiting.
 - **Deposits for accounts** and **rewards for nodes without stake.** Nobody knows a way yet that keeps fake nodes out.
-- **Long-range attacks.** Validators that got their stake back more than 7 days ago can sign a false history for nodes that were never connected. Checkpoints will close this.
 - **Recovery** if 1/3 of the weight or more is lost forever. The chain stops and needs a new version of the program.

@@ -48,7 +48,7 @@ pub(crate) struct Signer {
 /// What keeps two machines with the same key from voting against each other.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Guard {
-    /// The operator. A node without any blocks also listens for a while, and this is
+    /// The operator. A node that has never voted also listens for a while, and this is
     /// `true` until then. See [`Node::vote_with`].
     Listening(bool),
     /// The chain. See [`Node::vote_carefully`].
@@ -169,10 +169,11 @@ impl<S: Storage> Node<S> {
     /// `seed` has to be random, and new for every start.
     ///
     /// The same key must never run on two nodes: they could vote against each other.
-    /// People do it anyway when they move to another machine, so a node without any
-    /// blocks only listens for a while. See [`Fault::SameKey`].
+    /// People do it anyway when they move to another machine, so a node that has never
+    /// voted only listens for a while. See [`Fault::SameKey`].
     pub fn vote_with(&mut self, key: SecretKey, seed: [u8; 32]) -> Result<()> {
-        let listening = self.tip().height == 0;
+        // Not even after a restart, as long as it has never given a vote
+        let listening = self.store().ballot()?.is_none();
         self.begin_to_vote(key, seed, Guard::Listening(listening))
     }
 
@@ -223,6 +224,16 @@ impl<S: Storage> Node<S> {
     pub fn stop_voting(&mut self) -> Result<()> {
         self.signer = None;
         self.restart_round()
+    }
+
+    /// Forgets that this node has already made sure of being the only one with its key.
+    pub(crate) fn listen_first(&mut self) {
+        if let Some(signer) = &mut self.signer
+            && let Guard::Listening(listening) = &mut signer.guard
+        {
+            *listening = true;
+            signer.since = None;
+        }
     }
 
     /// Whether this validator waits until it can be sure to be the only one with its
@@ -389,7 +400,11 @@ impl<S: Storage> Node<S> {
         let ballot = &proposal.ballot;
         let voter = &self.round.voter;
         match self.relevance(ballot.height) {
-            Relevance::New if !voter.accepts(ballot.slot) || voter.has_proposal(ballot.slot) => {
+            Relevance::New
+                if !voter.accepts(ballot.slot)
+                    || voter.has_proposal(ballot.slot)
+                    || self.contradicts_checkpoint(header) =>
+            {
                 return Ok(Relevance::NotNeeded);
             }
             Relevance::New => {}
@@ -596,6 +611,9 @@ impl<S: Storage> Node<S> {
         header: &Header,
         certificate: &Certificate,
     ) -> Result<(), ImportError> {
+        if self.contradicts_checkpoint(header) {
+            return Err(ImportError::OtherBranch);
+        }
         let validators = self
             .validators_with_root(&header.validators_root)
             .ok_or(ImportError::UnknownValidators)?;

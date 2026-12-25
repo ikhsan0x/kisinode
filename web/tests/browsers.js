@@ -593,6 +593,102 @@ async function checkContracts(browser, site) {
 
 /** Delegates to two validators, earns something, and takes a part back. A period only
  * takes 8 seconds. */
+/** Devices that lack too many blocks start with the newest state instead. */
+async function checkSnapshot(browser) {
+	cli('init', 'snap', '--wallet', 'v0.kisi', '--slot-seconds', '1');
+	// A snapshot every twelve seconds, and never enough stake to elect anybody
+	const staking = {
+		period_slots: 2,
+		max_validators: 4,
+		min_stake: '1',
+		unbonding_periods: 1_000,
+		min_total_stake: '900000000',
+		min_validators: 4,
+		faucet: null
+	};
+	const upgrades = [{ slot: 1, staking }];
+	writeFileSync(join(dir, 'snap/upgrades.json'), JSON.stringify(upgrades));
+	writeFileSync(join(dir, 'snap.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const { api, url } = await startNode('snap', []);
+	const port = await freePort();
+	const stop = await serve(port, `${api}/rpc`);
+	try {
+		const genesis = JSON.parse(readFileSync(join(dir, 'snap/genesis.json'), 'utf8'));
+		const explorer = 'https://kisiscan.example.com';
+		const network = { genesis, upgrades, nodes: [url], iceServers: [], explorer, mostMissing: 3 };
+		const site = `http://localhost:${port}`;
+		const pay = (to, amount) => cli('wallet', 'send', 'v0.kisi', to, amount, '--node', api);
+		const ask = async (method) => {
+			const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: [] });
+			const headers = { 'Content-Type': 'application/json' };
+			return (await (await fetch(`${api}/rpc`, { method: 'POST', headers, body })).json()).result;
+		};
+		const known = async () => Number((await ask('kisi_getCheckpoint'))?.height ?? 0);
+		const other = /kisi\w{33}/.exec(cli('wallet', 'create', 'other.kisi'))[0];
+		/** Until there is a snapshot that a device with `height` blocks would take. */
+		const grow = async (height) => {
+			while ((await known()) <= height + 3) pay(other, '1');
+		};
+
+		// A device that was there from the beginning
+		const lama = await Person.open(browser, site, 'Lama', network);
+		await lama.createWallet();
+		pay(lama.address, '7');
+		await lama.balance('7');
+		await lama.open('history');
+		await lama.page.getByText('+7 KISI').waitFor();
+		assert.equal(await lama.page.getByText('This device only knows').count(), 0);
+		const before = Number(await ask('eth_blockNumber'));
+		await lama.page.goto('about:blank');
+
+		pay(lama.address, '5');
+		await grow(before);
+		const base = await known();
+		pay(other, '1');
+
+		// A new one gets everything from the server, but only a few blocks
+		const baru = await Person.open(browser, site, 'Baru', network);
+		await baru.createWallet();
+		await baru.page.getByText('1 connected').waitFor();
+		pay(baru.address, '3');
+		await baru.balance('3');
+		await baru.open('explore/blocks');
+		const heights = async (person) => {
+			await person.page.locator('main a[href*="/app/block?n="]').first().waitFor();
+			const links = person.page.locator('main a[href*="/app/block?n="]');
+			const numbers = await links.evaluateAll((all) => all.map(({ search }) => Number(/\d+/.exec(search))));
+			return Math.min(...numbers);
+		};
+		assert.ok((await heights(baru)) > base);
+		await baru.open('history');
+		await baru.page.getByText('+3 KISI').waitFor();
+		await baru.page.getByText('This device only knows what has happened since').waitFor();
+		const more = baru.page.getByRole('link', { name: 'View on KisiScan' });
+		assert.equal(await more.getAttribute('href'), `${explorer}/address/${baru.address}`);
+		await baru.picture('history-from-snapshot');
+		// Sends, which needs the right state, also after a restart
+		await baru.home();
+		await baru.send(other, '1');
+		await baru.home();
+		await baru.balance('1.9987');
+
+		// The old one skips what it has missed, and still knows what it had before
+		await lama.page.goto(`${site}/app`);
+		await lama.balance('12');
+		await lama.open('explore/blocks');
+		assert.ok((await heights(lama)) > before + 1);
+		await lama.open('history');
+		await lama.page.getByText('+7 KISI').waitFor();
+		await lama.page.getByText('This device only knows what has happened since').waitFor();
+		await lama.home();
+		await lama.send(baru.address, '2');
+		await baru.balance('3.9987');
+		await Promise.all([lama, baru].map((person) => person.page.context().close()));
+	} finally {
+		stop();
+	}
+}
+
 async function checkStakes(browser, site) {
 	cli('init', 'stake', '--wallet', 'v0.kisi', '--slot-seconds', '1');
 	const staking = {
@@ -1098,6 +1194,7 @@ async function main() {
 		if (process.argv[4] === 'stakes') return await checkStakes(browser, site);
 		if (process.argv[4] === 'validator') return await checkValidator(browser, site);
 		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
+		if (process.argv[4] === 'snapshot') return await checkSnapshot(browser);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
 		await ani.button('Create with 24 words').waitFor();
 		await ani.picture('welcome');
@@ -1189,6 +1286,9 @@ async function main() {
 
 		await checkLanding(browser, site);
 		log('the landing page explains itself in both languages');
+
+		await checkSnapshot(browser);
+		log('devices that lack too much start with a snapshot');
 
 		await checkUpgrade(browser, site, genesis);
 		log('a page that missed an upgrade asks to be loaded again');

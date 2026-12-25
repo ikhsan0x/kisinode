@@ -5,7 +5,9 @@
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { TransactionView } from '#lib/node/types.ts';
 	import Choice from '#lib/ui/Choice.svelte';
+	import ExplorerLink from '#lib/ui/ExplorerLink.svelte';
 	import Group from '#lib/ui/Group.svelte';
+	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import TransactionRow from '#lib/ui/TransactionRow.svelte';
 
@@ -53,5 +55,9 @@
 		<button class="button quiet" type="button" onclick={() => (limit += PAGE)}>
 			{t().explore.more}
 		</button>
+	{/if}
+	{#if app.status?.knownFrom}
+		<Note>{t().history.knownFrom(formatDay(app.status.knownFrom, app.now))}</Note>
+		<ExplorerLink path="/address/{app.address}" />
 	{/if}
 </Page>

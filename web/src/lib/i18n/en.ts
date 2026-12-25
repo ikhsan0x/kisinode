@@ -106,6 +106,7 @@ export const en: Messages = {
 		nodeSearching: 'Looking for other nodes',
 		catchingUp: 'Catching up',
 		connected: (n) => `${n} connected`,
+		snapshotText: 'Loading the newest state instead of all blocks. Every part of it is checked.',
 		catchingUpText: 'You can send once this node has caught up.',
 		latest: 'Latest transactions',
 		empty: 'Your wallet is empty',
@@ -307,7 +308,13 @@ export const en: Messages = {
 		requestAmount: 'Requested amount',
 		note: 'Only for KISI on the test network. Other coins sent here are lost.'
 	},
-	history: { title: 'History', in: 'Received', out: 'Sent', empty: 'No transactions yet.' },
+	history: {
+		title: 'History',
+		in: 'Received',
+		out: 'Sent',
+		empty: 'No transactions yet.',
+		knownFrom: (day) => `This device only knows what has happened since ${day}. Your balance is complete.`
+	},
 	map: {
 		title: 'Node map',
 		count: (n) => `${plural(n, 'node')} on the map`,

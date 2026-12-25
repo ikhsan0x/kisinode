@@ -4,9 +4,11 @@
 //! implementation detail, so storage backends deal with plain bytes.
 
 mod memory;
+mod snapshot;
 mod tree;
 
 pub use memory::MemoryStore;
+pub use snapshot::{Entry, Outline, Subtree, rebuild};
 pub(crate) use tree::{State, StateKey, commit_genesis};
 
 use borsh::{BorshDeserialize, BorshSerialize};
