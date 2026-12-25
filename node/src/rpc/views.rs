@@ -1,16 +1,19 @@
 //! Blocks, transactions and logs in the format of Ethereum.
 
 use kisi_chain::{
+    OwnStakes, Stakes,
     explorer::{gas_price, receiver},
     hex,
 };
 use kisi_core::{
-    Action, Address, Amount, TransactionBody,
+    Action, Address, Amount, Genesis, TransactionBody,
     block::{BLOCK_OVERHEAD, Block, Header},
     crypto::Hash,
     evm::{Log, Outcome, keccak},
 };
 use serde_json::{Value, json};
+
+use crate::Node;
 
 /// Hash of an empty list of uncles, which some tools insist on.
 const NO_UNCLES: &str = "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347";
@@ -29,6 +32,54 @@ pub fn address(address: Address) -> Value {
 
 fn units(amount: Amount) -> Value {
     quantity(amount.units())
+}
+
+/// These have no equivalent on Ethereum. Times are in Unix seconds.
+pub fn stakes(stakes: &Stakes, node: &Node) -> Value {
+    let time = |slot| quantity(node.genesis().slot_time(slot));
+    let validators = stakes.validators.iter().map(|validator| {
+        json!({
+            "address": address(validator.address),
+            "name": validator.address.to_string(),
+            "stake": units(validator.stake),
+            "commissionPercent": validator.commission,
+            "votesPercent": f64::from(validator.votes) / 100.0,
+            "isPresent": validator.is_present,
+        })
+    });
+    json!({
+        "period": quantity(stakes.period),
+        "periodSeconds": quantity(stakes.period_slots * node.genesis().rules.slot_seconds),
+        "nextPeriod": time(stakes.next_period),
+        "unbondingPeriods": quantity(stakes.unbonding_periods),
+        "rewardsFrom": stakes.rewards_from.map(time),
+        "emitted": units(stakes.emitted),
+        "dailyRewards": units(stakes.daily_rewards),
+        "minStake": units(stakes.min_stake),
+        "minTotalStake": units(stakes.min_total_stake),
+        "validators": validators.collect::<Vec<_>>(),
+    })
+}
+
+pub fn own_stakes(own: &OwnStakes, genesis: &Genesis) -> Value {
+    let delegations = own.delegations.iter().map(|(validator, amount)| {
+        json!({
+            "validator": address(*validator),
+            "amount": units(*amount),
+        })
+    });
+    let unbonding = own.unbonding.iter().map(|entry| {
+        json!({
+            "validator": address(entry.validator),
+            "amount": units(entry.amount),
+            "readyAt": entry.ready.map(|slot| quantity(genesis.slot_time(slot))),
+        })
+    });
+    json!({
+        "delegated": units(own.delegated()),
+        "delegations": delegations.collect::<Vec<_>>(),
+        "unbonding": unbonding.collect::<Vec<_>>(),
+    })
 }
 
 /// `block` is missing for block 0. With `full`, transactions are more than their

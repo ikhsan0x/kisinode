@@ -198,6 +198,8 @@ fn decide(
 struct Log {
     height: u64,
     outdated: bool,
+    voting: bool,
+    listening: bool,
 }
 
 impl Log {
@@ -205,6 +207,8 @@ impl Log {
         Self {
             height: node.tip().height,
             outdated: false,
+            voting: node.is_validator(),
+            listening: false,
         }
     }
 
@@ -214,6 +218,26 @@ impl Log {
         if tip.height > self.height && !behind {
             println!("Blok {} final: {}", tip.height, hex(&tip.id()));
             self.height = tip.height;
+        }
+        // While it catches up, others are elected in every block or so
+        if node.is_validator() != self.voting && !behind {
+            self.voting = !self.voting;
+            println!(
+                "Node ini sekarang {} validator yang aktif.",
+                if self.voting { "salah satu" } else { "bukan" }
+            );
+        }
+        if node.is_listening() != self.listening && !behind {
+            self.listening = !self.listening;
+            println!(
+                "{}",
+                if self.listening {
+                    "Folder data ini baru, jadi node mendengarkan dulu selama satu setengah jam. \
+                 Kalau mesin lain masih memakai wallet ini, keduanya bisa didenda."
+                } else {
+                    "Selesai mendengarkan. Node ini mulai memberi suara."
+                }
+            );
         }
         if node.is_outdated() && !self.outdated {
             println!("PERBARUI PROGRAM INI: jaringan memakai aturan baru yang belum dikenalnya.");

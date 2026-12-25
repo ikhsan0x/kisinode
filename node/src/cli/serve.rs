@@ -190,7 +190,8 @@ pub fn run(
         if node.is_validator() {
             println!("Node ini salah satu dari {total} validator.");
         } else {
-            println!("Wallet ini bukan validator di jaringan ini, jadi node hanya mengikuti.");
+            println!("Wallet ini belum memberi suara. Node hanya mengikuti dulu.");
+            println!("Untuk menjadi validator: kisinode stake daftar --help");
         }
     } else {
         println!("Tanpa wallet validator, node ini hanya mengikuti {total} validator.");

@@ -119,6 +119,14 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             gas.map(quantity).map_err(|outcome| reverted(&outcome))
         }
         "kisi_prepareTransaction" => prepare(node, params),
+        "kisi_getValidators" => {
+            let stakes = node.stakes()?;
+            Ok(stakes.map(|stakes| views::stakes(&stakes, node)).into())
+        }
+        "kisi_getStaker" => {
+            let own = node.stakes_of(params.address(0)?)?;
+            Ok(views::own_stakes(&own, node.genesis()))
+        }
 
         "eth_getBlockByNumber" | "eth_getBlockByHash" => {
             let full = params.0[1].as_bool().unwrap_or(false);

@@ -177,6 +177,105 @@ fn four_validators_go_on_without_one() {
     assert!(send(&running[0]).contains("masuk blok 5"));
 }
 
+/// The whole way of a validator, with nothing but the commands from the guide.
+#[test]
+fn stake_makes_validators() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let names = ["v0", "v1", "v2", "v3"];
+    let mut keys = Vec::new();
+    let mut addresses = Vec::new();
+    for name in ["v0", "v1", "v2", "v3", "v4"] {
+        let wallet = format!("{name}.kisi");
+        let created = succeed(dir, &["wallet", "create", &wallet]);
+        addresses.push(after(&created, "Alamat:").to_owned());
+        keys.push(succeed(dir, &["wallet", "key", &wallet]).trim().to_owned());
+    }
+    let mut init = vec!["init", "v0", "--slot-seconds", "1", "--wallet", "v0.kisi"];
+    for key in &keys[1..4] {
+        init.extend(["--validator", key]);
+    }
+    succeed(dir, &init);
+    let upgrades = r#"[{"slot": 2, "staking": {
+        "period_slots": 8, "max_validators": 5, "min_stake": "1000",
+        "unbonding_periods": 1, "min_total_stake": "100000", "min_validators": 4,
+        "faucet": null
+    }}]"#;
+    let genesis = std::fs::read(dir.join("v0/genesis.json")).unwrap();
+    for name in ["v0", "v1", "v2", "v3", "v4"] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        std::fs::write(dir.join(name).join("genesis.json"), &genesis).unwrap();
+        std::fs::write(dir.join(name).join("upgrades.json"), upgrades).unwrap();
+    }
+    let (mut running, mut peers): (Vec<Running>, Vec<String>) = (Vec::new(), Vec::new());
+    let start = |name: &str, peers: &[String]| {
+        let wallet = format!("{name}.kisi");
+        let mut args = vec![name, "--wallet", &wallet, "--p2p", "127.0.0.1:0"];
+        for peer in peers {
+            args.extend(["--peer", peer]);
+        }
+        Running::start_with(dir, &args)
+    };
+    for name in names {
+        let node = start(name, &peers);
+        peers.push(node.p2p.clone());
+        running.push(node);
+    }
+    wait_until("connected", || {
+        running.iter().all(|node| node.status().peers == 3)
+    });
+    let url = running[0].url.clone();
+    let stake = |args: &[&str]| succeed(dir, &[&["stake"], args, &["--node", &url]].concat());
+    wait_until("the upgrade", || {
+        let args = ["wallet", "send", "v0.kisi", &addresses[4], "3000"];
+        succeed(dir, &[&args[..], &["--node", &url]].concat());
+        let args = ["stake", "lihat", "--node", &url];
+        kisinode(dir, &args).output().unwrap().status.success()
+    });
+    assert!(stake(&["lihat"]).contains("setelah stake mencapai 100000 KISI"));
+
+    let mut delegate = vec!["titip", "v0.kisi", "400000"];
+    delegate.extend(addresses[..4].iter().map(String::as_str));
+    assert!(stake(&delegate).contains("100000 KISI ke"));
+    let active = |count: usize| stake(&["lihat"]).matches("% suara").count() == count;
+    let every = Duration::from_millis(300);
+    let patiently = |what: &str, done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+            std::thread::sleep(every);
+        }
+    };
+    patiently("the first election", &|| {
+        stake(&["lihat"]).contains("KISI per hari")
+    });
+    assert!(active(4));
+
+    // Somebody else joins, with a share of the rewards for the others
+    let refused = |args: &[&str]| fail(dir, &[&["stake"], args, &["--node", &url]].concat());
+    assert!(refused(&["daftar", "v4.kisi", "9999"]).contains("Saldo tidak cukup"));
+    let registered = stake(&["daftar", "v4.kisi", "2000", "--komisi", "7"]);
+    assert!(registered.contains("Biaya pendaftaran: 10 KISI"));
+    let fifth = start("v4", &peers);
+    patiently("the second election", &|| active(5));
+    assert!(stake(&["lihat"]).contains("komisi 7%"));
+    wait_until("it votes", || fifth.status().is_validator);
+
+    // Rewards arrive, and money can come back
+    let own = || stake(&["lihat", &addresses[4]]);
+    patiently("a reward", &|| {
+        let shown = own();
+        let amount = after(&shown, "Dititipkan:").trim_end_matches(" KISI");
+        amount.parse::<f64>().unwrap() > 2000.0
+    });
+    stake(&["tarik", "v4.kisi", &addresses[4], "--jumlah", "500"]);
+    assert!(own().contains("Ditarik: "));
+    assert!(refused(&["ambil", "v4.kisi"]).contains("Belum ada penarikan"));
+    patiently("the withdrawal", &|| own().contains("sudah bisa diambil"));
+    stake(&["ambil", "v4.kisi"]);
+    assert!(!own().contains("Ditarik"));
+}
+
 #[test]
 fn accounts_move_to_a_new_network() {
     let dir = tempfile::tempdir().unwrap();

@@ -12,6 +12,7 @@ mod mempool;
 mod node;
 mod recent;
 mod round;
+mod stakes;
 mod token;
 mod transfer;
 mod view;
@@ -32,6 +33,7 @@ pub use mempool::{Pending, PoolError};
 pub use node::{Node, SubmitError};
 pub use recent::{Changes, OwnTransaction, RecentStore, mentions};
 pub use round::Fault;
+pub use stakes::{OwnStakes, OwnUnbonding, StakedValidator, Stakes};
 pub use token::{Token, TokenTransfer};
 pub use transfer::{
     Fee, Position, revert_reason, sign, suggested_fee, transaction_len, transfer, transfer_gas,

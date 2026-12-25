@@ -2,6 +2,7 @@ mod bench;
 mod contract;
 mod export;
 mod serve;
+mod stake;
 mod wallet;
 
 use std::{net::SocketAddr, path::PathBuf};
@@ -58,6 +59,9 @@ enum Command {
     /// Memasang, menjalankan, dan membaca smart contract.
     #[command(subcommand)]
     Contract(contract::Command),
+    /// Menitipkan KISI ke validator, atau menjadi validator.
+    #[command(subcommand)]
+    Stake(stake::Command),
     /// Mengelola wallet.
     #[command(subcommand)]
     Wallet(wallet::Command),
@@ -127,6 +131,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Export { dir } => export::run(&dir),
         Command::Bench(options) => bench::run(&options),
         Command::Contract(command) => contract::run(command),
+        Command::Stake(command) => stake::run(command),
         Command::Wallet(command) => wallet::run(command),
     }
 }
