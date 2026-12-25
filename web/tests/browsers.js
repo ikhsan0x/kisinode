@@ -637,7 +637,7 @@ async function checkSnapshot(browser) {
 		await lama.balance('7');
 		await lama.open('history');
 		await lama.page.getByText('+7 KISI').waitFor();
-		assert.equal(await lama.page.getByText('This device only knows').count(), 0);
+		assert.equal(await lama.page.getByText('Older transactions are not on this device').count(), 0);
 		const before = Number(await ask('eth_blockNumber'));
 		await lama.page.goto('about:blank');
 
@@ -662,7 +662,7 @@ async function checkSnapshot(browser) {
 		assert.ok((await heights(baru)) > base);
 		await baru.open('history');
 		await baru.page.getByText('+3 KISI').waitFor();
-		await baru.page.getByText('This device only knows what has happened since').waitFor();
+		await baru.page.getByText('Older transactions are not on this device').waitFor();
 		const more = baru.page.getByRole('link', { name: 'View on KisiScan' });
 		assert.equal(await more.getAttribute('href'), `${explorer}/address/${baru.address}`);
 		await baru.picture('history-from-snapshot');
@@ -679,7 +679,7 @@ async function checkSnapshot(browser) {
 		assert.ok((await heights(lama)) > before + 1);
 		await lama.open('history');
 		await lama.page.getByText('+7 KISI').waitFor();
-		await lama.page.getByText('This device only knows what has happened since').waitFor();
+		await lama.page.getByText('Older transactions are not on this device').waitFor();
 		await lama.home();
 		await lama.send(baru.address, '2');
 		await baru.balance('3.9987');

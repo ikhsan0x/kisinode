@@ -313,7 +313,7 @@ export const en: Messages = {
 		in: 'Received',
 		out: 'Sent',
 		empty: 'No transactions yet.',
-		knownFrom: (day) => `This device only knows what has happened since ${day}. Your balance is complete.`
+		knownFrom: (day) => `Older transactions are not on this device. Its history starts here: ${day}. Your balance is complete.`
 	},
 	map: {
 		title: 'Node map',

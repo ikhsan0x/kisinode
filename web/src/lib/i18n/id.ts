@@ -310,7 +310,7 @@ export const id = {
 		in: 'Masuk',
 		out: 'Keluar',
 		empty: 'Belum ada transaksi.',
-		knownFrom: (day: string) => `Perangkat ini hanya tahu yang terjadi sejak ${day}. Saldo Anda tetap lengkap.`
+		knownFrom: (day: string) => `Transaksi yang lebih lama tidak ada di perangkat ini. Riwayatnya mulai dari sini: ${day}. Saldo Anda tetap lengkap.`
 	},
 	map: {
 		title: 'Peta node',
