@@ -1811,6 +1811,20 @@ fn a_node_refuses_what_no_block_would_take() {
     body.gas_limit = 200_000;
     let small = Transaction::sign_in_session(body, &keys, 0).unwrap();
     network.members[0].node.submit(small.clone()).unwrap();
+    // Whoever changes the key may have lost the device with the session
+    let mut body = transfer(3, 2, 0).body;
+    let next = Account::new(&phrase, 3, 1);
+    body.action = Action::RotateKey {
+        new_key: next.public_key(),
+    };
+    network.submit(0, owner.sign(body, false, &[0; 32]));
+    let mut body = transfer(3, 3, 0).body;
+    body.gas_limit = 200_000;
+    let late = Transaction::sign_in_session(body, &keys, 0).unwrap();
+    let error = refused(&mut network, late);
+    let over = Invalid::Session(SessionError::NotOpen);
+    assert!(matches!(error, SubmitError::Invalid(error) if error == over));
+
     // Nobody hears of it, because the others are gone
     for member in 1..4 {
         network.cut(0, member);
@@ -1821,7 +1835,6 @@ fn a_node_refuses_what_no_block_would_take() {
     (1..4).for_each(|other| network.connect(0, other));
     network.run(6_000);
     let error = refused(&mut network, small);
-    let over = Invalid::Session(SessionError::NotOpen);
     assert!(matches!(error, SubmitError::Invalid(error) if error == over));
 }
 
