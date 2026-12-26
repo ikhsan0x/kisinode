@@ -13,6 +13,8 @@ pub struct SharedNode(Arc<Shared>);
 
 struct Shared {
     node: Mutex<Node>,
+    /// See [`SharedNode::one_at_a_time`].
+    slow: Mutex<()>,
     peers: AtomicUsize,
     syncing: AtomicBool,
     /// Height of the newest block, and how many transactions wait.
@@ -23,6 +25,7 @@ impl SharedNode {
     pub fn new(node: Node) -> Self {
         Self(Arc::new(Shared {
             node: Mutex::new(node),
+            slow: Mutex::new(()),
             peers: AtomicUsize::new(0),
             syncing: AtomicBool::new(false),
             changes: watch::Sender::default(),
@@ -35,6 +38,20 @@ impl SharedNode {
         // Going on could produce invalid blocks, so stop instead
         let node = self.0.node.lock();
         node.expect("the node crashed in another thread")
+    }
+
+    /// Held while a request runs contracts without the lock of the node. Only one
+    /// does at a time, so that such requests leave the other processors to the blocks.
+    pub(crate) fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
+        // Nothing is behind it that a panic could leave half done
+        let slow = self.0.slow.lock();
+        slow.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether nobody has the turn of [`SharedNode::one_at_a_time`] right now.
+    #[cfg(test)]
+    pub(crate) fn try_turn(&self) -> bool {
+        self.0.slow.try_lock().is_ok()
     }
 
     /// Number of connected nodes.

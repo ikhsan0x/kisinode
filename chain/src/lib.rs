@@ -96,6 +96,19 @@ pub trait Storage: StateStore {
     ) -> Result<()>;
     /// Drops state that only versions before `oldest` need, except for snapshots.
     fn prune_state(&mut self, oldest: u64) -> Result<()>;
+    /// [`Storage::append`] and, if `oldest` is given, [`Storage::prune_state`]. A
+    /// storage with transactions should do both in one, which waits for the disk only
+    /// once.
+    fn append_and_prune(
+        &mut self,
+        block: &Block,
+        certificate: Option<&Certificate>,
+        result: BlockResult,
+        oldest: Option<u64>,
+    ) -> Result<()> {
+        self.append(block, certificate, result)?;
+        oldest.map_or(Ok(()), |oldest| self.prune_state(oldest))
+    }
 
     /// Blocks whose whole state is kept for new nodes, oldest first.
     fn snapshots(&self) -> Result<Vec<u64>>;

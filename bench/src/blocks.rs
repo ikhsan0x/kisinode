@@ -125,8 +125,12 @@ pub struct BlockTimes {
     /// programs can only make it slower.
     pub check_ms: f64,
     pub check_median_ms: f64,
-    /// Handing the result to the storage. In a browser, that is only its memory.
+    /// Handing the result to the storage, and deleting the versions that nobody needs
+    /// any more. In a browser, that is only its memory. The median of all rounds.
     pub store_ms: f64,
+    /// The two votes that a validator saves before it stores a block. The second one
+    /// holds the whole block. The median of all rounds.
+    pub votes_ms: f64,
     /// Bytes that have to be written for the state, tree included.
     pub state_bytes: u64,
     /// Records that hold those bytes.
@@ -163,6 +167,8 @@ pub struct Blocks<S> {
     is_ready: bool,
     /// Called after every measured block, for a caller that keeps the data elsewhere.
     pub after_round: Box<dyn FnMut(&mut S)>,
+    /// See `keep_history`.
+    history: u64,
 }
 
 impl<S: Storage> Blocks<S> {
@@ -210,6 +216,7 @@ impl<S: Storage> Blocks<S> {
             filled: Address::from_bytes([0; 20]),
             is_ready: false,
             after_round: Box::new(|_| ()),
+            history: 0,
         };
         blocks.fill()?;
         ensure!(blocks.tip.slot < EXTENDED, "there were too many blocks");
@@ -219,6 +226,14 @@ impl<S: Storage> Blocks<S> {
 
     pub fn store_mut(&mut self) -> &mut S {
         &mut self.store
+    }
+
+    /// Keeps the old versions of this many blocks before they are deleted, as a node
+    /// does for [`Storage::KEPT_STATES`] blocks. So every measured block deletes what
+    /// a block of the same kind left long ago, and not what was written a moment
+    /// before. Takes this many blocks more for every kind of work.
+    pub fn keep_history(&mut self, blocks: u64) {
+        self.history = blocks;
     }
 
     fn next_slot(&self) -> u64 {
@@ -241,17 +256,30 @@ impl<S: Storage> Blocks<S> {
             _ => Some(self.deploy(&code(work))?),
         };
         let input = input(work);
+        if self.history > 0 {
+            self.store.prune_state(self.tip.height)?;
+            // Clearing needs full slots, so changing them comes before
+            let before = match work {
+                Work::ClearSlot => Work::ChangeSlot,
+                work => work,
+            };
+            let input = self::input(before);
+            for _ in 0..self.history {
+                let txs = self.txs(before, contract, gas, &input)?;
+                self.add(txs)?;
+            }
+        }
         let started = now_ms();
         let mut checks = Vec::new();
         let mut best: Option<BlockTimes> = None;
-        while checks.len() < MIN_ROUNDS
-            || (now_ms() - started < budget_ms && checks.len() < MAX_ROUNDS)
-        {
-            let txs = match contract {
-                Some(contract) => self.calls(contract, work, gas, &input),
-                None if work == Work::SessionPayments => self.session_payments()?,
-                None => self.transfers(),
-            };
+        let (mut stores, mut votes) = (Vec::new(), Vec::new());
+        // Every slot can be cleared only once
+        let most = match work {
+            Work::ClearSlot => ((SLOTS * 9_000 / gas.max(1)) as usize).min(MAX_ROUNDS),
+            _ => MAX_ROUNDS,
+        };
+        while checks.len() < MIN_ROUNDS || (now_ms() - started < budget_ms && checks.len() < most) {
+            let txs = self.txs(work, contract, gas, &input)?;
             let count = txs.len();
             let slot = self.next_slot();
             let new = build_block(&self.spec, &self.tip, &self.store, slot, txs)?;
@@ -292,13 +320,21 @@ impl<S: Storage> Blocks<S> {
             let result_bytes = borsh::to_vec(&result.outcomes)?.len() as u64;
             let gas = result.outcomes.iter().map(|o| o.receipt.gas_used).sum();
 
+            // As long as a real vote on a block, and then one with the block it locks on
+            let ballot = borsh::to_vec(&block)?;
             let before = now_ms();
-            self.store.append(&block, None, result)?;
-            let store_ms = now_ms() - before;
+            self.store.save_ballot(&ballot[..ballot.len().min(200)])?;
+            self.store.save_ballot(&ballot)?;
+            votes.push(now_ms() - before);
+
+            let oldest = block.header.height.saturating_sub(self.history);
+            let before = now_ms();
+            // Old states would pile up, which no real node does
+            self.store
+                .append_and_prune(&block, None, result, Some(oldest))?;
+            stores.push(now_ms() - before);
             self.tip = block.header;
             self.nonce += count as u64;
-            // Old states would pile up, which no real node does
-            self.store.prune_state(self.tip.height)?;
             (self.after_round)(&mut self.store);
 
             checks.push(check_ms);
@@ -308,7 +344,8 @@ impl<S: Storage> Blocks<S> {
                     gas,
                     check_ms,
                     check_median_ms: 0.0,
-                    store_ms,
+                    store_ms: 0.0,
+                    votes_ms: 0.0,
                     state_bytes,
                     state_entries,
                     growth_bytes,
@@ -317,11 +354,31 @@ impl<S: Storage> Blocks<S> {
                 });
             }
         }
-        checks.sort_by(f64::total_cmp);
+        let median = |times: &mut Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            times[times.len() / 2]
+        };
         let mut best = best.context("no round has run")?;
-        best.check_median_ms = checks[checks.len() / 2];
+        best.check_median_ms = median(&mut checks);
+        best.store_ms = median(&mut stores);
+        best.votes_ms = median(&mut votes);
         best.rounds = checks.len();
         Ok(best)
+    }
+
+    /// The transactions of one block of this kind.
+    fn txs(
+        &mut self,
+        work: Work,
+        contract: Option<Address>,
+        gas: u64,
+        input: &[u8],
+    ) -> Result<Vec<Transaction>> {
+        Ok(match contract {
+            Some(contract) => self.calls(contract, work, gas, input),
+            None if work == Work::SessionPayments => self.session_payments()?,
+            None => self.transfers(),
+        })
     }
 
     fn sign(&self, nonce: u64, gas_limit: u64, action: Action) -> Transaction {

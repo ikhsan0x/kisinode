@@ -75,19 +75,101 @@ pub fn call(shared: &SharedNode, filters: &Filters, method: &str, params: &Value
         _ => {}
     }
     let syncing = shared.is_syncing();
+    if runs_contracts(method) {
+        return apart(shared, method, &params);
+    }
     let mut node = shared.lock();
     if method == "kisi_sendTransaction" {
         let sent = send(&mut node, &params);
         shared.announce(&node);
         return sent;
     }
-    // Reading cannot leave the chain half updated. So a mistake here must not stop
-    // the node, as a panic with the lock would
-    let read = AssertUnwindSafe(|| {
+    guarded(|| {
         let filtered = filters.call(&node, method, &params);
         filtered.unwrap_or_else(|| read(&node, syncing, method, &params))
+    })
+}
+
+/// Reading cannot leave the chain half updated. So a mistake here must not stop the
+/// node, as a panic with the lock would.
+fn guarded<T>(read: impl FnOnce() -> Result<T, RpcError>) -> Result<T, RpcError> {
+    catch_unwind(AssertUnwindSafe(read))
+        .unwrap_or_else(|_| Err(RpcError::new(INTERNAL_ERROR, "internal error")))
+}
+
+/// The methods that can take long, and need nothing of the node but its chain.
+fn runs_contracts(method: &str) -> bool {
+    matches!(
+        method,
+        "eth_call"
+            | "eth_estimateGas"
+            | "eth_createAccessList"
+            | "eth_simulateV1"
+            | "debug_traceCall"
+            | "debug_traceTransaction"
+            | "debug_traceBlockByNumber"
+            | "debug_traceBlockByHash"
+    )
+}
+
+/// Answers without keeping the node from storing blocks and voting: the lock is only
+/// taken to open a view of the chain.
+fn apart(shared: &SharedNode, method: &str, params: &Params<'_>) -> Reply {
+    let _turn = shared.one_at_a_time();
+    let node = shared.lock();
+    // Which signature the estimate counts depends on the waiting transactions
+    let first = method == "eth_estimateGas"
+        && guarded(|| Ok(node.pending(params.action(0)?.0)?.key.is_none()))?;
+    let reader = match node.store().reader()? {
+        Some(store) => node.reader(store)?,
+        // A node in memory, as in tests, has to answer with the lock
+        None => return guarded(|| run(&node, first, method, params)),
+    };
+    drop(node);
+    guarded(|| run(&reader, first, method, params))
+}
+
+/// The methods of [`runs_contracts`]. `first` says whether the sender of
+/// `eth_estimateGas` has no key yet.
+fn run(node: &Node, first: bool, method: &str, params: &Params<'_>) -> Reply {
+    match method {
+        "eth_call" => eth_call(node, params),
+        "eth_estimateGas" => estimate(node, first, params),
+        "eth_createAccessList" => access_list(node, params),
+        "eth_simulateV1" => simulate(node, params),
+        "debug_traceCall" => trace_call(node, params),
+        "debug_traceTransaction" => trace_transaction(node, params),
+        _ => trace_whole_block(node, params),
+    }
+}
+
+fn eth_call(node: &Node, params: &Params<'_>) -> Reply {
+    let header = params.state(node, 1)?;
+    let mut sandbox = sandbox(node, &header, &params.overrides(2)?)?;
+    sandbox.change_block(&params.block_override(3)?);
+    let call = params.simulation(node, 0)?;
+    let outcome = sandbox.run(&call, None).map_err(call_error)?;
+    if outcome.receipt.success {
+        Ok(bytes(&outcome.output))
+    } else {
+        Err(reverted(&outcome))
+    }
+}
+
+/// There is nothing to declare in advance here, and it would not save any gas.
+fn access_list(node: &Node, params: &Params<'_>) -> Reply {
+    let header = params.state(node, 1)?;
+    let mut sandbox = sandbox(node, &header, &params.overrides(2)?)?;
+    let outcome = sandbox.run(&params.simulation(node, 0)?, None);
+    let outcome = outcome.map_err(call_error)?;
+    let mut list = json!({
+        "accessList": [],
+        "gasUsed": quantity(outcome.receipt.gas_used),
     });
-    catch_unwind(read).unwrap_or_else(|_| Err(RpcError::new(INTERNAL_ERROR, "internal error")))
+    if !outcome.receipt.success {
+        list["error"] = reverted(&outcome).message.into();
+    }
+    Ok(list)
 }
 
 fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply {
@@ -131,38 +213,6 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             ))
         }
 
-        "eth_call" => {
-            let header = params.state(node, 1)?;
-            let mut sandbox = sandbox(node, &header, &params.overrides(2)?)?;
-            sandbox.change_block(&params.block_override(3)?);
-            let call = params.simulation(node, 0)?;
-            let outcome = sandbox.run(&call, None).map_err(call_error)?;
-            if outcome.receipt.success {
-                Ok(bytes(&outcome.output))
-            } else {
-                Err(reverted(&outcome))
-            }
-        }
-        "eth_estimateGas" => estimate(node, params),
-        // There is nothing to declare in advance here, and it would not save any gas
-        "eth_createAccessList" => {
-            let header = params.state(node, 1)?;
-            let mut sandbox = sandbox(node, &header, &params.overrides(2)?)?;
-            let outcome = sandbox.run(&params.simulation(node, 0)?, None);
-            let outcome = outcome.map_err(call_error)?;
-            let mut list = json!({
-                "accessList": [],
-                "gasUsed": quantity(outcome.receipt.gas_used),
-            });
-            if !outcome.receipt.success {
-                list["error"] = reverted(&outcome).message.into();
-            }
-            Ok(list)
-        }
-        "eth_simulateV1" => simulate(node, params),
-        "debug_traceCall" => trace_call(node, params),
-        "debug_traceTransaction" => trace_transaction(node, params),
-        "debug_traceBlockByNumber" | "debug_traceBlockByHash" => trace_whole_block(node, params),
         "txpool_status" => Ok(json!({
             "pending": quantity(node.waiting() as u64),
             // Nobody may skip a number, so none waits for an earlier one
@@ -504,9 +554,9 @@ pub fn sandbox<'a>(
     Ok(sandbox)
 }
 
-fn estimate(node: &Node, params: &Params<'_>) -> Reply {
+fn estimate(node: &Node, first: bool, params: &Params<'_>) -> Reply {
     let (sender, action) = params.action(0)?;
-    let witness = params.witness(0, node.pending(sender)?.key.is_none());
+    let witness = params.witness(0, first);
     let changes = params.overrides(2)?;
     let gas = if changes.is_empty() {
         node.gas_for(sender, &action, witness)
@@ -676,4 +726,77 @@ pub fn logs_between(
         }
     }
     Ok(logs)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use kisi_core::{ChainSpec, Upgrade, crypto::SecretKey};
+
+    use super::*;
+
+    fn node(path: &std::path::Path) -> Node {
+        let key = SecretKey::ml_dsa_44(&[1; 32]);
+        let genesis = Genesis {
+            chain_id: 7,
+            start_time: 0,
+            rules: Default::default(),
+            community_pool: Address::from_bytes([0xcc; 20]),
+            validators: vec![key.public_key()],
+            balances: vec![],
+            nonces: vec![],
+        };
+        let upgrades = vec![Upgrade {
+            slot: 1,
+            contracts: true,
+            ..Upgrade::default()
+        }];
+        let spec = ChainSpec::new(genesis, upgrades).unwrap();
+        Node::with_store(spec, Store::open(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_slow_call_does_not_hold_the_node() {
+        let folder = tempfile::tempdir().unwrap();
+        let shared = SharedNode::new(node(&folder.path().join("chain.sqlite")));
+        // Code that jumps back to its start until its gas is used up, many times over
+        let address = format!("0x{}", "11".repeat(20));
+        let call = json!({"to": address});
+        let block = json!({
+            "stateOverrides": {&address: {"code": "0x5b5f56"}},
+            "calls": vec![call; 60],
+        });
+        let params = json!([{"blockStateCalls": [block]}]);
+        let (done, answered) = mpsc::channel();
+        let caller = shared.clone();
+        thread::spawn(move || {
+            let reply = call_of(&caller, "eth_simulateV1", &params);
+            done.send(reply).unwrap();
+        });
+        // Until the call runs, which takes the turn first
+        while shared.try_turn() {
+            thread::yield_now();
+        }
+        let pause = Duration::from_millis(100);
+        thread::sleep(pause);
+        let asked = Instant::now();
+        drop(shared.lock());
+        let waited = asked.elapsed();
+        answered.recv().unwrap().unwrap();
+        // Had the call kept the lock, both would take as long
+        let rest = asked.elapsed();
+        assert!(
+            waited < rest / 2,
+            "waited {waited:?} of {rest:?} for the lock"
+        );
+    }
+
+    fn call_of(shared: &SharedNode, method: &str, params: &Value) -> Reply {
+        call(shared, &Filters::default(), method, params)
+    }
 }

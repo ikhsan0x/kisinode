@@ -10,7 +10,7 @@ use kisi_core::{
     crypto::{Hash, SecretKey, sha3_256},
     ledger::BlockResult,
     randomness::Random,
-    state::{Entry, StateUpdate},
+    state::{Entry, StateStore, StateUpdate},
 };
 use kisi_net::Chain;
 use kisinode::Store;
@@ -68,6 +68,10 @@ fn update(version: u64, values: Vec<(Hash, Option<Vec<u8>>)>) -> StateUpdate {
 }
 
 fn append(store: &mut impl Storage, update: StateUpdate) {
+    append_and_prune(store, update, None);
+}
+
+fn append_and_prune(store: &mut impl Storage, update: StateUpdate, oldest: Option<u64>) {
     let block = Block {
         header: header(update.version),
         transactions: Vec::new(),
@@ -79,7 +83,9 @@ fn append(store: &mut impl Storage, update: StateUpdate) {
         elected: None,
         accounts: Vec::new(),
     };
-    store.append(&block, None, result).unwrap();
+    store
+        .append_and_prune(&block, None, result, oldest)
+        .unwrap();
 }
 
 fn all_entries(store: &impl Storage, height: u64) -> Vec<Entry> {
@@ -129,9 +135,15 @@ fn check<S: Storage>(store: &mut S, count: impl Fn(&mut S) -> usize, seed: u64) 
         .unwrap();
     states.push(state.clone());
     let mut snapshots: Vec<u64> = Vec::new();
-    for height in 1..120 {
+    for height in 1..120u64 {
         let changes = change(&mut dice, &mut state);
-        append(store, update(height, changes));
+        let oldest = height.saturating_sub(KEPT_STATES);
+        // Sometimes several blocks at once
+        let prunes = height > KEPT_STATES && dice.roll(3) > 0;
+        // Together with the block or on its own
+        let together = dice.roll(2) == 0;
+        let with_the_block = (prunes && together).then_some(oldest);
+        append_and_prune(store, update(height, changes), with_the_block);
         states.push(state.clone());
         if dice.roll(4) == 0 {
             // Not always the newest one, as after an update of the program
@@ -143,9 +155,7 @@ fn check<S: Storage>(store: &mut S, count: impl Fn(&mut S) -> usize, seed: u64) 
                 snapshots.drain(..old);
             }
         }
-        let oldest = height.saturating_sub(KEPT_STATES);
-        // Sometimes several blocks at once
-        if height > KEPT_STATES && dice.roll(3) > 0 {
+        if prunes && !together {
             store.prune_state(oldest).unwrap();
         }
         assert_eq!(store.snapshots().unwrap(), snapshots, "{what}");
@@ -245,6 +255,29 @@ fn browsers_keep_what_snapshots_need() {
         };
         check(&mut store, count, seed);
     }
+}
+
+#[test]
+fn a_reader_sees_one_moment() {
+    assert!(Store::in_memory().unwrap().reader().unwrap().is_none());
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&folder.path().join("chain.sqlite")).unwrap();
+    let value = |number: u8| vec![(key(0), Some(vec![number]))];
+    store
+        .append_genesis(&header(0), update(0, value(0)))
+        .unwrap();
+    append(&mut store, update(1, value(1)));
+    let reader = store.reader().unwrap().unwrap();
+    // The writer neither waits for the reader nor changes what it sees
+    for height in 2..50 {
+        append_and_prune(&mut store, update(height, value(2)), Some(height));
+    }
+    assert_eq!(reader.tip().unwrap(), Some(header(1)));
+    assert_eq!(reader.value(&key(0), 1).unwrap(), Some(vec![1]));
+    assert_eq!(reader.value(&key(0), 0).unwrap(), Some(vec![0]));
+    assert_eq!(store.value(&key(0), 1).unwrap(), None);
+    let later = store.reader().unwrap().unwrap();
+    assert_eq!(later.tip().unwrap(), Some(header(49)));
 }
 
 /// Nobody else may stop a node by asking for something that is damaged.

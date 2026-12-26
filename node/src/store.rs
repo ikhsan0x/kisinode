@@ -12,8 +12,8 @@ use kisi_core::{
     state::{Account, Entry, StateStore, StateUpdate},
 };
 use rusqlite::{
-    Connection, OptionalExtension, Transaction as SqlTransaction, params, params_from_iter,
-    types::Value,
+    Connection, OpenFlags, OptionalExtension, Transaction as SqlTransaction, params,
+    params_from_iter, types::Value,
 };
 
 const SCHEMA_VERSION: i64 = 2;
@@ -161,6 +161,21 @@ impl Store {
         }
         db.execute_batch(&format!("BEGIN; {NEWER_SCHEMA} COMMIT;"))?;
         Ok(Self { db })
+    }
+
+    /// Another connection, which only reads, and shows the chain as it is at this
+    /// moment, whatever is stored or deleted afterwards. `None` for a database in
+    /// memory, which has nothing to share.
+    pub fn reader(&self) -> Result<Option<Store>> {
+        let Some(path) = self.db.path().filter(|path| !path.is_empty()) else {
+            return Ok(None);
+        };
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(path, flags)?;
+        // Lasts as long as the connection. SQLite only settles on a state of the
+        // file with the first read
+        db.execute_batch("BEGIN; SELECT count(*) FROM base;")?;
+        Ok(Some(Store { db }))
     }
 
     pub fn height_of(&self, block: &Hash) -> Result<Option<u64>> {
@@ -434,6 +449,16 @@ impl Storage for Store {
         certificate: Option<&Certificate>,
         result: BlockResult,
     ) -> Result<()> {
+        self.append_and_prune(block, certificate, result, None)
+    }
+
+    fn append_and_prune(
+        &mut self,
+        block: &Block,
+        certificate: Option<&Certificate>,
+        result: BlockResult,
+        oldest: Option<u64>,
+    ) -> Result<()> {
         let previous = self.tip()?;
         let tx = self.db.transaction()?;
         insert_block(&tx, &block.header, certificate)?;
@@ -465,63 +490,15 @@ impl Storage for Store {
         }
         insert_accounts(&tx, block.header.height, &result.accounts)?;
         insert_state(&tx, result.update)?;
+        if let Some(oldest) = oldest {
+            delete_old_state(&tx, oldest)?;
+        }
         Ok(tx.commit()?)
     }
 
     fn prune_state(&mut self, oldest: u64) -> Result<()> {
-        let oldest = sql(oldest)?;
         let tx = self.db.transaction()?;
-        tx.execute(
-            "DELETE FROM state_nodes
-             WHERE key IN (SELECT key FROM stale_nodes WHERE version <= ?)",
-            [oldest],
-        )?;
-        // A value was the current one from `old_version` until just before `version`
-        tx.execute(
-            "INSERT INTO kept_values SELECT snapshot, key, old_version FROM (
-                SELECT key, old_version, (
-                    SELECT max(height) FROM snapshots WHERE height >= old_version AND height < version
-                ) AS snapshot
-                FROM stale_values WHERE version <= ? AND old_version < version
-             ) WHERE snapshot IS NOT NULL",
-            [oldest],
-        )?;
-        tx.execute(
-            "DELETE FROM state_values WHERE (key, version) IN (
-                SELECT key, old_version FROM stale_values
-                WHERE version <= ? AND old_version < version AND NOT EXISTS (
-                    SELECT 1 FROM snapshots WHERE height >= old_version AND height < version
-                )
-             )",
-            [oldest],
-        )?;
-        // Without the marker of a deletion, an older value that a snapshot still needs
-        // would seem to be the newest one
-        tx.execute(
-            "INSERT INTO kept_values SELECT snapshot, key, version FROM (
-                SELECT key, version, (
-                    SELECT max(height) FROM snapshots WHERE height < stale.version
-                ) AS snapshot
-                FROM stale_values AS stale
-                WHERE version <= ? AND old_version = version AND EXISTS (
-                    SELECT 1 FROM state_values AS older
-                    WHERE older.key = stale.key AND older.version < stale.version
-                )
-             ) WHERE snapshot IS NOT NULL",
-            [oldest],
-        )?;
-        tx.execute(
-            "DELETE FROM state_values WHERE (key, version) IN (
-                SELECT key, version FROM stale_values AS stale
-                WHERE version <= ? AND old_version = version AND NOT EXISTS (
-                    SELECT 1 FROM state_values AS older
-                    WHERE older.key = stale.key AND older.version < stale.version
-                )
-             )",
-            [oldest],
-        )?;
-        tx.execute("DELETE FROM stale_nodes WHERE version <= ?", [oldest])?;
-        tx.execute("DELETE FROM stale_values WHERE version <= ?", [oldest])?;
+        delete_old_state(&tx, oldest)?;
         Ok(tx.commit()?)
     }
 
@@ -675,6 +652,63 @@ fn insert_accounts(
     for (address, account) in accounts {
         insert.execute(params![height, address.as_bytes(), borsh::to_vec(account)?])?;
     }
+    Ok(())
+}
+
+/// Drops what only versions before `oldest` need, except for snapshots.
+fn delete_old_state(tx: &SqlTransaction<'_>, oldest: u64) -> Result<()> {
+    let oldest = sql(oldest)?;
+    tx.execute(
+        "DELETE FROM state_nodes
+         WHERE key IN (SELECT key FROM stale_nodes WHERE version <= ?)",
+        [oldest],
+    )?;
+    // A value was the current one from `old_version` until just before `version`
+    tx.execute(
+        "INSERT INTO kept_values SELECT snapshot, key, old_version FROM (
+            SELECT key, old_version, (
+                SELECT max(height) FROM snapshots WHERE height >= old_version AND height < version
+            ) AS snapshot
+            FROM stale_values WHERE version <= ? AND old_version < version
+         ) WHERE snapshot IS NOT NULL",
+        [oldest],
+    )?;
+    tx.execute(
+        "DELETE FROM state_values WHERE (key, version) IN (
+            SELECT key, old_version FROM stale_values
+            WHERE version <= ? AND old_version < version AND NOT EXISTS (
+                SELECT 1 FROM snapshots WHERE height >= old_version AND height < version
+            )
+         )",
+        [oldest],
+    )?;
+    // Without the marker of a deletion, an older value that a snapshot still needs
+    // would seem to be the newest one
+    tx.execute(
+        "INSERT INTO kept_values SELECT snapshot, key, version FROM (
+            SELECT key, version, (
+                SELECT max(height) FROM snapshots WHERE height < stale.version
+            ) AS snapshot
+            FROM stale_values AS stale
+            WHERE version <= ? AND old_version = version AND EXISTS (
+                SELECT 1 FROM state_values AS older
+                WHERE older.key = stale.key AND older.version < stale.version
+            )
+         ) WHERE snapshot IS NOT NULL",
+        [oldest],
+    )?;
+    tx.execute(
+        "DELETE FROM state_values WHERE (key, version) IN (
+            SELECT key, version FROM stale_values AS stale
+            WHERE version <= ? AND old_version = version AND NOT EXISTS (
+                SELECT 1 FROM state_values AS older
+                WHERE older.key = stale.key AND older.version < stale.version
+            )
+         )",
+        [oldest],
+    )?;
+    tx.execute("DELETE FROM stale_nodes WHERE version <= ?", [oldest])?;
+    tx.execute("DELETE FROM stale_values WHERE version <= ?", [oldest])?;
     Ok(())
 }
 

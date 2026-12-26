@@ -109,6 +109,27 @@ impl<S: Storage> Node<S> {
         Ok(node)
     }
 
+    /// The chain as it is now, for reading `store`, which has to show it just like
+    /// that. The copy has no waiting transactions and does not vote, so only what
+    /// asks neither may use it. It stays as it is while this node goes on.
+    pub fn reader<R: Storage>(&self, store: R) -> Result<Node<R>> {
+        let validators = validators_after(&self.spec, &self.tip, &store)?;
+        Ok(Node {
+            round: Round::new(validators, None, self.round.slot(), Memory::default()),
+            spec: self.spec.clone(),
+            store,
+            tip: self.tip.clone(),
+            mempool: Mempool::default(),
+            signer: None,
+            claim: None,
+            outbox: Vec::new(),
+            faults: Vec::new(),
+            proofs: Vec::new(),
+            outdated: self.outdated,
+            trust: Trust::default(),
+        })
+    }
+
     pub fn spec(&self) -> &ChainSpec {
         &self.spec
     }
@@ -356,7 +377,10 @@ impl<S: Storage> Node<S> {
         certificate: Option<&Certificate>,
         result: BlockResult,
     ) -> Result<()> {
-        self.store.append(block, certificate, result)?;
+        // Snapshots, which are kept afterwards, only need states that stay anyway
+        let oldest = block.header.height.checked_sub(S::KEPT_STATES);
+        self.store
+            .append_and_prune(block, certificate, result, oldest)?;
         let parent = std::mem::replace(&mut self.tip, block.header.clone());
         self.follow_snapshots(&parent)?;
         let validators = validators_after(&self.spec, &self.tip, &self.store)?;
@@ -364,9 +388,6 @@ impl<S: Storage> Node<S> {
         self.start_round(validators);
         for tx in &block.transactions {
             self.mempool.advance(tx.body.sender, tx.body.nonce + 1);
-        }
-        if let Some(oldest) = self.tip.height.checked_sub(S::KEPT_STATES) {
-            self.store.prune_state(oldest)?;
         }
         Ok(())
     }

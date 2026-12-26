@@ -515,6 +515,7 @@ Nodes in browsers must be able to catch up again if IndexedDB was deleted. That 
 - **KisiScan** (step 7c) is a website of its own with the whole history, verified source code of contracts, and a public API. Its data comes from a full node of its own.
 - **Full node:** a separate program in Rust (`node/`, command `kisinode`) that uses `core/`. It keeps all blocks, and the state of the last 1,000.
 - **Local API:** HTTP and JSON at `127.0.0.1:5474`. Amounts are always strings. JSON-RPC like on Ethereum is at `/rpc`, without a rate limit.
+- **Calls that run contracts** (`eth_call`, `eth_estimateGas`, traces, `eth_simulateV1`) read the chain as it was when they arrived, through a database connection of their own. So a slow one does not hold up blocks and votes. Only one runs at a time, which leaves the other processors to the blocks. See [BENCHMARK.md](BENCHMARK.md#validators-on-servers).
 - `kisinode join` joins the public test network without any preparation, because the genesis and the addresses of the nodes are part of the program (from `web/static/network.json`).
 
 ### Benchmark of the network

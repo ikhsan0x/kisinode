@@ -269,6 +269,69 @@ December 26, 2026, same server and browser. The node now writes each step as one
 - Moving over from the old format happens once. With 1 million entries it took 9 s to read and 11 s to write, and the tab needed 2 GB. The chain of the test network is far smaller. The first opening after it took 2.7 s, because the database had just deleted a million entries.
 - `/bench` now writes what the node writes after each block, with its deletions and sweeps, so its `disk_ms` is not comparable with the tables above. Phones have not been measured again.
 
+## Validators on servers
+
+December 26, 2026, on the same server. Validators use 8-34 MB of memory and 0.002 processor cores while the network is quiet, and that stays so. The question was the worst block, which a validator with 0.1 vCPU cannot check before the votes are due.
+
+### How to measure
+
+```bash
+kisinode speed --cpu --history 20 --only change_slot,clear_slot,hash_short,blake2
+```
+
+- `check`, `store` and `votes` are shown apart. `store` includes deleting the versions that nobody needs any more. `votes` are the two that a validator saves before it stores a block, the second one with the whole block.
+- `--cpu` counts the time of the processor instead of the clock, so other programs disturb less. Waiting for the disk is then left out.
+- `--history N` lets every measured block delete what a block of the same kind wrote `N` blocks before. A node keeps 1,000. This matters: storing changed slots took 81 ms with 3 and 169 ms with 100.
+- To have a tenth of a processor, run it in a control group (as root). With cgroup v2, write `10000 100000` into `cpu.max` of a new group, with v1 write `100000` into `cpu.cfs_period_us` and `10000` into `cpu.cfs_quota_us`. Then write the number of the shell into `cgroup.procs` and start the program from it.
+- Old and new program took turns, 5 rounds each. The tables have medians.
+
+### What changed
+
+- **One transaction per block** instead of two: deleting old versions happens in the transaction that stores the block, which waits for the disk once. `PRAGMA synchronous=FULL` stays.
+- **Calls that run contracts** (`eth_call` and the like) no longer hold the lock of the node while they run, so a slow one does not delay a block or a vote. They read through a second connection, one at a time.
+
+### Results
+
+Milliseconds for a block with 60 million gas, time of the processor, `--history 20`:
+
+| What the block does | Before: check, store, votes | After | Together |
+|---|---|---|---|
+| Changing storage slots | 192, 130, 3 | 188, 119, 2 | 324 → 310 |
+| Clearing storage slots | 215, 154, 4 | 210, 137, 3 | 372 → 348 |
+| Keccak-256 of short texts | 300, 1, 2 | 289, 1, 2 | 302 → 292 |
+| Keccak-256 of long texts | 296, 1, 2 | 288, 1, 2 | 300 → 292 |
+| BLAKE2 | 355, 1, 2 | 355, 1, 2 | 357 → 357 |
+| 180 payments in sessions | 84, 8, 2 | 84, 8, 3 | 96 → 93 |
+| 38 transfers | 8, 3, 2 | 8, 3, 2 | 14 → 14 |
+
+By the clock, storing changed slots went from 182 to 160 ms (the whole block from 373 to 351), and storing cleared slots from 220 to 178 ms (from 437 to 390). Blocks that only compute did not change, and are not meant to.
+
+With 0.1 vCPU, by the clock, `--history 3`:
+
+| What the block does | Before | After |
+|---|---|---|
+| Changing storage slots | 3.1 s | 3.3 s |
+| Clearing storage slots | 3.4 s | 3.6 s |
+| Keccak-256 of short texts | 3.2 s | 3.0 s |
+| BLAKE2 | 3.8 s | 3.6 s |
+| 38 transfers | 0.2 s | 0.1 s |
+
+**Nothing here is beyond the noise**, since the group only runs for 10 ms in every 100. The worst blocks still take 3 seconds or more, so such a validator still votes too late for them.
+
+Memory while idle did not change: 10-11 MB in use, and 71 MB for a moment while the wallet is opened.
+
+### Tried and left out
+
+| What | Result |
+|---|---|
+| SQLite: `cache_size` of 8, 16 and 32 MB, `mmap_size`, `temp_store`, 64 cached statements, cached statements for deleting, checkpoints every 4,000 pages, no second index for old versions | With `--history 20`, at most 12% faster storing, within the spread. With 60, all within 5% for the whole block |
+| A cache of tree nodes in memory, without a limit | Checking changed slots 220 → 197 ms, reading slots 97 → 91, reading accounts 153 → 152. A small cache would gain less, and hashing blocks nothing |
+| Keccak in assembly (`asm-keccak`) | **Slower**: short texts 367 → 550 ms, long texts 400 → 460 |
+| `mimalloc` as allocator | Changed slots 333 → 312 ms, short texts 321 → 358, payments in sessions 96 → 105 |
+| A build for `x86-64-v3` | BLAKE2 355 → 262 ms, ML-DSA 135 → 110, signatures of accounts 138 → 114. Keccak and storage the same. So the worst block stays nearly as slow, for two builds in one image |
+| Optimization guided by a profile | Not tried: the compiler uses LLVM 23, and only the tools of LLVM 18 are installed |
+| Validators without the index for explorers | A block full of events with a topic each stored in 2 instead of 39 ms, but it takes only 45 ms altogether. Transfers and payments the same |
+
 ## Conclusions so far
 
 1. **`opt-level = 3` for all targets.** In WASM, `"z"` is 2.5-3 times slower and saves only 16 KB after gzip.
