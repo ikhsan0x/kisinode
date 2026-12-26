@@ -1,10 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use kisi_consensus::Memory;
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Extended, Genesis, Transaction, TransactionError,
+    Action, Address, Amount, ChainSpec, Extended, Genesis, Transaction,
     block::{Block, Header},
     consensus::Certificate,
-    crypto::{Hash, PublicKey, Signature},
+    crypto::{Hash, PublicKey},
     evm::{CallError, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
     ledger::{
         ApplyError, BlockError, BlockResult, InvalidTransaction, Ledger, Simulation, check_stake,
@@ -234,10 +234,6 @@ impl<S: Storage> Node<S> {
         let slot = self.next_slot();
         let rules = self.spec.rules_at(slot);
         let is_extended = self.spec.extended_at(slot);
-        let is_new = body.action.is_extended() || !matches!(tx.signature, Signature::MlDsa44(_));
-        if is_new && !is_extended {
-            return Err(InvalidTransaction::from(TransactionError::NotSupported).into());
-        }
         let mut gas = required_gas(rules, &body.action, tx.encode().len());
         if is_extended {
             gas += self.ledger().new_account_gas(body.sender, &body.action)?;

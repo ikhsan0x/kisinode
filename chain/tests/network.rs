@@ -15,8 +15,9 @@ use kisi_core::{
     block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, OneTimeKeys, PublicKey, SecretKey, sha3_256},
+    evm::NEW_ACCOUNT_GAS,
     ledger::InvalidTransaction,
-    session::SessionAction,
+    session::{SessionAction, SessionError},
     staking::{StakeAction, StakingRules},
     state::{Entry, Outline},
     wallet::{Account, SeedPhrase},
@@ -1726,6 +1727,102 @@ fn sessions_and_random_numbers_start_while_the_network_runs() {
     let blamed = |reason: &DisconnectReason| matches!(reason, DisconnectReason::Misbehaved(_));
     let mut reasons = network.members.iter().flat_map(|m| &m.disconnects);
     assert!(!reasons.any(blamed));
+}
+
+/// The queue of a node must not hold what no block would take, or its owner waits for
+/// nothing.
+#[test]
+fn a_node_refuses_what_no_block_would_take() {
+    let mut network = Network::with_spec(&spec_with_stakes(4), 78);
+    network.run(6_000);
+    for sender in [1, 2] {
+        network.submit(0, transfer(sender, 0, 0));
+    }
+    let owner = account(3);
+    let keys = OneTimeKeys::new([5; 32], owner.address().as_bytes(), 0);
+    let mut open = transfer(3, 0, 0).body;
+    open.action = Action::Session(SessionAction::Open {
+        root: keys.root(),
+        expires: network.unix() + 60,
+        limit: "5".parse().unwrap(),
+        payments: true,
+        targets: Vec::new(),
+    });
+    network.submit(0, owner.sign(open, true, &[0; 32]));
+    network.run(12_000);
+    let refused = |network: &mut Network, tx| match network.members[0].node.submit(tx) {
+        Ok(_) => panic!("it was accepted"),
+        Err(error) => error,
+    };
+    use InvalidTransaction as Invalid;
+
+    // The receiver has no account yet, which costs more than usual
+    let mut body = transfer(1, 1, 0).body;
+    body.action = Action::Call {
+        to: account(7).address(),
+        value: Amount::from_units(1),
+        input: Vec::new(),
+    };
+    body.gas_limit = 782_700;
+    let required = 782_700 + NEW_ACCOUNT_GAS;
+    let error = refused(&mut network, account(1).sign(body.clone(), false, &[0; 32]));
+    let expected = Invalid::GasLimitTooLow { required };
+    assert!(matches!(error, SubmitError::Invalid(error) if error == expected));
+
+    // More gas than a whole block has
+    let rules = Rules::default();
+    body.action = Action::Create {
+        value: Amount::ZERO,
+        init_code: NOTARY.to_vec(),
+    };
+    body.gas_limit = rules.gas_limit + 1;
+    let error = refused(&mut network, account(1).sign(body, false, &[0; 32]));
+    assert!(matches!(error, SubmitError::TooLargeForBlock));
+
+    // A sponsor cannot promise the same money to several people
+    let phrase = SeedPhrase::from_entropy(&[0; 32]);
+    let sponsor = Account::new(&phrase, 1, 0).into_key();
+    let gift = |sender, nonce| {
+        let mut body = transfer(sender, nonce, 0).body;
+        // 200 KISI at most
+        body.max_fee_per_gas = Amount::from_units(100_000_000_000_000);
+        body.action = Action::Sponsored {
+            sponsor: account(1).address(),
+            steps: vec![Step {
+                to: account(9).address(),
+                value: Amount::ZERO,
+                input: Vec::new(),
+            }],
+        };
+        let tx = account(sender).sign(body, nonce == 0, &[0; 32]);
+        tx.sign_as_sponsor(&sponsor, &[0; 32]).unwrap()
+    };
+    for nonce in 1..5 {
+        network.submit(0, gift(2, nonce));
+    }
+    let poor = Invalid::SponsorCannotPay;
+    for tx in [gift(2, 5), gift(0, 0)] {
+        let error = refused(&mut network, tx);
+        assert!(matches!(error, SubmitError::Invalid(error) if error == poor));
+    }
+
+    // The session is over by now, although nobody has ended it
+    let mut body = transfer(3, 1, 0).body;
+    body.gas_limit = 200_000;
+    let small = Transaction::sign_in_session(body, &keys, 0).unwrap();
+    network.members[0].node.submit(small.clone()).unwrap();
+    // Nobody hears of it, because the others are gone
+    for member in 1..4 {
+        network.cut(0, member);
+    }
+    network.crash(0);
+    network.run(60_000);
+    network.restart(0, &spec_with_stakes(4));
+    (1..4).for_each(|other| network.connect(0, other));
+    network.run(6_000);
+    let error = refused(&mut network, small);
+    let over = Invalid::Session(SessionError::NotOpen);
+    assert!(matches!(error, SubmitError::Invalid(error) if error == over));
 }
 
 /// There are no blocks without transactions, so nothing tells a quiet network that

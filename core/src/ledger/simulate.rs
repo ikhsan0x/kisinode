@@ -1,13 +1,22 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
 use super::{
-    Execution, Reveal,
-    execution::{new_account_gas_of, run_steps},
+    BlockError, Execution, Reveal,
+    execution::{Overlay, Steps, new_account_gas_of, run_steps},
     fees::STEP_GAS,
     required_gas_for, validators_after,
 };
 use crate::{
-    Address, Amount, ChainSpec, Step,
-    block::Header,
-    evm::{self, Call, CallError, MAX_CALL_GAS, Outcome, World},
+    Address, Amount, ChainSpec, Rules, Step,
+    block::{Block, Header},
+    crypto::Hash,
+    evm::{
+        self, Call, CallError, Changes, Code, Environment, MAX_CALL_GAS, Outcome, Trace, Tracer,
+        World,
+    },
     state::StateStore,
 };
 
@@ -36,75 +45,179 @@ pub struct Simulation {
     pub encoded_len: usize,
 }
 
-impl Simulation {
-    /// Runs in a block after `parent` in `slot`. Nothing is written.
-    pub fn run<S: StateStore>(
-        &self,
-        spec: &ChainSpec,
-        parent: &Header,
-        store: &S,
+/// What should be different from the real state while something is tried out.
+#[derive(Clone, Debug, Default)]
+pub struct Override {
+    pub balance: Option<Amount>,
+    pub nonce: Option<u64>,
+    pub code: Option<Vec<u8>>,
+    /// Whether all slots that are not in `storage` are empty.
+    pub is_empty: bool,
+    pub storage: BTreeMap<Hash, Hash>,
+}
+
+/// The same for the block.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BlockOverride {
+    pub height: Option<u64>,
+    pub time: Option<u64>,
+    pub proposer: Option<Address>,
+    pub gas_limit: Option<u64>,
+    pub base_fee: Option<Amount>,
+    pub random: Option<Hash>,
+}
+
+/// A block that will never exist, in which calls are tried out. Nothing is written.
+pub struct Sandbox<'a, S> {
+    execution: Execution<'a, S>,
+    environment: Environment,
+    rules: &'a Rules,
+    changes: Changes,
+    /// Accounts without the slots that they really have.
+    emptied: BTreeSet<Address>,
+}
+
+impl<'a, S: StateStore> Sandbox<'a, S> {
+    /// In a block after `parent` in `slot`.
+    pub fn new(
+        spec: &'a ChainSpec,
+        parent: &'a Header,
+        store: &'a S,
         slot: u64,
-    ) -> Result<Outcome, CallError> {
+    ) -> Result<Self, CallError> {
         let validators = validators_after(spec, parent, store).map_err(CallError::Storage)?;
         let execution = Execution::new(spec, parent, store, slot, validators, Reveal::Unknown)
             .map_err(|error| CallError::Storage(error.into()))?;
-        let account = World::account(&execution, self.sender).map_err(CallError::Storage)?;
-        let init_code_len = self.to.is_none().then_some(self.input.len());
-        let intrinsic_gas = required_gas_for(spec.rules_at(slot), init_code_len, self.encoded_len);
-        if intrinsic_gas > self.gas_limit {
+        let mut environment = execution.environment();
+        // Nobody pays for it
+        environment.base_fee = Amount::ZERO;
+        Ok(Self {
+            execution,
+            environment,
+            rules: spec.rules_at(slot),
+            changes: Changes::default(),
+            emptied: BTreeSet::new(),
+        })
+    }
+
+    pub fn change(&mut self, address: Address, change: &Override) -> anyhow::Result<()> {
+        let mut account = self.world().account(address)?;
+        account.balance = change.balance.unwrap_or(account.balance);
+        account.nonce = change.nonce.unwrap_or(account.nonce);
+        self.changes.accounts.insert(address, account);
+        if let Some(bytes) = &change.code {
+            let hash = evm::keccak(bytes);
+            let bytes = bytes.clone();
+            self.changes
+                .codes
+                .insert(address, Arc::new(Code { hash, bytes }));
+        }
+        if change.is_empty {
+            self.emptied.insert(address);
+            self.changes
+                .storage
+                .retain(|(owner, _), _| *owner != address);
+        }
+        let slots = change.storage.iter();
+        let slots = slots.map(|(slot, value)| ((address, *slot), *value));
+        self.changes.storage.extend(slots);
+        Ok(())
+    }
+
+    pub fn change_block(&mut self, change: &BlockOverride) {
+        let block = &mut self.environment;
+        block.height = change.height.unwrap_or(block.height);
+        block.time = change.time.unwrap_or(block.time);
+        block.proposer = change.proposer.unwrap_or(block.proposer);
+        block.gas_limit = change.gas_limit.unwrap_or(block.gas_limit);
+        block.base_fee = change.base_fee.unwrap_or(block.base_fee);
+        if block.random.is_some() {
+            block.random = change.random.or(block.random);
+        }
+    }
+
+    /// Height and Unix time of the block.
+    pub fn block(&self) -> (u64, u64) {
+        (self.environment.height, self.environment.time)
+    }
+
+    /// Runs a call. The next one sees what it has done.
+    pub fn run(
+        &mut self,
+        call: &Simulation,
+        tracer: Option<&mut Tracer>,
+    ) -> Result<Outcome, CallError> {
+        let (outcome, changes) = self.try_call(call, tracer)?;
+        self.changes.accounts.extend(changes.accounts);
+        self.changes.codes.extend(changes.codes);
+        self.changes.storage.extend(changes.storage);
+        Ok(outcome)
+    }
+
+    fn world(&self) -> Overlay<'_, Execution<'a, S>> {
+        Overlay {
+            world: &self.execution,
+            changes: self.changes.clone(),
+            emptied: self.emptied.clone(),
+        }
+    }
+
+    fn try_call(
+        &self,
+        call: &Simulation,
+        tracer: Option<&mut Tracer>,
+    ) -> Result<(Outcome, Changes), CallError> {
+        let init_code_len = call.to.is_none().then_some(call.input.len());
+        let intrinsic_gas = required_gas_for(self.rules, init_code_len, call.encoded_len);
+        if intrinsic_gas > call.gas_limit {
             return Err(CallError::Rejected("the gas limit is too low".into()));
         }
-        let mut environment = execution.environment();
-        environment.base_fee = Amount::ZERO;
-        if !self.steps.is_empty() {
-            let base = intrinsic_gas + STEP_GAS * self.steps.len() as u64;
-            let ran = run_steps(
-                &execution,
-                &environment,
-                self.sender,
-                &self.steps,
-                self.gas_limit,
-                base,
-                Amount::ZERO,
-            );
-            return ran.map(|(outcome, _)| outcome);
+        let world = self.world();
+        if !call.steps.is_empty() {
+            let batch = Steps {
+                sender: call.sender,
+                steps: &call.steps,
+                limit: call.gas_limit,
+                base: intrinsic_gas + STEP_GAS * call.steps.len() as u64,
+                price: Amount::ZERO,
+            };
+            return run_steps(&world, &self.environment, &batch, tracer);
         }
-        let new_account = match environment.random {
-            Some(_) => new_account_gas_of(&execution, self.sender, self.to, self.value),
+        let new_account = match self.environment.random {
+            Some(_) => new_account_gas_of(&world, call.sender, call.to, call.value),
             None => Ok(0),
         };
+        let account = world.account(call.sender).map_err(CallError::Storage)?;
         let call = Call {
-            sender: self.sender,
+            sender: call.sender,
             nonce: account.nonce,
-            to: self.to,
-            value: self.value,
-            input: &self.input,
-            gas_limit: self.gas_limit,
+            to: call.to,
+            value: call.value,
+            input: &call.input,
+            gas_limit: call.gas_limit,
             gas_price: Amount::ZERO,
             intrinsic_gas,
             intrinsic_state_gas: new_account.map_err(CallError::Storage)?,
             work_limit: MAX_CALL_GAS,
         };
-        evm::run(&execution, &environment, &call).map(|ran| ran.outcome)
+        let ran = evm::run(&world, &self.environment, &call, tracer)?;
+        Ok((ran.outcome, ran.changes))
     }
 
-    /// A gas limit with which the call works, at most 1% above the lowest one. Or
-    /// what happens if it always fails. Ignores the own gas limit.
-    pub fn estimate_gas<S: StateStore>(
+    /// A gas limit with which the call works, at most 1% above the lowest one. Or what
+    /// happens if it always fails. `most` is the highest one to try.
+    pub fn estimate_gas(
         &self,
-        spec: &ChainSpec,
-        parent: &Header,
-        store: &S,
-        slot: u64,
+        call: &Simulation,
+        most: u64,
     ) -> Result<Result<u64, Outcome>, CallError> {
         let try_with = |gas_limit| {
-            let attempt = Self {
+            let attempt = Simulation {
                 gas_limit,
-                ..self.clone()
+                ..call.clone()
             };
-            attempt.run(spec, parent, store, slot)
+            self.try_call(&attempt, None).map(|(outcome, _)| outcome)
         };
-        let most = most_gas(spec, slot);
         let outcome = try_with(most)?;
         if !outcome.receipt.success {
             return Ok(Err(outcome));
@@ -128,4 +241,59 @@ impl Simulation {
         }
         Ok(Ok(high))
     }
+}
+
+impl Simulation {
+    /// Runs in a block after `parent` in `slot`. Nothing is written.
+    pub fn run<S: StateStore>(
+        &self,
+        spec: &ChainSpec,
+        parent: &Header,
+        store: &S,
+        slot: u64,
+    ) -> Result<Outcome, CallError> {
+        Sandbox::new(spec, parent, store, slot)?.run(self, None)
+    }
+
+    /// See [`Sandbox::estimate_gas`]. Ignores the own gas limit.
+    pub fn estimate_gas<S: StateStore>(
+        &self,
+        spec: &ChainSpec,
+        parent: &Header,
+        store: &S,
+        slot: u64,
+    ) -> Result<Result<u64, Outcome>, CallError> {
+        Sandbox::new(spec, parent, store, slot)?.estimate_gas(self, most_gas(spec, slot))
+    }
+}
+
+/// Runs a final block again, to see what its contracts have done. Gives the calls of
+/// every transaction: one, or the steps of a batch, or none if it was a plain transfer.
+/// `None` if there were too many. Leaves out all but the one at `only`, if it is there.
+pub fn trace_block<S: StateStore>(
+    spec: &ChainSpec,
+    parent: &Header,
+    store: &S,
+    block: &Block,
+    only: Option<usize>,
+) -> Result<Vec<Option<Vec<Trace>>>, BlockError> {
+    let header = &block.header;
+    let validators = validators_after(spec, parent, store)?;
+    let reveal = Reveal::Link(header.random.reveal);
+    let mut execution = Execution::new(spec, parent, store, header.slot, validators, reveal)?;
+    let mut traces = Vec::new();
+    for (place, tx) in block.transactions.iter().enumerate() {
+        let is_wanted = only.is_none_or(|only| only == place);
+        execution.tracer = is_wanted.then(Tracer::default);
+        execution
+            .apply(tx)
+            .map_err(|_| BlockError::Storage(anyhow::anyhow!("the block does not fit")))?;
+        if let Some(mut tracer) = execution.tracer.take() {
+            traces.push(tracer.take());
+        }
+        if only == Some(place) {
+            break;
+        }
+    }
+    Ok(traces)
 }

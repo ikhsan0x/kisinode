@@ -8,10 +8,14 @@ use kisi_core::{
     TransactionBody, TransactionError, Upgrade, WRAPPED_KISI,
     block::{Block, Header},
     crypto::{Domain, Hash, OneTimeKeys, SecretKey, sha3_256},
-    evm::{ACCOUNT_SIGNATURE, MAX_CALL_GAS, NEW_ACCOUNT_GAS, Outcome, keccak},
+    evm::{
+        ACCOUNT_SIGNATURE, CallError, CallKind, MAX_CALL_GAS, NEW_ACCOUNT_GAS, Outcome, Trace,
+        Tracer, keccak,
+    },
     ledger::{
-        BlockError, InvalidTransaction, Ledger, Simulation, build_block_with, genesis_block,
-        most_gas, required_gas, validators_after, verify_block,
+        BlockError, BlockOverride, InvalidTransaction, Ledger, Override, Sandbox, Simulation,
+        build_block_with, genesis_block, most_gas, required_gas, trace_block, validators_after,
+        verify_block,
     },
     randomness::Links,
     session::{SessionAction, SessionError, Target},
@@ -890,6 +894,12 @@ fn old_versions_do_not_take_part_in_the_upgrade() {
     // Batches would make no sense without contracts
     let mut upgrades = chain.spec.upgrades().to_vec();
     upgrades[0].contracts = false;
+    assert!(ChainSpec::new(chain.spec.genesis().clone(), upgrades.clone()).is_err());
+    upgrades.push(Upgrade {
+        slot: ACTIVE + 1,
+        contracts: true,
+        ..Upgrade::default()
+    });
     assert!(ChainSpec::new(chain.spec.genesis().clone(), upgrades).is_err());
     for spec in [without.unwrap(), other.unwrap()] {
         let same = |slot| spec.fingerprint(slot) == chain.spec.fingerprint(slot);
@@ -1077,6 +1087,22 @@ fn hashing_costs_twice_as_much() {
     assert_eq!(used(built_in(9), rounds), 2 * 12);
     let one = [word(1), word(1), word(1)].concat();
     assert_eq!(used(built_in(5), [one, vec![3, 4, 5]].concat()), 2 * 500);
+    // Without the last bit of gas, it does not work at all
+    let action = Action::Call {
+        to: built_in(3),
+        value: Amount::ZERO,
+        input: vec![1; 33],
+    };
+    let mut body = chain.body(0, chain.nonce(0), action);
+    body.gas_limit = 21_000
+        + 300
+            * chain
+                .sign(0, body.nonce, body.action.clone())
+                .encode()
+                .len() as u64;
+    body.gas_limit += 2 * (600 + 2 * 120) - 1;
+    let outcome = chain.add(account(0).sign(body, false, &[0; 32]));
+    assert!(!outcome.receipt.success);
     // KECCAK256 of 320 bytes
     let hash = chain.deploy(&unhex("6101405f205000"));
     let action = Action::Call {
@@ -1158,4 +1184,147 @@ fn a_batch_has_no_more_time_than_one_call() {
     // The later steps still run, but only on what the first one has left
     assert!(outcome.receipt.success);
     assert!(outcome.receipt.gas_used <= MAX_CALL_GAS);
+}
+
+/// Whoever looks for a mistake in a contract wants to see all calls inside of it.
+#[test]
+fn traces_show_what_contracts_did() {
+    let mut chain = Chain::new();
+    let deposit = || call("deposit()", &[]);
+    let before = chain.tip.clone();
+    // Pays KISI into WKISI, and asks Multicall3 something that fails inside of it
+    let ask = [
+        &keccak(b"tryAggregate(bool,(address,bytes)[])")[..4],
+        &word(0),
+        &word(64),
+        &word(1),
+        &word(32),
+        &address_word(WRAPPED_KISI),
+        &word(64),
+        &word(4),
+        &[0xde, 0xad, 0xbe, 0xef],
+        &[0; 28],
+    ];
+    let steps = vec![
+        step(WRAPPED_KISI, "2", deposit()),
+        step(MULTICALL, "0", ask.concat()),
+        step(address(2), "1", vec![]),
+    ];
+    let txs = vec![
+        chain.sign(0, 1, chain.pay(address(2), "1")),
+        chain.sign(1, 1, batch(steps.clone())),
+    ];
+    let (block, outcomes) = chain.add_in(ACTIVE + 1, txs);
+    assert!(outcomes[1].receipt.success);
+    let trace = |only| trace_block(&chain.spec, &before, &chain.store, &block, only).unwrap();
+    let all = trace(None);
+    // A payment runs no code
+    assert_eq!(all[0], Some(vec![]));
+    assert_eq!(trace(Some(1)), all[1..]);
+    let calls = all[1].as_ref().unwrap();
+    assert_eq!(calls.len(), 3);
+    let shape = |trace: &Trace| (trace.kind, trace.from, trace.to, trace.value, trace.error);
+    let me = address(1);
+    let plain = CallKind::Call;
+    let expected = (plain, me, Some(WRAPPED_KISI), kisi("2"), None);
+    assert_eq!(shape(&calls[0]), expected);
+    assert_eq!(calls[0].input, deposit());
+    let mut logs = outcomes[1].receipt.logs.clone();
+    assert_eq!(calls[0].logs, [logs.remove(0)]);
+    let zero = Amount::ZERO;
+    assert_eq!(shape(&calls[1]), (plain, me, Some(MULTICALL), zero, None));
+    let inner = &calls[1].calls[0];
+    let failed = Some("execution reverted");
+    let expected = (plain, MULTICALL, Some(WRAPPED_KISI), zero, failed);
+    assert_eq!(shape(inner), expected);
+    assert!(inner.gas_used < inner.gas);
+
+    // Looking at it does not change what happens
+    let mut sandbox = Sandbox::new(&chain.spec, &before, &chain.store, ACTIVE + 1).unwrap();
+    let simulation = Simulation {
+        sender: me,
+        to: Some(me),
+        value: zero,
+        input: vec![],
+        steps,
+        gas_limit: 5_000_000,
+        encoded_len: 0,
+    };
+    let mut tracer = Tracer::default();
+    let watched = sandbox.run(&simulation, Some(&mut tracer)).unwrap();
+    let alone = simulation.run(&chain.spec, &before, &chain.store, ACTIVE + 1);
+    assert_eq!(watched, alone.unwrap());
+    let again = tracer.take().unwrap();
+    assert_eq!(
+        again.iter().map(shape).collect::<Vec<_>>(),
+        calls.iter().map(shape).collect::<Vec<_>>()
+    );
+    assert_eq!(shape(&again[1].calls[0]), shape(inner));
+}
+
+/// What `eth_call` and `eth_simulateV1` do with states that do not exist.
+#[test]
+fn a_sandbox_starts_with_whatever_it_is_told() {
+    let chain = Chain::new();
+    let mut sandbox = Sandbox::new(&chain.spec, &chain.tip, &chain.store, ACTIVE + 9).unwrap();
+    let nobody = Address::from_bytes([0xab; 20]);
+    let try_out = |to, value: &str, input| Simulation {
+        sender: nobody,
+        to: Some(to),
+        value: kisi(value),
+        input,
+        steps: vec![],
+        gas_limit: 5_000_000,
+        encoded_len: 0,
+    };
+    let pay = try_out(WRAPPED_KISI, "2", call("deposit()", &[]));
+    assert!(matches!(
+        sandbox.run(&pay, None),
+        Err(CallError::Rejected(_))
+    ));
+    let rich = Override {
+        balance: Some(kisi("5")),
+        ..Override::default()
+    };
+    sandbox.change(nobody, &rich).unwrap();
+    assert!(sandbox.run(&pay, None).unwrap().receipt.success);
+    // The next call sees what the one before has done
+    let ask = call("balanceOf(address)", &[address_word(nobody)]);
+    let read = |sandbox: &mut Sandbox<'_, _>| {
+        let call = Simulation {
+            sender: nobody,
+            to: Some(WRAPPED_KISI),
+            value: Amount::ZERO,
+            input: ask.clone(),
+            steps: vec![],
+            gas_limit: 5_000_000,
+            encoded_len: 0,
+        };
+        sandbox.run(&call, None).unwrap().output
+    };
+    assert_eq!(read(&mut sandbox), word(kisi("2").units()));
+    let empty = Override {
+        is_empty: true,
+        ..Override::default()
+    };
+    sandbox.change(WRAPPED_KISI, &empty).unwrap();
+    assert_eq!(read(&mut sandbox), word(0));
+
+    // Returns NUMBER, TIMESTAMP and SLOAD(5)
+    let strange = Address::from_bytes([0xcd; 20]);
+    let change = Override {
+        code: Some(unhex("435f524260205260055460405260605ff3")),
+        storage: [(word(5), word(55))].into(),
+        ..Override::default()
+    };
+    sandbox.change(strange, &change).unwrap();
+    sandbox.change_block(&BlockOverride {
+        height: Some(1_000),
+        time: Some(2_000),
+        ..BlockOverride::default()
+    });
+    let answer = sandbox.run(&try_out(strange, "0", vec![]), None).unwrap();
+    assert_eq!(answer.output, [word(1_000), word(2_000), word(55)].concat());
+    // The real state is still the same
+    assert_eq!(chain.balance(nobody), Amount::ZERO);
 }

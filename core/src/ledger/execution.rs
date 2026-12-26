@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use super::{
     BlockError, BlockResult, NO_RESULTS, encode_account, fees::STEP_GAS, next_base_fee, overflow,
@@ -11,7 +14,7 @@ use crate::{
     crypto::{Hash, PublicKey, Signature, tagged_hash},
     evm::{
         self, Call, CallError, Changes, Code, Environment, MAX_CALL_GAS, MAX_INIT_CODE_LEN,
-        MAX_KEPT_OUTPUT, NEW_ACCOUNT_GAS, Outcome, Ran, Receipt, World,
+        MAX_KEPT_OUTPUT, NEW_ACCOUNT_GAS, Outcome, Ran, Receipt, Tracer, World,
     },
     randomness::{Commitment, Commitments, Random},
     session::{SessionError, Sessions},
@@ -176,6 +179,8 @@ pub(super) struct Execution<'a, S> {
     sessions: BTreeMap<Address, Sessions>,
     commitments: BTreeMap<Address, Commitments>,
     outcomes: Vec<Outcome>,
+    /// Only for looking at a block that is final already.
+    pub(super) tracer: Option<Tracer>,
     len: usize,
     gas_used: u64,
     fees: Amount,
@@ -211,6 +216,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             sessions: BTreeMap::new(),
             commitments: BTreeMap::new(),
             outcomes: Vec::new(),
+            tracer: None,
             len: block_overhead(spec.version_at(slot)),
             gas_used: 0,
             fees: Amount::ZERO,
@@ -561,7 +567,10 @@ impl<'a, S: StateStore> Execution<'a, S> {
             intrinsic_state_gas: state_gas,
             work_limit: MAX_CALL_GAS,
         };
-        let ran = evm::run(self, &self.environment(), &call).map_err(|error| match error {
+        let mut tracer = self.tracer.take();
+        let ran = evm::run(self, &self.environment(), &call, tracer.as_mut());
+        self.tracer = tracer;
+        let ran = ran.map_err(|error| match error {
             CallError::Rejected(_) => ApplyError::Invalid(InvalidTransaction::Rejected),
             CallError::Storage(error) => ApplyError::Storage(error),
         })?;
@@ -588,15 +597,16 @@ impl<'a, S: StateStore> Execution<'a, S> {
         let body = &tx.body;
         let base = required_gas(self.rules, &body.action, tx.encode().len());
         let limit = body.gas_limit;
-        let ran = run_steps(
-            self,
-            &self.environment(),
-            body.sender,
+        let batch = Steps {
+            sender: body.sender,
             steps,
             limit,
             base,
             price,
-        );
+        };
+        let mut tracer = self.tracer.take();
+        let ran = run_steps(self, &self.environment(), &batch, tracer.as_mut());
+        self.tracer = tracer;
         let (mut outcome, changes) = ran.map_err(|error| match error {
             CallError::Rejected(_) => ApplyError::Invalid(InvalidTransaction::Rejected),
             CallError::Storage(error) => ApplyError::Storage(error),
@@ -776,17 +786,30 @@ pub(super) fn new_account_gas_of(
     Ok(if creates { NEW_ACCOUNT_GAS } else { 0 })
 }
 
-/// Runs the steps of a batch one after the other. `base` is the gas that it uses
-/// before the first one, as [`required_gas`] tells. Leaves out the fee and the nonce.
+/// The steps of a batch, and what may be used for them.
+pub(super) struct Steps<'a> {
+    pub sender: Address,
+    pub steps: &'a [Step],
+    pub limit: u64,
+    /// Gas that it uses before the first step, as [`required_gas`] tells.
+    pub base: u64,
+    pub price: Amount,
+}
+
+/// Runs the steps of a batch one after the other. Leaves out the fee and the nonce.
 pub(super) fn run_steps(
     world: &impl World,
     environment: &Environment,
-    sender: Address,
-    steps: &[Step],
-    limit: u64,
-    base: u64,
-    price: Amount,
+    batch: &Steps<'_>,
+    mut tracer: Option<&mut Tracer>,
 ) -> Result<(Outcome, Changes), CallError> {
+    let Steps {
+        sender,
+        steps,
+        limit,
+        base,
+        price,
+    } = *batch;
     let storage = |error: anyhow::Error| CallError::Storage(error);
     let steps_gas = STEP_GAS * steps.len() as u64;
     // Each step pays its own share when it starts
@@ -795,6 +818,7 @@ pub(super) fn run_steps(
     let mut overlay = Overlay {
         world,
         changes: Changes::default(),
+        emptied: BTreeSet::new(),
     };
     let nonce = world.account(sender).map_err(storage)?.nonce;
     let mut outcome = Outcome::plain(0);
@@ -835,7 +859,7 @@ pub(super) fn run_steps(
             outcome: ran,
             changes,
             work: worked,
-        } = evm::run(&overlay, environment, &call)?;
+        } = evm::run(&overlay, environment, &call, tracer.as_deref_mut())?;
         overlay.changes.accounts.extend(changes.accounts);
         overlay.changes.codes.extend(changes.codes);
         overlay.changes.storage.extend(changes.storage);
@@ -861,9 +885,11 @@ pub(super) fn run_steps(
 }
 
 /// The ledger as the next step of a batch sees it.
-struct Overlay<'a, W> {
-    world: &'a W,
-    changes: Changes,
+pub(super) struct Overlay<'a, W> {
+    pub world: &'a W,
+    pub changes: Changes,
+    /// Accounts whose slots in `world` do not count.
+    pub emptied: BTreeSet<Address>,
 }
 
 impl<W: World> World for Overlay<'_, W> {
@@ -884,6 +910,7 @@ impl<W: World> World for Overlay<'_, W> {
     fn storage(&self, address: Address, slot: Hash) -> anyhow::Result<Hash> {
         match self.changes.storage.get(&(address, slot)) {
             Some(value) => Ok(*value),
+            None if self.emptied.contains(&address) => Ok([0; 32]),
             None => self.world.storage(address, slot),
         }
     }

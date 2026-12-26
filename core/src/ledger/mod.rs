@@ -25,7 +25,7 @@ use fees::required_gas_for;
 
 pub use execution::{ApplyError, InvalidTransaction, Ledger};
 pub use fees::{intrinsic_gas, next_base_fee, required_gas, split_fees};
-pub use simulate::{Simulation, most_gas};
+pub use simulate::{BlockOverride, Override, Sandbox, Simulation, most_gas, trace_block};
 
 /// [`Header::results_root`] as long as there are no contracts.
 const NO_RESULTS: Hash = [0; 32];

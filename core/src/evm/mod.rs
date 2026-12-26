@@ -6,6 +6,7 @@
 //! [`built_in`]. Section 6 of docs/PLAN.md tells what contracts can rely on.
 
 mod built_in;
+mod trace;
 
 use std::{collections::BTreeMap, fmt, marker::PhantomData, sync::Arc};
 
@@ -22,7 +23,8 @@ use revm::{
     handler::{
         EthFrame, EvmTr, EvmTrError, FrameResult, FrameTr, Handler, instructions::EthInstructions,
     },
-    interpreter::{InitialAndFloorGas, interpreter_action::FrameInit},
+    inspector::{Inspector, InspectorEvmTr, InspectorHandler},
+    interpreter::{InitialAndFloorGas, interpreter::EthInterpreter, interpreter_action::FrameInit},
     primitives::{self as evm, B256, Bytes, KECCAK_EMPTY, TxKind, hardfork::SpecId, keccak256},
     state::{AccountInfo, EvmState},
 };
@@ -37,6 +39,7 @@ use built_in::BuiltIn;
 
 pub(crate) use built_in::is_built_in;
 pub use built_in::{ACCOUNT_SIGNATURE, ML_DSA_44, ML_DSA_44_GAS};
+pub use trace::{CallKind, Trace, Tracer};
 
 /// Never taken from a default, since a new version of `revm` may change that.
 const SPEC: SpecId = SpecId::OSAKA;
@@ -175,7 +178,7 @@ pub(crate) struct Ran {
 }
 
 /// New state after a call. The gas is already paid, but nobody has received it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Changes {
     pub accounts: BTreeMap<Address, Account>,
     pub codes: BTreeMap<Address, Arc<Code>>,
@@ -192,10 +195,12 @@ pub enum CallError {
     Storage(anyhow::Error),
 }
 
+/// Runs a call. `tracer` writes down what happens inside of it.
 pub(crate) fn run(
     world: &impl World,
     environment: &Environment,
     call: &Call<'_>,
+    tracer: Option<&mut Tracer>,
 ) -> Result<Ran, CallError> {
     let tx = TxEnv {
         caller: to_evm(call.sender),
@@ -248,15 +253,23 @@ pub(crate) fn run(
         height: environment.height,
         is_extended: environment.random.is_some(),
     };
-    let mut evm: Evm<_, (), _, _, EthFrame> = Evm::new(context, instructions, built_in);
-
-    let mut handler = KisiHandler {
-        intrinsic_gas: call.intrinsic_gas,
-        intrinsic_state_gas: call.intrinsic_state_gas,
-        types: PhantomData,
+    type Ended = Result<ExecutionResult, EVMError<StorageError, RevmInvalid>>;
+    let (intrinsic_gas, intrinsic_state_gas) = (call.intrinsic_gas, call.intrinsic_state_gas);
+    let (result, state): (Ended, EvmState) = match tracer {
+        None => {
+            let mut evm: Evm<_, (), _, _, EthFrame> = Evm::new(context, instructions, built_in);
+            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas);
+            let result = handler.run(&mut evm);
+            (result, evm.ctx.journal_mut().finalize())
+        }
+        Some(tracer) => {
+            let mut evm: Evm<_, _, _, _, EthFrame> =
+                Evm::new_with_inspector(context, tracer, instructions, built_in);
+            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas);
+            let result = handler.inspect_run(&mut evm);
+            (result, evm.ctx.journal_mut().finalize())
+        }
     };
-    let result: Result<ExecutionResult, EVMError<StorageError, RevmInvalid>> =
-        handler.run(&mut evm);
     let result = result.map_err(|error| match error {
         EVMError::Database(StorageError(error)) => CallError::Storage(error),
         // Only a built-in function that could not read the ledger
@@ -264,7 +277,7 @@ pub(crate) fn run(
         // Not a problem of this node: every other one gets the same error
         error => CallError::Rejected(error.to_string()),
     })?;
-    let changes = changes_of(evm.ctx.journal_mut().finalize()).map_err(CallError::Storage)?;
+    let changes = changes_of(state).map_err(CallError::Storage)?;
 
     let gas_used = result.tx_gas_used();
     let work = result.gas().block_regular_gas_used();
@@ -464,6 +477,28 @@ struct KisiHandler<EVM, ERROR, FRAME> {
     intrinsic_gas: u64,
     intrinsic_state_gas: u64,
     types: PhantomData<(EVM, ERROR, FRAME)>,
+}
+
+impl<EVM, ERROR, FRAME> KisiHandler<EVM, ERROR, FRAME> {
+    fn new(intrinsic_gas: u64, intrinsic_state_gas: u64) -> Self {
+        Self {
+            intrinsic_gas,
+            intrinsic_state_gas,
+            types: PhantomData,
+        }
+    }
+}
+
+impl<EVM, ERROR> InspectorHandler for KisiHandler<EVM, ERROR, EthFrame>
+where
+    EVM: InspectorEvmTr<
+            Context: ContextTr<Journal: JournalTr<State = EvmState>>,
+            Frame = EthFrame,
+            Inspector: Inspector<<EVM as EvmTr>::Context>,
+        >,
+    ERROR: EvmTrError<EVM>,
+{
+    type IT = EthInterpreter;
 }
 
 impl<EVM, ERROR, FRAME> Handler for KisiHandler<EVM, ERROR, FRAME>
