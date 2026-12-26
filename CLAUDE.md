@@ -30,7 +30,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - The browser worker reports to the page only from its timer. Reporting for every message made catching up three times slower.
 - `contracts/build` is committed, because the website and tests use it. After changing `contracts/src`, run `bun run build` there.
 - A method of `node/src/rpc` that writes must not run inside `read`, which catches panics.
-- Texts of the web app live in `web/src/lib/i18n/`, in English and Indonesian. Change both. English is the default.
+- Texts of the web app live in `web/src/lib/i18n/`, in English and Indonesian. Change both. English is the default. Texts that only `/desktop` needs are in `web/src/lib/desktop/texts/`.
+- `/app` and `/desktop` share the node, the wallet, and all logic. Links inside of the wallet go through `here()` of `web/src/lib/view.ts`, so that nobody leaves the website that they have chosen.
 - Pages of the web app and addresses had other forms until December 2026. Old links go through `web/static/_redirects`, and `kisi1...` is still read everywhere. Never remove either one.
 - `web/static/network.json` holds the genesis of the live test network. Changing the genesis wipes the balance of everybody.
 - The four validators run one pinned commit each and keep their wallets and blocks in volumes at `/data`. Never run two validators with the same wallet, and never delete a volume. Update one at a time, because the chain stops while two are down.
@@ -52,7 +53,7 @@ cargo test --workspace
 # Needs wasm-bindgen-cli 0.2.130, and CHROMEDRIVER with the path of the native program
 WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=120 cargo test -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
 cargo audit
-cd web && bun install && bun run wasm && bun run check && bun run build
+cd web && bun install && bun run wasm && bun run check && bun run test && bun run build
 cd sdk && bun install && bun run build && bun run check
 cd contracts && bun install && bun run check && bun test.ts ../target/release/kisinode
 bun web/tests/browsers.js target/release/kisinode   # needs the web build, a release build of the node, and playwright

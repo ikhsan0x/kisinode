@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import logo from '#lib/assets/logo.svg';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
 	import { passkeysSupported, usePasskey } from '#lib/passkey.ts';
+	import { here } from '#lib/view.ts';
 	import { hexagon } from '#lib/ui/hexagon.ts';
 	import Icon from '#lib/ui/Icon.svelte';
 	import NewPassword from '#lib/ui/NewPassword.svelte';
@@ -116,11 +116,11 @@
 				<p class="small muted">{t().passkey.about}</p>
 				<div class="words">
 					<button type="button" onclick={create}>{t().start.createWithWords}</button>
-					<a href={resolve('/app/restore')}>{t().start.restore}</a>
+					<a href={here('/restore')}>{t().start.restore}</a>
 				</div>
 			{:else}
 				<button class="button" type="button" onclick={create}>{t().start.create}</button>
-				<a class="button quiet" href={resolve('/app/restore')}>{t().start.restore}</a>
+				<a class="button quiet" href={here('/restore')}>{t().start.restore}</a>
 			{/if}
 			<p class="small muted">{t().start.warning}</p>
 		</div>

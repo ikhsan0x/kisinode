@@ -1,12 +1,13 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import logo from '#lib/assets/logo.svg';
 	import { formatAmount, fromUnits, shortAddress, toUnits } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
+	import BackupHint from '#lib/ui/BackupHint.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
+	import EmptyWallet from '#lib/ui/EmptyWallet.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Hexagon from '#lib/ui/Hexagon.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -16,17 +17,13 @@
 	import Row from '#lib/ui/Row.svelte';
 	import TokenRow from '#lib/ui/TokenRow.svelte';
 	import TransactionRow from '#lib/ui/TransactionRow.svelte';
-	import { isRunning } from '#lib/validator.ts';
+	import { roleOf } from '#lib/validator.ts';
+	import { here } from '#lib/view.ts';
 
 	const status = $derived(app.status);
 	const hidden = $derived(settings.stored.hideBalance);
 	const reserved = $derived(
 		status ? fromUnits(toUnits(status.balance) - toUnits(status.available)) : '0'
-	);
-	const progress = $derived(
-		status
-			? Math.floor((status.snapshot ?? status.height / Math.max(1, status.bestHeight)) * 100)
-			: 0
 	);
 	const canScan = 'BarcodeDetector' in window;
 	const tokens = latest(() => app.call('tokens'), { timed: false });
@@ -40,12 +37,12 @@
 {/snippet}
 
 {#snippet actions()}
-	<a class="icon-button" href={resolve('/app/settings')} aria-label={t().common.settings}>
+	<a class="icon-button" href={here('/settings')} aria-label={t().common.settings}>
 		<Icon name="settings" size={22} />
 	</a>
 {/snippet}
 
-{#snippet aside()}<a class="more" href={resolve('/app/history')}>{t().common.all}</a>{/snippet}
+{#snippet aside()}<a class="more" href={here('/history')}>{t().common.all}</a>{/snippet}
 
 <Page title={t().tabs.home} tab="home" {header} {actions}>
 	<section>
@@ -75,25 +72,25 @@
 		{#if status?.syncing}
 			<span class="action off"><Icon name="up" size={22} />{t().home.send}</span>
 		{:else}
-			<a class="action primary" href={resolve('/app/send')}>
+			<a class="action primary" href={here('/send')}>
 				<Icon name="up" size={22} />{t().home.send}
 			</a>
 		{/if}
-		<a class="action" href={resolve('/app/receive')}>
+		<a class="action" href={here('/receive')}>
 			<Icon name="down" size={22} />{t().home.receive}
 		</a>
 		{#if canScan && !status?.syncing}
-			<a class="action" href="{resolve('/app/send')}?scan=1">
+			<a class="action" href="{here('/send')}?scan=1">
 				<Icon name="scan" size={22} />{t().home.scan}
 			</a>
 		{/if}
-		<a class="action" href={resolve('/app/contracts')}>
+		<a class="action" href={here('/contracts')}>
 			<Icon name="code" size={22} />{t().contracts.contract}
 		</a>
 	</nav>
 
 	<section class="card stack">
-		<a class="node" href={resolve('/app/node')}>
+		<a class="node" href={here('/node')}>
 			<h2>
 				{#if status?.syncing}
 					{t().home.catchingUp}
@@ -104,7 +101,7 @@
 				{/if}
 			</h2>
 			<span class="muted numeric">
-				{status?.syncing ? `${progress}%` : t().home.connected(status?.peers ?? 0)}
+				{status?.syncing ? `${app.progress}%` : t().home.connected(status?.peers ?? 0)}
 				<Icon name="next" size={18} />
 			</span>
 		</a>
@@ -122,19 +119,13 @@
 		{/if}
 	</section>
 
-	{#if status?.validator && (isRunning(status.validator) || status.validator.state === 'missed')}
+	{#if roleOf(status?.validator)}
 		<Group>
 			<Row
 				icon="shield"
 				label={t().stake.validator}
-				value={{
-					missed: t().runValidator.missed,
-					waits: t().runValidator.waits,
-					votes: t().runValidator.votes,
-					leaving: t().runValidator.leaving,
-					off: ''
-				}[status.validator.state]}
-				href={resolve('/app/validator/run')}
+				value={roleOf(status?.validator) ?? undefined}
+				href={here('/validator/run')}
 			/>
 		</Group>
 	{/if}
@@ -150,7 +141,7 @@
 					: hidden
 						? '••••••'
 						: `${formatAmount(status.delegated)} KISI`}
-				href={resolve('/app/stake')}
+				href={here('/stake')}
 			/>
 		</Group>
 	{/if}
@@ -162,35 +153,14 @@
 	{/if}
 
 	{#if app.storageFailed}<Note>{t().home.storageFailed}</Note>{/if}
-	{#if app.passkey?.holdsWallet && !settings.stored.wordsSeen}
-		<a class="card backup" href={resolve('/app/settings/phrase')}>
-			<Icon name="key" />
-			<span>
-				<b>{t().passkey.backupTitle}</b>
-				<span class="small muted">{t().passkey.backupText}</span>
-			</span>
-			<Icon name="next" size={18} />
-		</a>
-	{/if}
+	<BackupHint />
 
 	{#if app.history.length > 0}
 		<Group title={t().home.latest} {aside}>
 			{#each app.history.slice(0, 5) as tx (tx.id)}<TransactionRow {tx} />{/each}
 		</Group>
 	{:else if status && !status.syncing}
-		<section class="card stack">
-			<div>
-				<h2>{t().home.empty}</h2>
-				<p class="muted">{app.faucet ? t().home.emptyFaucet : t().home.emptyText}</p>
-			</div>
-			{#if app.faucet}
-				<a class="button" href="{app.faucet}?a={app.address}&l={settings.language}" target="_blank" rel="noreferrer">
-					{t().home.freeCoins}
-				</a>
-			{:else}
-				<a class="button" href={resolve('/app/receive')}>{t().home.emptyAction}</a>
-			{/if}
-		</section>
+		<section class="card stack"><EmptyWallet /></section>
 	{/if}
 </Page>
 
@@ -215,23 +185,6 @@
 		font-size: 11px;
 		font-weight: 600;
 		white-space: nowrap;
-	}
-
-	.backup {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		color: var(--text);
-		text-decoration: none;
-	}
-
-	.backup > span {
-		flex: 1;
-	}
-
-	.backup b {
-		display: block;
-		font-weight: 600;
 	}
 
 	.network {

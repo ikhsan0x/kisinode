@@ -1,6 +1,6 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|validator|sessions|connect|landing]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|validator|sessions|connect|desktop|landing]
 // The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -1387,6 +1387,162 @@ async function checkConnect(browser, site) {
 	log('another website can connect, sign in, and play in a session');
 }
 
+/** The website for computers. It shares the wallet and the node with the one for phones. */
+async function checkDesktop(browser, site) {
+	cli('init', 'desk', '--wallet', 'v0.kisi', '--slot-seconds', '2');
+	const genesis = JSON.parse(readFileSync(join(dir, 'desk/genesis.json'), 'utf8'));
+	const rules = { ...genesis.rules, gas_limit: 60_000_000 };
+	const staking = {
+		period_slots: 8,
+		max_validators: 4,
+		min_stake: '100',
+		unbonding_periods: 1,
+		min_total_stake: '200',
+		min_validators: 1,
+		faucet: null
+	};
+	const upgrades = [{ slot: 1, contracts: true, extended: true, staking, rules }];
+	writeFileSync(join(dir, 'desk/upgrades.json'), JSON.stringify(upgrades));
+	writeFileSync(join(dir, 'desk.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const { api, url } = await startNode('desk', []);
+	// Without the explorer and the public node, so the pages have to do without them
+	const network = { genesis, upgrades, nodes: [url], iceServers: [] };
+	const viewport = { width: 1440, height: 900 };
+	const lisa = await Person.open(browser, site, 'Lisa', network, { viewport });
+	const { page } = lisa;
+	await lisa.createWallet();
+	cli('wallet', 'send', 'v0.kisi', lisa.address, '500', '--node', api);
+	await lisa.balance('500');
+
+	// The other website is offered once, and it is at the same page
+	await lisa.open('settings');
+	await lisa.button('Open it').click();
+	await page.waitForURL('**/desktop/settings');
+	const at = (path) => `${site}/desktop${path}`;
+	await page.goto(`${site}/app/stake`);
+	await page.waitForURL('**/desktop/stake');
+
+	// Everything without the mouse
+	const search = async (text) => {
+		await page.keyboard.press('Control+K');
+		await page.getByRole('combobox').fill(text);
+	};
+	await search('dark');
+	await page.keyboard.press('Enter');
+	await page.locator('html[data-theme=black]').waitFor();
+	await search('1');
+	await page.getByRole('option', { name: 'Look for 1 on the chain' }).click();
+	await page.waitForURL('**/desktop/block?n=1');
+	await search(lisa.address);
+	await page.keyboard.press('Enter');
+	await page.waitForURL(`**/desktop/address?a=${lisa.address}`);
+	await search('receive');
+	await lisa.picture('desktop-search');
+	await page.keyboard.press('Escape');
+	await page.getByRole('combobox').waitFor({ state: 'detached' });
+
+	// Two people with one signature, from a list that has a wrong line at first
+	const [one, two] = ['pay1', 'pay2'].map((name) => /kisi\w{33}/.exec(cli('wallet', 'create', `${name}.kisi`))[0]);
+	const dialog = page.getByRole('dialog');
+	await page.goto(at('/send'));
+	await lisa.button('Paste a list').click();
+	const list = dialog.getByLabel('List');
+	await list.fill(`${one}, 3\nnobody 2`);
+	await lisa.button('Use this list').click();
+	await dialog.getByText('nobody is neither a contact nor a correct address.').waitFor();
+	await list.fill(`${one}, 3\n${two} 2`);
+	await lisa.button('Use this list').click();
+	await lisa.button('Review and send').click();
+	await dialog.getByText('Check these 2 payments').waitFor();
+	await dialog.getByLabel('Password').fill(PASSWORD);
+	await lisa.button('Send now').click();
+	await page.waitForURL('**/desktop/transaction?id=*');
+	await lisa.included();
+	await lisa.picture('desktop-sent');
+
+	// The uptime comes from KisiScan, which this network only has for a short visit
+	const explorer = 'https://kisiscan.kevincode.space';
+	const validator = /kisi\w{33}/.exec(cli('wallet', 'show', 'v0.kisi', '--node', api))[0];
+	const now = Math.floor(Date.now() / 1000);
+	const uptime = {
+		device: 'phone',
+		since: now - 8 * 24 * 3600,
+		last: now - 60,
+		day: 0.875,
+		week: 0.9375,
+		month: 0.91,
+		hours: '1'.repeat(150) + '000' + '1'.repeat(15)
+	};
+	const scan = (route) => {
+		const asked = new URL(route.request().url()).pathname === '/api/v1/validators';
+		const json = asked ? { validators: [{ address: validator, uptime }] } : null;
+		return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } });
+	};
+	network.explorer = explorer;
+	await page.context().route(`${explorer}/**`, scan);
+	const main = page.locator('main');
+	const shows = async () => {
+		await main.getByText('93.7%', { exact: true }).waitFor();
+		await main.getByText('Browser on a phone').waitFor();
+	};
+	await page.goto(at('/stake'));
+	await shows();
+	await lisa.picture('desktop-uptime');
+	// A wide window would lead back to the website for computers
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto(`${site}/app/validator`);
+	await shows();
+	await lisa.picture('desktop-uptime-mobile');
+	delete network.explorer;
+	await page.context().unroute(`${explorer}/**`, scan);
+	await page.setViewportSize(viewport);
+
+	await page.goto(at('/history'));
+	const link = await page.locator('a[href*="transaction?id="]').first().getAttribute('href');
+	const pages = [...PAGES, 'developer', 'stake', 'stake/delegate', 'validator/run', 'contracts', 'contracts/deploy', 'contracts/token', 'explore/accounts', 'explore/tokens', 'settings/sessions', 'settings/sites'];
+	for (const [width, change] of [
+		[1440, { theme: 'dark', night: 'dim', language: 'en' }],
+		[1024, { theme: 'light', language: 'id', decimal: ',' }]
+	]) {
+		await page.setViewportSize({ ...viewport, width });
+		await page.evaluate((change) => {
+			const stored = JSON.parse(localStorage.getItem('kisinode-settings') ?? '{}');
+			localStorage.setItem('kisinode-settings', JSON.stringify({ ...stored, ...change }));
+		}, change);
+		for (const name of pages) {
+			const path = name.replace('ID', link.split('id=')[1]).replace('ADDRESS', lisa.address);
+			await page.goto(at(path && `/${path}`));
+			// The status only appears after the node has started
+			await page.locator('footer a').waitFor();
+			await page.waitForTimeout(250);
+			const wide = await page.evaluate(() =>
+				[...document.querySelectorAll('body *')]
+					.filter((element) => !element.closest('.scroller') && element.getBoundingClientRect().right > innerWidth + 1)
+					.map((element) => element.outerHTML.slice(0, 120))
+			);
+			assert.deepEqual(wide, [], `${path} at ${width}`);
+			assert.notEqual(await page.locator('header h1').textContent(), '', path);
+			// Nobody leaves this website by accident
+			const leaving = await page.locator('main a[href^="/app"]').count();
+			assert.equal(leaving, 0, path);
+			await lisa.picture(['desktop', width, name.replace(/\?.*/, '').replaceAll('/', '-') || 'overview'].join('-'));
+		}
+	}
+
+	await page.goto(at('/stake'));
+	await page.getByRole('link', { name: 'Versi mobile' }).click();
+	await page.waitForURL('**/app/stake');
+	await page.reload();
+	await page.locator('main').waitFor();
+	assert.equal(new URL(page.url()).pathname, '/app/stake');
+	// A link of a computer that somebody opens on a phone
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto(at('/stake'));
+	await page.waitForURL('**/app/stake');
+	await page.context().close();
+	log('the website for computers has every page, and works without the mouse');
+}
+
 /** Every page of the app, with things that exist. */
 const PAGES = [
 	'', 'send', 'receive', 'history', 'transaction?id=ID', 'map', 'node', 'explore', 'block?n=2',
@@ -1481,6 +1637,7 @@ async function main() {
 		if (process.argv[4] === 'validator') return await checkValidator(browser, site);
 		if (process.argv[4] === 'sessions') return await checkSessions(browser, site);
 		if (process.argv[4] === 'connect') return await checkConnect(browser, site);
+		if (process.argv[4] === 'desktop') return await checkDesktop(browser, site);
 		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
 		if (process.argv[4] === 'snapshot') return await checkSnapshot(browser);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
@@ -1575,6 +1732,7 @@ async function main() {
 		await checkSessions(browser, site);
 		log('sessions pay without a password, and only within their limits');
 		await checkConnect(browser, site);
+		await checkDesktop(browser, site);
 
 		await checkLanding(browser, site);
 		log('the landing page explains itself in both languages');
@@ -1595,7 +1753,7 @@ async function main() {
 const timer = setTimeout(() => {
 	console.error('timed out');
 	stop(1);
-}, 240_000);
+}, 480_000);
 
 function stop(code) {
 	clearTimeout(timer);

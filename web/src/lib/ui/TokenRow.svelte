@@ -1,12 +1,12 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { formatToken } from '#lib/format.ts';
 	import type { TokenBalance } from '#lib/node/types.ts';
+	import { here } from '#lib/view.ts';
 
 	let { token, hidden = false }: { token: TokenBalance; hidden?: boolean } = $props();
 </script>
 
-<a href="{resolve('/app/token')}?a={token.address}">
+<a href="{here('/token')}?a={token.address}">
 	<span class="letter" aria-hidden="true">{[...token.symbol][0]}</span>
 	<span class="name">{token.name}</span>
 	<span class="amount numeric">{hidden ? '••••••' : formatToken(token)}</span>

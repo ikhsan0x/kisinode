@@ -68,8 +68,8 @@
 		"wss://node4.kevincode.space"
 	],
 	"checkpoint": {
-		"block": "214:fa807207130e18629b47f4988ad4df1680269ad84dd757e2154121de80511179",
-		"seen": 1798246598
+		"block": "228:9460ed37e3b6d2c6cedfed6f086d0d1fb78355dd18bbc401c80b158f650f2c45",
+		"seen": 1798261175
 	},
 	"faucet": "https://faucet.kevincode.space",
 	"explorer": "https://kisiscan.kevincode.space",

@@ -36,6 +36,15 @@ export const ICONS = {
 	plus: 'M12 5v14M5 12h14',
 	code: 'M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14',
 	coin: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM10 8v8M14.5 8 10 12l4.5 4',
+	grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+	terminal: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5',
+	pulse: 'M3 12h4l3-7 4 14 3-7h4',
+	close: 'M6 6l12 12M18 6 6 18',
+	play: 'M8 5v14l11-7z',
+	server: 'M4 4h16v7H4zM4 13h16v7H4zM8 7.5v.1M8 16.5v.1',
+	screen: 'M3 5h18v11H3zM8.5 20h7M12 16v4',
+	phone: 'M7 3h10v18H7zM11 17.5h2',
+	android: 'M4 18a8 8 0 0 1 16 0zM7 5l2 4M17 5l-2 4M9 14.5v.1M15 14.5v.1',
 	swap: 'M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4'
 } as const;
 

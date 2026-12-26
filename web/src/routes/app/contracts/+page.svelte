@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
+	import { ownContracts } from '#lib/contracts.ts';
 	import { shortAddress } from '#lib/format.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
-	import { settings } from '#lib/settings.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import ContractsSoon from '#lib/ui/ContractsSoon.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -14,28 +14,20 @@
 	let query = $state('');
 	let failure = $state('');
 
-	/** Those with a name, then the others that the user has created. */
-	const contracts = $derived.by(() => {
-		const saved = settings.stored.contracts.map(({ address, name }) => ({ address, name }));
-		const known = new Set(saved.map(({ address }) => address));
-		const created = app.history.filter(
-			({ kind, to, failed }) => kind === 'create' && to && !failed && !known.has(to)
-		);
-		return [...saved, ...created.map(({ to }) => ({ address: to!, name: shortAddress(to!) }))];
-	});
+	const contracts = $derived(ownContracts());
 
 	async function open(event: SubmitEvent) {
 		event.preventDefault();
 		try {
 			const { address } = await app.call('readAddress', query);
-			await goto(`${resolve('/app/contracts/use')}?a=${address}`);
+			await goto(`${here('/contracts/use')}?a=${address}`);
 		} catch (error) {
 			failure = explain((error as Error).message);
 		}
 	}
 </script>
 
-<Page title={t().contracts.title} back={resolve('/app')}>
+<Page title={t().contracts.title} back={here('')}>
 	<p class="muted">{t().contracts.intro}</p>
 	<ContractsSoon />
 	<Group>
@@ -43,13 +35,13 @@
 			icon="coin"
 			label={t().contracts.newToken}
 			note={t().contracts.newTokenNote}
-			href={resolve('/app/contracts/token')}
+			href={here('/contracts/token')}
 		/>
 		<Row
 			icon="code"
 			label={t().contracts.deploy}
 			note={t().contracts.deployNote}
-			href={resolve('/app/contracts/deploy')}
+			href={here('/contracts/deploy')}
 		/>
 	</Group>
 	<form onsubmit={open}>
@@ -75,7 +67,7 @@
 				<Row
 					label={name}
 					value={name.includes('…') ? undefined : shortAddress(address)}
-					href="{resolve('/app/contracts/use')}?a={address}"
+					href="{here('/contracts/use')}?a={address}"
 				/>
 			{/each}
 		</Group>

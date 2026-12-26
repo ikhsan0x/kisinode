@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import NewPassword from '#lib/ui/NewPassword.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
@@ -42,7 +42,7 @@
 	</button>
 {/snippet}
 
-<Page title={t().restore.title} back={resolve('/app/welcome')} footer={checked ? undefined : footer}>
+<Page title={t().restore.title} back={here('/welcome')} footer={checked ? undefined : footer}>
 	{#if checked}
 		<h2 class="title">{t().create.passwordTitle}</h2>
 		<p class="muted">{t().create.passwordText}</p>

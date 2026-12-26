@@ -19,7 +19,11 @@
 	--bar: #17a08c;
 	--on: #17a08c;
 	--red: #ffa3a3;
+	/* What stake earns */
+	--green: #4ade80;
 	--land: #26314f;
+	/* Around panels. Only needed where they hardly differ from the ground */
+	--rim: transparent;
 	--scrim: rgb(4 7 16 / 0.66);
 	--mono: 'Atkinson Hyperlegible Mono Variable', ui-monospace, monospace;
 	font-family: 'Atkinson Hyperlegible Next Variable', system-ui, sans-serif;
@@ -28,6 +32,23 @@
 	background: var(--ground);
 	color: var(--text);
 	-webkit-text-size-adjust: 100%;
+}
+
+/* Almost black, for dark rooms and screens that switch off black pixels */
+:root[data-theme='black'] {
+	--ground: #000000;
+	--panel: #0c0c0f;
+	--cell: #1a1a1f;
+	--line: #202026;
+	--edge: #787885;
+	--text: #f7f7f8;
+	--muted: #a3a3b0;
+	--on-fill: #04110e;
+	--mine: #8b7dff;
+	--red: #ff9b9b;
+	--land: #26262d;
+	--rim: #1d1d23;
+	--scrim: rgb(0 0 0 / 0.74);
 }
 
 :root[data-theme='light'] {
@@ -47,6 +68,7 @@
 	--bar: #0e9f86;
 	--on: #0a7a68;
 	--red: #b3261e;
+	--green: #0b7a3b;
 	--land: #cbd3e6;
 	--scrim: rgb(11 16 32 / 0.45);
 }
@@ -140,6 +162,11 @@ input::placeholder {
 	padding: 14px;
 	border-radius: 12px;
 	background: var(--panel);
+	box-shadow: inset 0 0 0 1px var(--rim);
+}
+
+.apr {
+	color: var(--green);
 }
 
 .stack {

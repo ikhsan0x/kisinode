@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import {
 		formatAgo,
@@ -7,12 +6,15 @@
 		formatDecimal,
 		formatInteger,
 		formatPercent,
+		formatUptime,
 		formatYearly
 	} from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { yearlyPercent } from '#lib/stakes.ts';
+	import { uptimes } from '#lib/uptimes.svelte.ts';
 	import AddressLink from '#lib/ui/AddressLink.svelte';
+	import DeviceName from '#lib/ui/DeviceName.svelte';
 	import Disclosure from '#lib/ui/Disclosure.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Hexagon from '#lib/ui/Hexagon.svelte';
@@ -21,7 +23,10 @@
 	import Row from '#lib/ui/Row.svelte';
 	import StakingSoon from '#lib/ui/StakingSoon.svelte';
 	import Tiles from '#lib/ui/Tiles.svelte';
+	import UptimeFacts from '#lib/ui/UptimeFacts.svelte';
+	import UptimeStrip from '#lib/ui/UptimeStrip.svelte';
 	import { isRunning } from '#lib/validator.ts';
+	import { here } from '#lib/view.ts';
 
 	const status = $derived(app.status);
 	const validators = latest(() => app.call('validators'));
@@ -37,11 +42,12 @@
 			({ address }) => !validators.value?.some((other) => other.address === address)
 		)
 	);
+	const reliability = uptimes();
 	const votesOf = (address: string) => staked.get(address)?.votes ?? 0;
 	const blocks = $derived((validators.value ?? []).reduce((sum, { blocks }) => sum + blocks, 0));
 </script>
 
-<Page title={t().validator.title} back={resolve('/app/explore')} tab="explore">
+<Page title={t().validator.title} back={here('/explore')} tab="explore">
 	{#if status && validators.value}
 		{#if status.staking}
 			<Group>
@@ -50,7 +56,7 @@
 					label={t().runValidator.title}
 					note={status.validator ? undefined : t().runValidator.intro}
 					value={isRunning(status.validator) ? t().runValidator.votes : undefined}
-					href={resolve('/app/validator/run')}
+					href={here('/validator/run')}
 				/>
 			</Group>
 		{/if}
@@ -77,6 +83,7 @@
 		{/if}
 		{#each sorted as validator, i (validator.address)}
 			{const stake = $derived(staked.get(validator.address))}
+			{const uptime = $derived(reliability.value?.get(validator.address))}
 			<section class="card">
 				<div class="head">
 					<Hexagon kind="b" size={22} />
@@ -93,7 +100,7 @@
 						{#if stakes.value?.rewardsFrom}
 							<div>
 								<dt class="small muted">{t().stake.apr}</dt>
-								<dd>{formatYearly(yearlyPercent(stakes.value, stake))}</dd>
+								<dd class="apr">{formatYearly(yearlyPercent(stakes.value, stake))}</dd>
 							</div>
 						{/if}
 						<div>
@@ -130,7 +137,7 @@
 						<dt class="small muted">{t().validator.lastSeen}</dt>
 						<dd>
 							{#if validator.lastSeen}
-								<a href="{resolve('/app/block')}?n={validator.lastSeen[0]}">
+								<a href="{here('/block')}?n={validator.lastSeen[0]}">
 									{formatInteger(validator.lastSeen[0])}
 								</a>
 								<span class="muted">{formatAgo(validator.lastSeen[1], app.now)}</span>
@@ -140,8 +147,11 @@
 						</dd>
 					</div>
 				</dl>
+				{#if uptime}
+					<div class="uptime"><UptimeFacts {uptime} count={48} stakes={stakes.value} /></div>
+				{/if}
 				{#if stake && status.staking}
-					<a class="delegate" href="{resolve('/app/stake/delegate')}?v={validator.address}">
+					<a class="delegate" href="{here('/stake/delegate')}?v={validator.address}">
 						{t().stake.delegate}
 					</a>
 				{/if}
@@ -150,13 +160,25 @@
 		{#if others.length > 0}
 			<Group title={t().validator.others}>
 				{#each others as validator (validator.address)}
+					{const uptime = $derived(reliability.value?.get(validator.address))}
 					<div class="other numeric">
-						<AddressLink address={validator.address} />
-						<span class="muted">
-							{validator.present
-								? t().validator.next
-								: `${formatAmount(validator.stake, 0)} KISI`}
-						</span>
+						<div class="line">
+							<AddressLink address={validator.address} />
+							<span class="muted">
+								{validator.present
+									? t().validator.next
+									: `${formatAmount(validator.stake, 0)} KISI`}
+							</span>
+						</div>
+						{#if uptime}
+							<div class="strip">
+								<UptimeStrip hours={uptime.hours} count={48} stakes={stakes.value} />
+							</div>
+							<div class="line small muted">
+								<DeviceName device={uptime.device} />
+								<span>{t().validator.uptime}, {t().validator.week}: {formatUptime(uptime.week)}</span>
+							</div>
+						{/if}
 					</div>
 				{/each}
 			</Group>
@@ -200,6 +222,12 @@
 		margin: 2px 0 6px;
 	}
 
+	.uptime {
+		margin-top: 12px;
+		padding-top: 10px;
+		border-top: 1px solid var(--line);
+	}
+
 	.delegate {
 		display: inline-flex;
 		align-items: center;
@@ -210,11 +238,23 @@
 	}
 
 	.other {
+		padding: 6px 0;
+	}
+
+	.line {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
-		min-height: 46px;
+	}
+
+	.line:first-child {
+		min-height: 34px;
+	}
+
+	.strip {
+		height: 16px;
+		margin-bottom: 6px;
 	}
 
 	dl {

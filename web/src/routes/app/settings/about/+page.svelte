@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import logo from '#lib/assets/logo.svg';
 	import { shortId } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { LICENSE, SOURCE } from '#lib/source.ts';
+	import { here } from '#lib/view.ts';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
@@ -13,7 +13,7 @@
 	import Row from '#lib/ui/Row.svelte';
 </script>
 
-<Page title={t().about.title} back={resolve('/app/settings')}>
+<Page title={t().about.title} back={here('/settings')}>
 	<section>
 		<img src={logo} alt="" width="84" height="84" />
 		<p class="name">Kisinode</p>

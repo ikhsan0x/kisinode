@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { REPOSITORY } from '#lib/source.ts';
+	import { here } from '#lib/view.ts';
 	import Disclosure from '#lib/ui/Disclosure.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Note from '#lib/ui/Note.svelte';
@@ -9,7 +9,7 @@
 	import Row from '#lib/ui/Row.svelte';
 </script>
 
-<Page title={t().help.title} back={resolve('/app/settings')}>
+<Page title={t().help.title} back={here('/settings')}>
 	<Group title={t().help.frequent}>
 		{#each t().help.questions as [question, answer], i (i)}
 			<Disclosure label={question} name="help">

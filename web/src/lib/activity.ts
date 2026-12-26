@@ -1,0 +1,39 @@
+/** What the own transactions were about, for the lists of them. */
+import { movementOf, nameOf } from './format';
+import { t } from './i18n/index.svelte';
+import type { TokenPayment, TransactionView } from './node/types';
+
+export type Direction = 'all' | 'in' | 'out';
+
+/** The payment of a token by or to this address. */
+export function tokenIn(tx: TransactionView, address: string): TokenPayment | undefined {
+	const sent = !movementOf(tx, address).incoming;
+	return tx.tokens.find(({ from, to }) => (sent ? from : to) === address && from !== to);
+}
+
+/** Whom a transaction was with: a person, a contract or a validator. `null` if there was
+ * nobody, or more than one. */
+export function partyOf(tx: TransactionView, address: string): string | null {
+	const sent = !movementOf(tx, address).incoming;
+	if (!sent && tx.steps.length > 0) return tx.from;
+	if (tx.kind === 'create') return tx.to;
+	if (tx.kind !== 'transfer' && tx.kind !== 'call') return null;
+	// Whom a token went to or came from is more interesting than its contract
+	const token = tokenIn(tx, address);
+	if (token) return sent ? token.to : token.from;
+	return (sent ? tx.to : tx.from) ?? tx.from;
+}
+
+/** Name of that person or contract, or else what the transaction did. */
+export function nameIn(tx: TransactionView, address: string): string {
+	const party = partyOf(tx, address);
+	return party ? nameOf(party) : t().transaction.kinds[tx.kind];
+}
+
+export function goes(tx: TransactionView, direction: Direction, address: string): boolean {
+	if (direction === 'out') return tx.from === address;
+	if (direction === 'all' || tx.to === address) return true;
+	// Tokens name their contract, and payments to many name nobody
+	const { amount, incoming } = movementOf(tx, address);
+	return tx.from !== address && incoming && amount !== null;
+}

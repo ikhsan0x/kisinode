@@ -74,9 +74,21 @@ class App {
 		void this.open(false);
 	}
 
+	/** How much of the chain has arrived while the node catches up, in percent. */
+	get progress(): number {
+		if (!this.status) return 0;
+		const { snapshot, height, bestHeight } = this.status;
+		return Math.floor((snapshot ?? height / Math.max(1, bestHeight)) * 100);
+	}
+
 	/** Number of the network, which every signature of a transaction contains. */
 	get chainId(): number | undefined {
 		return (this.config?.genesis as { chain_id: number } | null | undefined)?.chain_id;
+	}
+
+	/** Whether the node in this browser is prepared for the upgrade at this slot. */
+	knowsUpgrade(slot: number): boolean {
+		return !!this.config?.upgrades.some((upgrade) => 'slot' in upgrade && upgrade.slot === slot);
 	}
 
 	/** Only opens the wallet, for a window that another website has asked for. The node may
@@ -110,6 +122,7 @@ class App {
 			this.config = await loadConfig();
 			this.faucet = this.config.faucet;
 			kisiscan.site = this.config.explorer;
+			rpc.url = this.config.rpc;
 			if (!this.config.genesis) {
 				this.phase = 'no-network';
 				return;

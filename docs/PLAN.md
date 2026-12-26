@@ -567,15 +567,16 @@ Idea: a coin with one hexagon (*kisi* means lattice) that is split by the lines 
 
 ### Colors
 
-| Role | Dark | Light |
-|---|---|---|
-| Ground | #0B1020 | #F3F5FB |
-| Panel | #141B31 | #FFFFFF |
-| Text | #E8ECF8 | #0B1020 |
-| Main action | #2EE6C5 | #0A7A68 |
-| Block | #2EE6C5 | #0E9F86 |
-| Transaction of the user | #7C6CFF | #6554F0 |
-| Logo | #6C5CFF | #6C5CFF |
+| Role | Dim | Dark | Light |
+|---|---|---|---|
+| Ground | #0B1020 | #000000 | #F3F5FB |
+| Panel | #141B31 | #0C0C0F | #FFFFFF |
+| Text | #E8ECF8 | #F7F7F8 | #0B1020 |
+| Main action | #2EE6C5 | #2EE6C5 | #0A7A68 |
+| Block | #2EE6C5 | #2EE6C5 | #0E9F86 |
+| Transaction of the user | #7C6CFF | #8B7DFF | #6554F0 |
+| Logo | #6C5CFF | #6C5CFF | #6C5CFF |
+| What stake earns | #4ADE80 | #4ADE80 | #0B7A3B |
 
 Typefaces: Atkinson Hyperlegible Next and Mono, because they do not confuse 0 with O or 1 with l. That matters for addresses and the 24 words. The website serves them itself, not from Google.
 
@@ -589,9 +590,20 @@ The screens for web and Android are approved. What to remember when building the
 - **The menu at the bottom** is on all pages once there is a wallet, and all pages have the same width (480 px), including the explorer.
 - **The countdown** while sending comes from the schedule of the next slot, plus 1 second on the way, plus one slot for every full block ahead in the queue.
 - **The speed of a node** is the time for a Ping and its Pong in the protocol, measured every 10 seconds.
-- **Theme:** dark, light, or like the device. **Language:** English and Indonesian. The 24 words are always English.
+- **Theme:** Dark (almost black), Dim (dark blue, and the default), Light, or like the device.
+- **What stake earns** is green everywhere.
+- **Language:** English and Indonesian. The 24 words are always English.
 - **Changing the key** does not help if somebody knows the 24 words, because the new key comes from the same words. The app must suggest a new wallet.
 - **Updates inside the app** are only for APKs that were downloaded directly. The version of the Play Store is updated there.
+
+### Website for computers
+
+`/desktop` uses the same wallet, node and settings as `/app`, and most pages have the same path below it. Pages that only computers have are in `DesktopPath` of `web/src/lib/view.ts`.
+
+- **The menu** is at the left. Below 1100 px, only its icons are left. On phones, links to `/desktop` lead to `/app`.
+- **On a large screen**, `/app` offers the other website once, and remembers the answer.
+- **Ctrl K** finds pages, people, contracts, own transactions, and anything on the chain.
+- **Whole history:** browsers forget old blocks, so long statistics, all tokens and all accounts come from KisiScan. Pages work without it. Everything that somebody signs comes from the node in the browser.
 
 ### Opening animation (3 seconds)
 

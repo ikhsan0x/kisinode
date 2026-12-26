@@ -4,5 +4,5 @@
 		"strict": true
 	},
 	"include": ["src", "vite.config.ts"],
-	"exclude": ["src/lib/wasm/*.js"]
+	"exclude": ["src/lib/wasm/*.js", "src/**/*.test.ts"]
 }

@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
-	import { app } from '#lib/app.svelte.ts';
+	import { findContacts, removeContact } from '#lib/contacts.ts';
 	import { shortAddress } from '#lib/format.ts';
-	import { explain, t } from '#lib/i18n/index.svelte.ts';
-	import { settings, type Contact } from '#lib/settings.svelte.ts';
+	import { t } from '#lib/i18n/index.svelte.ts';
+	import { settings } from '#lib/settings.svelte.ts';
+	import { here } from '#lib/view.ts';
+	import ContactForm from '#lib/ui/ContactForm.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -12,39 +13,9 @@
 
 	let query = $state('');
 	let adding = $state(false);
-	let name = $state('');
-	let address = $state('');
-	let failure = $state('');
 
 	const contacts = $derived(settings.stored.contacts);
-	const shown = $derived(
-		contacts.filter(({ name, address }) =>
-			`${name} ${address}`.toLowerCase().includes(query.trim().toLowerCase())
-		)
-	);
-
-	async function add(event: SubmitEvent) {
-		event.preventDefault();
-		const contact = { name: name.trim(), address: '' };
-		try {
-			({ address: contact.address } = await app.call('readAddress', address));
-		} catch (error) {
-			failure = explain((error as Error).message);
-			return;
-		}
-		if (contacts.some((c) => c.name === contact.name || c.address === contact.address)) {
-			failure = t().contacts.exists;
-			return;
-		}
-		const sorted = [...contacts, contact].sort((a, b) => a.name.localeCompare(b.name));
-		settings.set({ contacts: sorted });
-		name = address = failure = '';
-		adding = false;
-	}
-
-	function remove(contact: Contact) {
-		settings.set({ contacts: contacts.filter((other) => other.address !== contact.address) });
-	}
+	const shown = $derived(findContacts(query));
 </script>
 
 {#snippet actions()}
@@ -53,7 +24,7 @@
 	</button>
 {/snippet}
 
-<Page title={t().contacts.title} back={resolve('/app/settings')} {actions}>
+<Page title={t().contacts.title} back={here('/settings')} {actions}>
 	{#if contacts.length > 0}
 		<input
 			class="field"
@@ -65,7 +36,7 @@
 		<Group>
 			{#each shown as contact (contact.address)}
 				<div class="contact">
-					<a href="{resolve('/app/send')}?to={contact.address}">
+					<a href="{here('/send')}?to={contact.address}">
 						<span class="initial" aria-hidden="true">{[...contact.name][0].toUpperCase()}</span>
 						<span class="name">{contact.name}</span>
 						<span class="mono muted">{shortAddress(contact.address)}</span>
@@ -74,7 +45,7 @@
 						class="icon-button"
 						type="button"
 						aria-label="{t().contacts.remove}: {contact.name}"
-						onclick={() => remove(contact)}><Icon name="trash" size={18} /></button
+						onclick={() => removeContact(contact)}><Icon name="trash" size={18} /></button
 					>
 				</div>
 			{/each}
@@ -89,27 +60,7 @@
 {#if adding}
 	<Dialog label={t().contacts.add} onclose={() => (adding = false)}>
 		<h2 class="title">{t().contacts.add}</h2>
-		<form class="stack" onsubmit={add}>
-			<div>
-				<label class="label" for="name">{t().contacts.name}</label>
-				<input id="name" class="field" maxlength="40" required autocomplete="off" bind:value={name} />
-			</div>
-			<div>
-				<label class="label" for="address">{t().contacts.address}</label>
-				<input
-					id="address"
-					class="field"
-					required
-					autocomplete="off"
-					autocapitalize="off"
-					spellcheck="false"
-					placeholder="kisi…"
-					bind:value={address}
-				/>
-				{#if failure}<p class="error" role="alert">{failure}</p>{/if}
-			</div>
-			<button class="button">{t().contacts.save}</button>
-		</form>
+		<ContactForm onadded={() => (adding = false)} />
 	</Dialog>
 {/if}
 

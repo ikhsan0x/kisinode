@@ -14,6 +14,7 @@
 	import Voting from './Voting.svelte';
 	import { rise } from './motion.ts';
 	import { landing } from './texts.ts';
+	import { wallet } from './wallet.svelte.ts';
 
 	let { language }: { language: SettingsLanguage } = $props();
 	const texts = $derived(landing[language]);
@@ -21,10 +22,11 @@
 	const SITE = 'https://kisinode.kevincode.space';
 	const EXPLORER = 'https://kisiscan.kevincode.space';
 	const FAUCET = 'https://faucet.kevincode.space';
-	const targets = $derived([resolve('/app'), `${FAUCET}?l=${language}`, EXPLORER]);
+	const targets = $derived([wallet.href, `${FAUCET}?l=${language}`, EXPLORER]);
 
 	onMount(() => {
 		settings.applyTheme();
+		wallet.choose();
 		document.documentElement.lang = language;
 		// Links within the page glide, but a page that opens at a section is there at once
 		const timer = setTimeout(() => document.documentElement.classList.add('glide'), 200);
@@ -83,7 +85,7 @@
 					<h1>{@render words(texts.hero.title)}</h1>
 					<p class="lead">{texts.hero.text}</p>
 					<p class="actions">
-						<a class="press" href={resolve('/app')}>{texts.open}</a>
+						<a class="press" href={wallet.href}>{texts.open}</a>
 						<a class="press quiet" href="#how">{texts.hero.how}</a>
 					</p>
 					<p class="note">{texts.hero.note}</p>
@@ -181,7 +183,7 @@
 		<div class="wrap">
 			<img src={logo} alt="" width="96" height="96" loading="lazy" />
 			<h2>{texts.end.title}</h2>
-			<a class="press" href={resolve('/app')}>{texts.open}</a>
+			<a class="press" href={wallet.href}>{texts.open}</a>
 			<ul>
 				<li><a href={SOURCE}>{texts.end.code}</a></li>
 				<li><a href="{SOURCE}/docs">{texts.end.docs}</a></li>

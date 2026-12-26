@@ -1,15 +1,15 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import Icon from './Icon.svelte';
 
 	let { active }: { active: 'home' | 'map' | 'node' | 'explore' } = $props();
 
 	const tabs = [
-		{ id: 'home', href: resolve('/app'), icon: 'home' },
-		{ id: 'map', href: resolve('/app/map'), icon: 'pin' },
-		{ id: 'node', href: resolve('/app/node'), icon: 'node' },
-		{ id: 'explore', href: resolve('/app/explore'), icon: 'search' }
+		{ id: 'home', href: here(''), icon: 'home' },
+		{ id: 'map', href: here('/map'), icon: 'pin' },
+		{ id: 'node', href: here('/node'), icon: 'node' },
+		{ id: 'explore', href: here('/explore'), icon: 'search' }
 	] as const;
 </script>
 

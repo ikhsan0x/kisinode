@@ -7,7 +7,7 @@
 </script>
 
 {#if kisiscan.site}
-	<a class="button quiet" href="{kisiscan.site}{path}" target="_blank" rel="noreferrer">
+	<a class="button quiet fit" href="{kisiscan.site}{path}" target="_blank" rel="noreferrer">
 		{t().explore.kisiscan}
 	</a>
 {/if}

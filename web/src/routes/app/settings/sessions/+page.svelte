@@ -1,94 +1,36 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
-	import { app } from '#lib/app.svelte.ts';
-	import {
-		cleanAmount,
-		formatAmount,
-		formatCost,
-		formatInteger,
-		formatUntil,
-		parseAmount,
-		toUnits
-	} from '#lib/format.ts';
-	import { explain, t } from '#lib/i18n/index.svelte.ts';
-	import type { Key, Permissions, SessionView } from '#lib/node/types.ts';
-	import Choice from '#lib/ui/Choice.svelte';
+	import { formatInteger } from '#lib/format.ts';
+	import { t } from '#lib/i18n/index.svelte.ts';
+	import type { Permissions, SessionView } from '#lib/node/types.ts';
+	import { KEYS, openSessions, sessionName } from '#lib/sessions.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Disclosure from '#lib/ui/Disclosure.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
-	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
+	import SessionConfirm from '#lib/ui/SessionConfirm.svelte';
+	import SessionEnd from '#lib/ui/SessionEnd.svelte';
 	import SessionFacts from '#lib/ui/SessionFacts.svelte';
-	import Unlock from '#lib/ui/Unlock.svelte';
+	import SessionForm from '#lib/ui/SessionForm.svelte';
 
-	/** How many transactions the keys of one session can sign. */
-	const KEYS = 256;
-	const LENGTHS = { hour: 3_600, day: 86_400, week: 7 * 86_400 - 600 };
-
-	let open = $state.raw<SessionView[]>();
+	const sessions = openSessions();
 	let making = $state(false);
 	let ending = $state.raw<SessionView>();
-	let length = $state<keyof typeof LENGTHS>('hour');
-	let typed = $state('10');
 	/** What the user is about to sign. */
-	let request = $state.raw<Permissions>();
-	let fee = $state('');
-	let failure = $state('');
+	let request = $state.raw<{ permissions: Permissions; fee: string }>();
 
-	const amount = $derived(parseAmount(typed));
-	const ready = $derived(amount !== null && toUnits(amount) > 0n);
-	const height = $derived(app.status?.height);
-
-	$effect(() => {
-		void height;
-		void app.history;
-		refresh();
-	});
-
-	function refresh() {
-		app.call('sessions').then((sessions) => (open = sessions), () => (open = []));
-	}
-
-	async function review(event: SubmitEvent) {
-		event.preventDefault();
-		if (amount === null) return;
-		failure = '';
-		const permissions: Permissions = {
-			expires: Math.floor(Date.now() / 1000) + LENGTHS[length],
-			limit: amount,
-			payments: true,
-			targets: []
-		};
-		try {
-			fee = await app.call('quoteSession', permissions);
-			request = permissions;
-		} catch (error) {
-			failure = explain((error as Error).message);
-		}
-	}
-
-	async function start(key: Key) {
-		await app.call('openSession', key, request!);
+	function done() {
 		making = false;
-		request = undefined;
-		refresh();
+		request = ending = undefined;
+		sessions.refresh();
 	}
-
-	async function end(key: Key) {
-		await app.call('closeSession', key, ending!.number);
-		ending = undefined;
-		refresh();
-	}
-
-	const nameOf = ({ name, here }: SessionView) =>
-		name ?? (here ? t().sessions.own : t().sessions.elsewhere);
 </script>
 
-<Page title={t().sessions.title} back={resolve('/app/settings')}>
+<Page title={t().sessions.title} back={here('/settings')}>
 	<p>{t().sessions.intro}</p>
-	{#each open ?? [] as session (session.number)}
-		<Group title={nameOf(session)}>
+	{#each sessions.list ?? [] as session (session.number)}
+		<Group title={sessionName(session)}>
 			<SessionFacts permissions={session} />
 			<Fact label={t().sessions.used}>
 				{t().sessions.usedOf(formatInteger(session.nextKey), formatInteger(KEYS))}
@@ -98,7 +40,7 @@
 			</button>
 		</Group>
 	{:else}
-		{#if open}<p class="muted">{t().sessions.none}</p>{/if}
+		{#if sessions.list}<p class="muted">{t().sessions.none}</p>{/if}
 	{/each}
 	<button class="button" type="button" onclick={() => (making = true)}>{t().sessions.start}</button>
 	<Group>
@@ -117,55 +59,18 @@
 	>
 		<h2 class="title">{t().sessions.start}</h2>
 		{#if request}
-			<Group>
-				<SessionFacts permissions={request} />
-				<Fact label={t().send.fee}>{t().send.about(formatCost(fee))}</Fact>
-			</Group>
-			<Unlock submit={t().sessions.confirm} working={t().send.working} onunlock={start} />
+			<SessionConfirm {...request} onstarted={done} />
 		{:else}
-			<form class="stack" onsubmit={review}>
-				<div class="stack-small">
-					<span class="label">{t().sessions.length}</span>
-					<Choice
-						label={t().sessions.length}
-						value={length}
-						onchange={(value) => (length = value)}
-						options={[
-							{ value: 'hour', label: t().sessions.hour },
-							{ value: 'day', label: t().sessions.day },
-							{ value: 'week', label: t().sessions.week }
-						]}
-					/>
-				</div>
-				<div>
-					<label class="label" for="limit">{t().sessions.limit}</label>
-					<input
-						id="limit"
-						class="field"
-						inputmode="decimal"
-						autocomplete="off"
-						value={typed}
-						oninput={(event) => {
-							typed = cleanAmount(event.currentTarget.value);
-							event.currentTarget.value = typed;
-						}}
-					/>
-					<p class="small muted">{t().sessions.limitNote}</p>
-				</div>
-				{#if failure}<p class="error" role="alert">{failure}</p>{/if}
-				<button class="button" disabled={!ready}>{t().send.review}</button>
-			</form>
+			<SessionForm
+				submit={t().send.review}
+				onreview={(permissions, fee) => (request = { permissions, fee })}
+			/>
 		{/if}
 	</Dialog>
 {/if}
 
 {#if ending}
-	<Dialog label={t().sessions.end} onclose={() => (ending = undefined)}>
-		<h2 class="title">{t().sessions.end}</h2>
-		<p>{t().sessions.endText(formatAmount(ending.limit), formatUntil(ending.expires, app.now))}</p>
-		{#if app.status?.peers === 0}<Note>{t().send.offline}</Note>{/if}
-		<Unlock submit={t().sessions.end} working={t().send.working} onunlock={end} />
-	</Dialog>
+	<SessionEnd session={ending} onclose={() => (ending = undefined)} onended={done} />
 {/if}
 
 <style>
@@ -179,11 +84,5 @@
 		color: var(--accent);
 		font-weight: 500;
 		text-align: left;
-	}
-
-	.stack-small {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
 	}
 </style>

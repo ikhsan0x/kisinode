@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { nameOf } from '#lib/format.ts';
+	import { here } from '#lib/view.ts';
 	import CopyButton from './CopyButton.svelte';
 
 	/** The name of a contact or a short address, which leads to its page. */
@@ -8,7 +8,7 @@
 	const name = $derived(nameOf(address));
 </script>
 
-<a class={{ mono: name.includes('…') }} href="{resolve('/app/address')}?a={address}">{name}</a>
+<a class={{ mono: name.includes('…') }} href="{here('/address')}?a={address}">{name}</a>
 {#if copy}<CopyButton text={address} label={name} bare />{/if}
 
 <style>

@@ -2,6 +2,8 @@
 	import type { Snippet } from 'svelte';
 	import { app } from '#lib/app.svelte.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { shell } from '#lib/desktop/shell.svelte.ts';
+	import { isDesktop } from '#lib/view.ts';
 	import Icon from './Icon.svelte';
 	import Tabs from './Tabs.svelte';
 
@@ -14,12 +16,21 @@
 		/** Replaces the title. */
 		header?: Snippet;
 		actions?: Snippet;
+		/** On a computer: uses the whole width instead of one column. */
+		wide?: boolean;
 		/** Stays at the bottom, above the tabs. */
 		footer?: Snippet;
 		children: Snippet;
 	}
 
-	let { title, back, tab = 'home', header, actions, footer, children }: Props = $props();
+	let { title, back, tab = 'home', header, actions, wide = false, footer, children }: Props = $props();
+
+	/** The frame around it has the title and the menu. */
+	const framed = $derived(isDesktop() && app.phase === 'ready');
+	$effect.pre(() => {
+		shell.title = title;
+		shell.back = back;
+	});
 
 	/** People also come here from other pages than the usual one. */
 	function goBack(event: MouseEvent) {
@@ -35,6 +46,13 @@
 	<title>{title} · Kisinode</title>
 </svelte:head>
 
+{#if framed}
+	<div class={['framed', { wide }]}>
+		{#if actions}<div class="framed-actions">{@render actions()}</div>{/if}
+		{@render children()}
+		{#if footer}<div class="framed-footer">{@render footer()}</div>{/if}
+	</div>
+{:else}
 <div class="page">
 	<header>
 		{#if back}
@@ -62,8 +80,32 @@
 		{#if app.phase === 'ready'}<Tabs active={tab} />{/if}
 	</div>
 </div>
+{/if}
 
 <style>
+	.framed {
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+		width: 100%;
+		max-width: 720px;
+	}
+
+	.wide {
+		max-width: none;
+	}
+
+	.framed-actions {
+		display: flex;
+		justify-content: flex-end;
+	}
+
+	.framed-footer {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
 	.page {
 		display: flex;
 		flex-direction: column;

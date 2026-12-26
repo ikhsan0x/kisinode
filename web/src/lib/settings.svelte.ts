@@ -25,10 +25,15 @@ export interface Site {
 
 export type SettingsLanguage = 'en' | 'id';
 
+/** `black` is called Dark in the settings. `dim` was the only one until December 2026. */
+export type Night = 'dim' | 'black';
+
 interface Stored {
 	/** Raised whenever older values mean something else, see `renew`. */
 	version: number;
 	theme: 'dark' | 'light' | 'system';
+	/** What dark looks like. */
+	night: Night;
 	language: 'id' | 'en' | 'system';
 	/** Which character separates decimals. */
 	decimal: ',' | '.';
@@ -42,6 +47,8 @@ interface Stored {
 	contacts: Contact[];
 	contracts: SavedContract[];
 	sites: Site[];
+	/** Which website the user prefers on a computer. Missing before they have chosen. */
+	view?: 'mobile' | 'desktop';
 }
 
 const KEY = 'kisinode-settings';
@@ -50,6 +57,7 @@ const browser = typeof window !== 'undefined';
 const DEFAULTS: Stored = {
 	version: 2,
 	theme: 'dark',
+	night: 'dim',
 	language: 'en',
 	decimal: '.',
 	hideBalance: false,
@@ -110,11 +118,19 @@ class Settings {
 		this.applyTheme();
 	}
 
+	/** Changes the theme. What dark looks like is kept for later. */
+	setLook(look: Night | 'light' | 'system'): void {
+		const isDark = look === 'dim' || look === 'black';
+		this.set(isDark ? { theme: 'dark', night: look } : { theme: look });
+	}
+
 	applyTheme(): void {
-		const { theme } = this.stored;
+		const { theme, night } = this.stored;
 		const light =
 			theme === 'light' || (theme === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
-		document.documentElement.dataset.theme = light ? 'light' : 'dark';
+		document.documentElement.dataset.theme = light ? 'light' : night;
+		const ground = getComputedStyle(document.documentElement).getPropertyValue('--ground');
+		document.querySelector('meta[name=theme-color]')?.setAttribute('content', ground);
 		document.documentElement.lang = this.language;
 	}
 
@@ -135,6 +151,16 @@ class Settings {
 	saveContract(contract: SavedContract): void {
 		const others = this.stored.contracts.filter(({ address }) => address !== contract.address);
 		this.set({ contracts: [contract, ...others] });
+	}
+
+	/** Forgets a contract. The chain keeps it. */
+	removeContract(address: string): void {
+		this.set({ contracts: this.stored.contracts.filter((contract) => contract.address !== address) });
+	}
+
+	/** From then on, the website has to ask for the address again. */
+	removeSite(origin: string): void {
+		this.set({ sites: this.stored.sites.filter((site) => site.origin !== origin) });
 	}
 }
 

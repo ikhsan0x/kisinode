@@ -1,11 +1,11 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatCost } from '#lib/format.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
 	import type { Key, StakeRequest } from '#lib/node/types.ts';
+	import { here } from '#lib/view.ts';
 	import Dialog from './Dialog.svelte';
 	import Fact from './Fact.svelte';
 	import Group from './Group.svelte';
@@ -37,7 +37,7 @@
 	async function send(key: Key) {
 		const id = await app.call('stake', key, request);
 		if (onsent) onsent();
-		else await goto(`${resolve('/app/transaction')}?id=${id}`);
+		else await goto(`${here('/transaction')}?id=${id}`);
 	}
 </script>
 

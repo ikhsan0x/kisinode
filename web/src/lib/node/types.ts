@@ -471,8 +471,9 @@ export interface NodeApi {
 	transactions(address: string | undefined, limit: number): TransactionView[];
 	activity(minutes: number): ActivityView;
 	validators(): ValidatorView[];
-	/** Votes with the key of this wallet, until the page is closed. */
-	startValidator(key: Key): void;
+	/** Votes with the key of this wallet, until the page is closed. Tells everybody what it
+	 * runs on, see `deviceCode`. */
+	startValidator(key: Key, device: number): void;
 	/** Leaves the network properly, which takes up to two hours. `false` stays. */
 	leaveValidator(leave: boolean): void;
 	/** Stops at once. */

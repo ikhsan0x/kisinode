@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
+	import { goes, type Direction } from '#lib/activity.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatDay } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { TransactionView } from '#lib/node/types.ts';
+	import { here } from '#lib/view.ts';
 	import Choice from '#lib/ui/Choice.svelte';
 	import ExplorerLink from '#lib/ui/ExplorerLink.svelte';
 	import Group from '#lib/ui/Group.svelte';
@@ -13,15 +14,10 @@
 
 	const PAGE = 50;
 
-	let filter = $state<'all' | 'in' | 'out'>('all');
+	let filter = $state<Direction>('all');
 	let limit = $state(PAGE);
 
-	const matching = $derived(
-		app.history.filter((tx) => {
-			if (filter === 'in') return tx.to === app.address;
-			return filter === 'all' || tx.from === app.address;
-		})
-	);
+	const matching = $derived(app.history.filter((tx) => goes(tx, filter, app.address)));
 	const days = $derived.by(() => {
 		const days: { name: string; transactions: TransactionView[] }[] = [];
 		for (const tx of matching.slice(0, limit)) {
@@ -33,7 +29,7 @@
 	});
 </script>
 
-<Page title={t().history.title} back={resolve('/app')}>
+<Page title={t().history.title} back={here('')}>
 	<Choice
 		label={t().history.title}
 		value={filter}

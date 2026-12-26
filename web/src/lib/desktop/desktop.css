@@ -1,0 +1,185 @@
+/* Only for pages below /desktop. The colors come from app.css */
+.desktop {
+	--side: #0e1428;
+	--gap: 16px;
+}
+
+:root[data-theme='black'] .desktop {
+	--side: #070709;
+}
+
+:root[data-theme='light'] .desktop {
+	--side: #ffffff;
+}
+
+.desktop .panel {
+	min-width: 0;
+	padding: 18px 20px;
+	border-radius: 14px;
+	background: var(--panel);
+	box-shadow: inset 0 0 0 1px var(--rim);
+}
+
+/* Panels next to each other. `--columns` is any value of `grid-template-columns` */
+.desktop .columns {
+	display: grid;
+	grid-template-columns: var(--columns, repeat(2, minmax(0, 1fr)));
+	gap: var(--gap);
+	align-items: stretch;
+}
+
+/* Panels that move to the next row if they do not fit. See `flex` of `Panel` */
+.desktop .flow {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--gap);
+	align-items: stretch;
+}
+
+.desktop .stacked {
+	display: flex;
+	flex-direction: column;
+	gap: var(--gap);
+	min-width: 0;
+}
+
+@media (max-width: 1180px) {
+	.desktop .columns:not(.keep) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.desktop .link {
+	color: var(--accent);
+	font-size: 14px;
+	font-weight: 500;
+	text-decoration: none;
+}
+
+.desktop .link:hover {
+	text-decoration: underline;
+}
+
+/* As wide as its text, unlike the ones on phones */
+.desktop .button.fit {
+	display: inline-flex;
+	width: auto;
+	min-height: 44px;
+	padding: 0 18px;
+	border-radius: 11px;
+	font-size: 15px;
+	white-space: nowrap;
+}
+
+.desktop .button.small {
+	min-height: 38px;
+	padding: 0 14px;
+	border-radius: 10px;
+	font-size: 14px;
+}
+
+.desktop .button.line {
+	border: 1px solid var(--edge);
+	background: none;
+	color: var(--text);
+}
+
+.desktop .button:not(:disabled):hover {
+	filter: brightness(1.08);
+}
+
+.desktop .tag {
+	display: inline-block;
+	padding: 2px 9px;
+	border-radius: 7px;
+	background: var(--cell);
+	color: var(--text);
+	font-size: 12.5px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.desktop .tag.good {
+	color: var(--accent);
+}
+
+.desktop .tag.bad {
+	color: var(--red);
+}
+
+/* Wide tables scroll inside of their panel */
+.desktop .scroller {
+	overflow-x: auto;
+}
+
+.desktop .table {
+	width: 100%;
+	border-collapse: separate;
+	border-spacing: 0;
+	font-size: 14px;
+	font-variant-numeric: tabular-nums;
+}
+
+.desktop .table :is(th, td) {
+	padding: 11px 12px;
+	border-bottom: 1px solid var(--line);
+	text-align: left;
+	font-weight: 400;
+}
+
+.desktop .table :is(th, td):first-child {
+	padding-left: 0;
+}
+
+.desktop .table :is(th, td):last-child {
+	padding-right: 0;
+}
+
+.desktop .table thead th {
+	padding-block: 0 9px;
+	color: var(--muted);
+	font-size: 13px;
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+.desktop .table tbody th {
+	font-weight: 500;
+}
+
+.desktop .table tbody tr:last-child > * {
+	border-bottom: 0;
+}
+
+.desktop .table .right {
+	text-align: right;
+}
+
+.desktop .table a {
+	text-decoration: none;
+}
+
+.desktop .table a:hover {
+	text-decoration: underline;
+}
+
+.desktop .field {
+	min-height: 44px;
+	padding: 0 14px;
+	border-radius: 10px;
+	background: var(--ground);
+	font-size: 15px;
+	font-weight: 500;
+}
+
+.desktop textarea.field {
+	padding-block: 11px;
+}
+
+.desktop kbd {
+	padding: 3px 8px;
+	border-radius: 6px;
+	background: var(--cell);
+	color: var(--text);
+	font: 500 12px var(--mono);
+}

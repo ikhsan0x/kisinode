@@ -1,4 +1,5 @@
 /** What the page does while this browser is a validator. */
+import { t } from './i18n/index.svelte';
 import type { ValidatorStatus } from './node/types';
 
 /** What the network keeps from every new validator, in KISI. See `REGISTRATION_FEE` in
@@ -7,6 +8,23 @@ export const REGISTRATION_FEE = 10;
 
 export const isRunning = (validator: ValidatorStatus | null | undefined): boolean =>
 	!!validator && ['waits', 'votes', 'leaving'].includes(validator.state);
+
+/** What this browser does as a validator, in words. `null` if there is nothing to tell. */
+export function roleOf(validator: ValidatorStatus | null | undefined): string | null {
+	const { missed, waits, votes, leaving } = t().runValidator;
+	const names = { missed, waits, votes, leaving, off: null };
+	return validator ? names[validator.state] : null;
+}
+
+/** What this browser runs on, as a number from kips/kip-9.md. Only for people to see. */
+export function deviceCode(): number {
+	const { userAgent, maxTouchPoints } = navigator;
+	const { userAgentData } = navigator as { userAgentData?: { mobile: boolean } };
+	// An iPad pretends to be a Mac, but no Mac has a touch screen
+	const isPad = /Macintosh/.test(userAgent) && maxTouchPoints > 1;
+	const isPhone = userAgentData?.mobile || /Android|iPhone|iPad|iPod/.test(userAgent) || isPad;
+	return isPhone ? 3 : 2;
+}
 
 /** Keeps the screen on, because phones stop everything else with it. Returns what ends
  * that. */

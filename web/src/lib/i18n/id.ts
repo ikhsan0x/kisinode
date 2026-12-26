@@ -23,6 +23,11 @@ export const id = {
 		today: 'Hari ini',
 		yesterday: 'Kemarin'
 	},
+	wide: {
+		text: 'Ada versi untuk layar lebar, dengan isi lebih banyak di setiap halaman.',
+		open: 'Buka',
+		stay: 'Tetap di sini'
+	},
 	start: {
 		headline: 'Buka aplikasi, jadi node.',
 		text: 'Blockchain untuk belajar. Perangkat Anda ikut menjaga jaringannya.',
@@ -486,7 +491,7 @@ export const id = {
 		rewardsNote: 'untuk semua penitip',
 		next: 'Reward berikutnya',
 		nextIn: (time: string) => `${time} lagi`,
-		nextSoon: 'Di blok berikutnya',
+		nextSoon: 'Blok berikut',
 		nextNote: 'dibagikan tiap jam',
 		total: 'Total stake',
 		totalNote: (n: string) => `${n} validator aktif`,
@@ -541,6 +546,29 @@ export const id = {
 		commission: 'Komisi',
 		others: 'Belum aktif',
 		next: 'Masuk di masa berikutnya',
+		uptime: 'Uptime',
+		uptimeNote: 'Bagian dari semua jam yang ada absennya. Validator yang melewatkan satu jam tidak bisa memberi suara di jam berikutnya.',
+		day: '24 jam',
+		week: '7 hari',
+		month: '30 hari',
+		missedHours: 'Terlewat dalam 7 hari',
+		hours: (n: number) => `${n} jam`,
+		since: 'Validator sejak',
+		checkIn: 'Absen terakhir',
+		strip: (hours: number, missed: number) => `Absen dalam ${hours} jam terakhir, ${missed === 0 ? 'tidak ada' : missed} yang terlewat`,
+		hourSeen: 'absen',
+		hourMissed: 'terlewat',
+		hourBefore: 'belum menjadi validator',
+		hourOpen: 'belum absen, masih bisa',
+		runsOn: 'Berjalan di',
+		devices: {
+			server: 'Server',
+			desktop: 'Browser di komputer',
+			phone: 'Browser di HP',
+			app: 'Aplikasi Android',
+			browser: 'Browser'
+		},
+		deviceNote: 'Menurut validatornya sendiri. Tidak ada yang bisa memeriksanya.',
 		tooStrong: 'Satu validator memegang lebih dari sepertiga suara. Kalau ia mati, rantai berhenti menunggunya. Lebih baik titipkan ke yang lain.',
 		howTitle: 'Cara kerjanya',
 		how: [
@@ -653,6 +681,7 @@ export const id = {
 		look: 'Tampilan',
 		theme: 'Tema',
 		dark: 'Gelap',
+		dim: 'Redup',
 		light: 'Terang',
 		system: 'Otomatis',
 		language: 'Bahasa',

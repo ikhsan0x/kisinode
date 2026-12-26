@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import TransferRow from '#lib/ui/TransferRow.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Page from '#lib/ui/Page.svelte';
@@ -12,7 +12,7 @@
 	const found = latest(() => app.call('transactions', undefined, limit));
 </script>
 
-<Page title={t().explore.latestTransactions} back={resolve('/app/explore')} tab="explore">
+<Page title={t().explore.latestTransactions} back={here('/explore')} tab="explore">
 	{#if found.value?.length}
 		<Group>
 			{#each found.value as tx (tx.id)}

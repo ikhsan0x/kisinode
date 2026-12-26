@@ -6,6 +6,9 @@ import type { StakedView, StakesView } from './node/types';
 /** One account can have stakes at this many validators. */
 export const MAX_TARGETS = 16;
 
+/** So many are elected for each period, see docs/STAKING.md. */
+export const MAX_VALIDATORS = 16;
+
 /** Whoever decides now. Before the first election, everybody who could. */
 export function active(stakes: StakesView): StakedView[] {
 	const voting = stakes.validators.filter(({ votes }) => votes > 0);
@@ -75,4 +78,15 @@ export function totalStake({ validators }: StakesView): string {
 
 function sumOf(validators: StakedView[]): string {
 	return fromUnits(validators.reduce((sum, { stake }) => sum + toUnits(stake), 0n));
+}
+
+/** Days until stake that is taken back can be claimed. */
+export const waitDays = (stakes: StakesView | null | undefined): number =>
+	Math.max(1, Math.round((stakes?.unbondingSeconds ?? 604_800) / 86_400));
+
+/** What has waited long enough, all together. `null` if nothing has. */
+export function claimable(stakes: StakesView | null | undefined): string | null {
+	const ready = (stakes?.own.unbonding ?? []).filter((entry) => entry.ready === null);
+	if (ready.length === 0) return null;
+	return fromUnits(ready.reduce((sum, { amount }) => sum + toUnits(amount), 0n));
 }

@@ -1,21 +1,10 @@
 <script lang="ts">
-	import {
-		BadValue,
-		encodeCall,
-		explainRefusal,
-		isRead,
-		parseValues,
-		readOutput,
-		signatureOf,
-		type Abi,
-		type AbiFunction,
-		type Shown
-	} from '#lib/abi.ts';
-	import { app } from '#lib/app.svelte.ts';
-	import { parseAmount } from '#lib/format.ts';
-	import { explain, t } from '#lib/i18n/index.svelte.ts';
+	import { encodeCall, isRead, signatureOf, type Abi, type AbiFunction, type Shown } from '#lib/abi.ts';
+	import { askContract, readCall } from '#lib/contracts.ts';
+	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import Arguments from './Arguments.svelte';
+	import CallValues from './CallValues.svelte';
 	import Execute from './Execute.svelte';
 
 	interface Props {
@@ -40,11 +29,7 @@
 	let result = $state.raw<Shown>();
 	let call = $state.raw<{ input: string; value: string }>();
 
-	async function ask(input: string): Promise<Shown> {
-		const answer = await app.call('read', address, input);
-		if (!answer.success) throw new Error(await explainRefusal(answer, abi));
-		return readOutput(item, answer.output);
-	}
+	const ask = (input: string) => askContract(address, item, input, abi);
 
 	const constant = latest(
 		async () => (simple ? ask(encodeCall(item, [])).catch(() => null) : undefined),
@@ -55,30 +40,12 @@
 		event.preventDefault();
 		failure = '';
 		result = undefined;
-		let input: string;
 		try {
-			const values = await parseValues(item.inputs, texts);
-			input = encodeCall(item, values);
+			const typed = await readCall(item, texts, amount);
+			if (reads) result = await ask(typed.input);
+			else call = typed;
 		} catch (error) {
-			const { message } = error as Error;
-			failure =
-				error instanceof BadValue || !/^[a-z_]+$/.test(message)
-					? t().contracts.badValue
-					: explain(message);
-			return;
-		}
-		const value = parseAmount(amount || '0');
-		if (value === null) {
-			failure = t().errors.bad_amount;
-			return;
-		}
-		if (reads) {
-			await ask(input).then(
-				(shown) => (result = shown),
-				(error: Error) => (failure = error.message)
-			);
-		} else {
-			call = { input, value };
+			failure = (error as Error).message;
 		}
 	}
 </script>
@@ -137,13 +104,7 @@
 		returns
 		onclose={() => (call = undefined)}
 	>
-		<ul class="card">
-			{#each item.inputs as param, i (i)}
-				<li class="output"><span class="muted">{param.name || param.type}</span> {texts[i]}</li>
-			{:else}
-				<li class="muted">{t().contracts.noArguments}</li>
-			{/each}
-		</ul>
+		<CallValues {item} {texts} />
 	</Execute>
 {/if}
 

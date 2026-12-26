@@ -40,6 +40,7 @@
 		padding: 0 14px;
 		border-radius: 12px;
 		background: var(--panel);
+		box-shadow: inset 0 0 0 1px var(--rim);
 	}
 
 	.rows > :global(* + *) {

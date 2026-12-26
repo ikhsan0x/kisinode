@@ -23,24 +23,36 @@ export function formatToken({ units, decimals, symbol }: TokenBalance, shown = 4
 	return `${formatAmount(fromUnits(BigInt(units), decimals), shown)} ${symbol}`;
 }
 
-/** What a transaction has moved: tokens, or else KISI. Nothing if it only did
- * something in a contract. */
-export function movedBy(tx: TransactionView, address: string): { text: string; incoming: boolean } {
-	if (tx.kind === 'withdraw' || tx.kind === 'report') {
-		return { text: tx.returned ? `${formatAmount(tx.returned)} KISI` : '', incoming: true };
-	}
+/** What a transaction has moved: tokens, or else KISI. */
+export interface Movement {
+	/** Exact. Missing if the transaction only did something in a contract. */
+	amount: string | null;
+	symbol: string;
+	incoming: boolean;
+}
+
+export function movementOf(tx: TransactionView, address: string): Movement {
+	const kisi = (amount: string | null, incoming: boolean) => ({ amount, symbol: 'KISI', incoming });
+	if (tx.kind === 'withdraw' || tx.kind === 'report') return kisi(tx.returned, true);
 	const token = tx.tokens.find(({ from, to }) => from === address || to === address);
 	// Only the own part of a payment to many
 	if (tx.steps.length > 0 && tx.from !== address) {
 		const mine = tx.steps.filter(({ to }) => to === address).map(({ value }) => toUnits(value));
 		const sum = mine.reduce((sum, units) => sum + units, 0n);
-		if (sum > 0n) return { text: `${formatAmount(fromUnits(sum))} KISI`, incoming: true };
+		if (sum > 0n) return kisi(fromUnits(sum), true);
 	}
 	if (token && tx.value === '0') {
-		return { text: formatToken(token), incoming: token.from !== address };
+		const amount = fromUnits(BigInt(token.units), token.decimals);
+		return { amount, symbol: token.symbol, incoming: token.from !== address };
 	}
-	const text = tx.kind !== 'transfer' && tx.value === '0' ? '' : `${formatAmount(tx.value)} KISI`;
-	return { text, incoming: tx.from !== address };
+	const isNothing = tx.kind !== 'transfer' && tx.value === '0';
+	return kisi(isNothing ? null : tx.value, tx.from !== address);
+}
+
+/** The same for people. The text is empty if nothing was moved. */
+export function movedBy(tx: TransactionView, address: string): { text: string; incoming: boolean } {
+	const { amount, symbol, incoming } = movementOf(tx, address);
+	return { text: amount === null ? '' : `${formatAmount(amount)} ${symbol}`, incoming };
 }
 
 /** Groups thousands, and cuts off decimals that nobody reads. Never rounds up. */
@@ -70,6 +82,11 @@ export function formatDecimal(value: number, digits = 1): string {
 
 export function formatPercent(share: number): string {
 	return `${Math.round(share * 100)}%`;
+}
+
+/** A share of time. Never rounds up, or a missed hour would look like nothing. */
+export function formatUptime(share: number | null): string {
+	return share === null ? '–' : `${formatDecimal(Math.floor(share * 1000) / 10)}%`;
 }
 
 /** What something earns in a year, in percent. Can be in the thousands. */

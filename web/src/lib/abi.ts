@@ -327,13 +327,16 @@ export interface Call {
 export async function explainCall(to: string | null, input: string): Promise<Call | null> {
 	if (to && !savedAbi(to)) await kisiscan.ask(to);
 	const found = findFunction(to, input.slice(0, 8));
-	if (!found) return null;
-	const { item, namedBy } = found;
+	const args = found && (await readInput(found.item, input));
+	return args ? { ...found, args } : null;
+}
+
+/** The arguments of a call. `null` if another function has the same selector. */
+export async function readInput(item: AbiFunction, input: string): Promise<Shown | null> {
 	try {
 		const { args } = decodeFunctionData({ abi: [item], data: withPrefix(input) });
-		return { item, namedBy, args: await showAll(item.inputs, (args ?? []) as unknown[]) };
+		return await showAll(item.inputs, (args ?? []) as unknown[]);
 	} catch {
-		// Another function with the same selector
 		return null;
 	}
 }

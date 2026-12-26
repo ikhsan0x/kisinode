@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { abiFor, explainRefusal } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
+	import { readAddress } from '#lib/contacts.ts';
 	import {
 		cleanAmount,
 		formatAmount,
@@ -17,6 +17,7 @@
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
 	import type { Call, SessionOffer } from '#lib/node/types.ts';
 	import { settings } from '#lib/settings.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import AddressText from '#lib/ui/AddressText.svelte';
 	import Approve from '#lib/ui/Approve.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
@@ -80,9 +81,9 @@
 		to = parsePaymentLink(to).address;
 		if (!to) return;
 		try {
-			({ address: to } = await app.call('readAddress', to));
+			({ address: to } = await readAddress(to));
 		} catch (error) {
-			addressError = explain((error as Error).message);
+			addressError = (error as Error).message;
 		}
 	}
 
@@ -104,7 +105,7 @@
 	}
 
 	async function sent(id: string) {
-		await goto(`${resolve('/app/transaction')}?id=${id}`, { replaceState: true });
+		await goto(`${here('/transaction')}?id=${id}`, { replaceState: true });
 	}
 </script>
 
@@ -118,7 +119,7 @@
 	</button>
 {/snippet}
 
-<Page title={t().send.title} back={resolve('/app')} {footer}>
+<Page title={t().send.title} back={here('')} {footer}>
 	<section>
 		<label class="label" for="to">{t().send.to}</label>
 		<div class="address field">
@@ -158,7 +159,7 @@
 					{contact.name}
 				</button>
 			{/each}
-			<a href={resolve('/app/settings/contacts')}>{t().send.contacts}</a>
+			<a href={here('/settings/contacts')}>{t().send.contacts}</a>
 		</div>
 	</section>
 

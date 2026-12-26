@@ -1,4 +1,5 @@
-/** Asks a node on the internet, for pages without a node of their own. */
+/** Asks a node on the internet: for pages without a node of their own, and for what the one
+ * in the browser cannot answer. */
 
 /** An answer of the node, in its own words. */
 export class RpcError extends Error {

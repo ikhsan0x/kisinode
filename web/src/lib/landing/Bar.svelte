@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import logo from '../assets/logo.svg';
 	import { settings, type SettingsLanguage } from '../settings.svelte.ts';
 	import { wantsCalm } from './motion.ts';
 	import { landing, type LandingTexts } from './texts.ts';
+	import { wallet } from './wallet.svelte.ts';
 
 	/** The header, and the way back to the top. */
 	let { texts, language }: { texts: LandingTexts; language: SettingsLanguage } = $props();
@@ -103,7 +103,7 @@
 				<path class="moon" d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z" />
 			</svg>
 		</button>
-		<a class="press small" href={resolve('/app')}>{texts.open}</a>
+		<a class="press small" href={wallet.href}>{texts.open}</a>
 		<details bind:this={menu}>
 			<summary class="round" aria-label={texts.menu}>
 				<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 8h16M4 16h16" /></svg>
@@ -112,7 +112,7 @@
 				{#each links as [href, label] (href)}
 					<a {href} onclick={() => menu && (menu.open = false)}>{label}</a>
 				{/each}
-				<a href={resolve('/app')}>{texts.open}</a>
+				<a href={wallet.href}>{texts.open}</a>
 			</div>
 		</details>
 	</div>

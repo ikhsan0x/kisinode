@@ -38,7 +38,7 @@ const TICK_MS = 200;
 /** While catching up, the history can change thousands of times. */
 const HISTORY_MS = 2_000;
 /** Slots that the page may show. */
-const SLOTS = 78;
+const SLOTS = 180;
 
 type Output = [peer: number, action: Uint8Array<ArrayBuffer> | string][];
 
@@ -425,12 +425,12 @@ const handlers: Handlers = {
 	activity: (minutes) => JSON.parse(running().activity(minutes, Date.now())),
 	validators: () => JSON.parse(running().validators(Date.now())),
 
-	async startValidator(key) {
+	async startValidator(key, device) {
 		if (!writable) throw new Error('storage');
 		careful = true;
 		try {
 			await changeRole((node) =>
-				node.startValidator(vault(), passwordOf(key), random(48), Date.now())
+				node.startValidator(vault(), passwordOf(key), device, random(48), Date.now())
 			);
 		} catch (error) {
 			careful = running().isValidator();

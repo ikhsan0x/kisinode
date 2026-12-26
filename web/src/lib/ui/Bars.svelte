@@ -9,9 +9,15 @@
 		describe: (value: number) => string;
 		/** Shown while no bar is selected. */
 		summary: string;
+		/** Below the bars, from left to right. Otherwise the names of the first and the last. */
+		axis?: string[];
+		/** For computers: a panel that is as high as the ones next to it. */
+		wide?: boolean;
+		/** See `Panel`. */
+		flex?: string;
 	}
 
-	let { title, values, name, describe, summary }: Props = $props();
+	let { title, values, name, describe, summary, axis, wide = false, flex }: Props = $props();
 
 	let selected = $state<number>();
 	const highest = $derived(Math.max(1, ...values));
@@ -25,7 +31,7 @@
 	}
 </script>
 
-<section class="card">
+<section class={wide ? 'panel wide' : 'card'} style:flex>
 	<div class="head">
 		<h2>{title}</h2>
 		<output class="small numeric">
@@ -60,8 +66,7 @@
 		{/each}
 	</div>
 	<div class="axis small muted numeric" aria-hidden="true">
-		<span>{name(0)}</span>
-		<span>{name(last)}</span>
+		{#each axis ?? [name(0), name(last)] as text (text)}<span>{text}</span>{/each}
 	</div>
 	<div class="hidden">
 		<table>
@@ -143,6 +148,29 @@
 		min-height: 3px;
 		border-radius: 4px 4px 0 0;
 		background: var(--bar);
+	}
+
+	.wide {
+		display: flex;
+		flex-direction: column;
+	}
+
+	.wide h2 {
+		font-size: 16px;
+		white-space: nowrap;
+	}
+
+	.wide output {
+		text-align: right;
+	}
+
+	.wide .plot {
+		flex: 1;
+		min-height: 150px;
+	}
+
+	.wide .column {
+		padding: 0 2px;
 	}
 
 	/* Only for screen readers. Tables ignore a height, so it is around one */

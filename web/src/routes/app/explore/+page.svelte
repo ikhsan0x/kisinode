@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import {
 		formatAgo,
@@ -13,6 +12,8 @@
 	} from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
+	import { find } from '#lib/search.ts';
+	import { here } from '#lib/view.ts';
 	import Bars from '#lib/ui/Bars.svelte';
 	import BlockRow from '#lib/ui/BlockRow.svelte';
 	import Group from '#lib/ui/Group.svelte';
@@ -44,23 +45,8 @@
 	async function search(event: SubmitEvent) {
 		event.preventDefault();
 		missing = false;
-		// Upper and lower case only matter in addresses
-		const text = query.trim();
-		if (/^[\d.,]+$/.test(text)) {
-			const height = Number(text.replace(/[.,]/g, ''));
-			if (await app.call('block', height)) return goto(`${resolve('/app/block')}?n=${height}`);
-		} else if (/^(0x)?[0-9a-f]{64}$/i.test(text)) {
-			const wanted = text.toLowerCase().slice(-64);
-			if (await app.call('transaction', wanted)) {
-				return goto(`${resolve('/app/transaction')}?id=${wanted}`);
-			}
-			const all = await app.call('blocks', Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-			const block = all.find(({ id }) => id === wanted);
-			if (block) return goto(`${resolve('/app/block')}?n=${block.height}`);
-		} else {
-			const account = await app.call('account', text).catch(() => undefined);
-			if (account) return goto(`${resolve('/app/address')}?a=${account.address}`);
-		}
+		const found = await find(query);
+		if (found) return goto(found);
 		missing = true;
 	}
 
@@ -104,7 +90,7 @@
 					label: t().explore.latestBlock,
 					value: formatInteger(status.height),
 					note: status.height > 0 ? formatAgo(status.time, app.now) : undefined,
-					href: resolve('/app/explore/blocks')
+					href: here('/explore/blocks')
 				},
 				{
 					label: t().explore.waiting,
@@ -120,7 +106,7 @@
 					label: t().validator.title,
 					value: formatInteger(activity.value.validators),
 					note: t().explore.seeValidators,
-					href: resolve('/app/validator')
+					href: here('/validator')
 				}
 			]}
 		/>
@@ -137,13 +123,13 @@
 	{/if}
 	{#if blocks.value?.length}
 		<Group title={t().explore.latestBlocks}>
-			{#snippet aside()}{@render all(resolve('/app/explore/blocks'))}{/snippet}
+			{#snippet aside()}{@render all(here('/explore/blocks'))}{/snippet}
 			{#each blocks.value.slice(0, ROWS) as block (block.height)}
 				<BlockRow {block} />
 			{/each}
 		</Group>
 		<Group title={t().explore.latestTransactions}>
-			{#snippet aside()}{@render all(resolve('/app/explore/transactions'))}{/snippet}
+			{#snippet aside()}{@render all(here('/explore/transactions'))}{/snippet}
 			{#each transactions.value ?? [] as tx (tx.id)}
 				<TransferRow {tx} />
 			{/each}

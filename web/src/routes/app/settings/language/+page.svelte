@@ -1,13 +1,13 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import Radio from '#lib/ui/Radio.svelte';
 </script>
 
-<Page title={t().language.title} back={resolve('/app/settings')}>
+<Page title={t().language.title} back={here('/settings')}>
 	<Radio
 		title={t().language.app}
 		value={settings.stored.language}

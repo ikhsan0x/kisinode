@@ -1,20 +1,15 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatDay, nameOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
-	import { settings, type Site } from '#lib/settings.svelte.ts';
+	import { settings } from '#lib/settings.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import Page from '#lib/ui/Page.svelte';
-
-	const sites = $derived(settings.stored.sites);
-
-	const disconnect = (gone: Site) =>
-		settings.set({ sites: sites.filter(({ origin }) => origin !== gone.origin) });
 </script>
 
-<Page title={t().connect.sites} back={resolve('/app/settings')}>
+<Page title={t().connect.sites} back={here('/settings')}>
 	<p>{t().connect.sitesIntro}</p>
-	{#each sites as site (site.origin)}
+	{#each settings.stored.sites as site (site.origin)}
 		<div class="card site">
 			<span>
 				<b>{new URL(site.origin).host}</b>
@@ -23,7 +18,7 @@
 					{#if site.address !== app.address}· {nameOf(site.address)}{/if}
 				</span>
 			</span>
-			<button type="button" onclick={() => disconnect(site)}>{t().connect.disconnect}</button>
+			<button type="button" onclick={() => settings.removeSite(site.origin)}>{t().connect.disconnect}</button>
 		</div>
 	{:else}
 		<p class="muted">{t().connect.noSites}</p>

@@ -3,15 +3,18 @@
 
 	interface Props {
 		label: string;
+		/** On a computer: more room, such as for a table. */
+		wide?: boolean;
 		onclose: () => void;
 		children: Snippet;
 	}
 
-	let { label, onclose, children }: Props = $props();
+	let { label, wide = false, onclose, children }: Props = $props();
 </script>
 
 <!-- Clicks on the dialog itself, not on its content, hit the area around it -->
 <dialog
+	class={{ wide }}
 	aria-label={label}
 	{onclose}
 	onclick={(event) => event.target === event.currentTarget && event.currentTarget.close()}
@@ -35,6 +38,22 @@
 
 	dialog::backdrop {
 		background: var(--scrim);
+	}
+
+	/* In the middle, because nobody holds a computer in one hand */
+	:global(.desktop) dialog {
+		max-width: 500px;
+		margin: auto;
+		border: 1px solid var(--line);
+		border-radius: 16px;
+	}
+
+	:global(.desktop) dialog.wide {
+		max-width: 860px;
+	}
+
+	:global(.desktop) dialog div {
+		padding: 24px;
 	}
 
 	div {

@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import Choice from '#lib/ui/Choice.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -18,24 +18,24 @@
 	<Switch on={stored.onMap} label={t().settings.onMap} onchange={(on) => app.setOnMap(on)} />
 {/snippet}
 
-<Page title={t().settings.title} back={resolve('/app')}>
+<Page title={t().settings.title} back={here('')}>
 	<Group title={t().settings.wallet}>
-		<Row icon="key" label={t().settings.words} href={resolve('/app/settings/phrase')} />
-		<Row icon="lock" label={t().settings.security} href={resolve('/app/settings/security')} />
+		<Row icon="key" label={t().settings.words} href={here('/settings/phrase')} />
+		<Row icon="lock" label={t().settings.security} href={here('/settings/security')} />
 		{#if app.status?.sessions}
-			<Row icon="clock" label={t().sessions.title} href={resolve('/app/settings/sessions')} />
+			<Row icon="clock" label={t().sessions.title} href={here('/settings/sessions')} />
 		{/if}
 		<Row
 			icon="globe"
 			label={t().connect.sites}
 			value={String(stored.sites.length)}
-			href={resolve('/app/settings/sites')}
+			href={here('/settings/sites')}
 		/>
 		<Row
 			icon="people"
 			label={t().settings.contacts}
 			value={String(stored.contacts.length)}
-			href={resolve('/app/settings/contacts')}
+			href={here('/settings/contacts')}
 		/>
 	</Group>
 	<Group title={t().settings.look}>
@@ -43,10 +43,11 @@
 			<span><span class="muted"><Icon name="moon" /></span>{t().settings.theme}</span>
 			<Choice
 				label={t().settings.theme}
-				value={stored.theme}
-				onchange={(theme) => settings.set({ theme })}
+				value={stored.theme === 'dark' ? stored.night : stored.theme}
+				onchange={(look) => settings.setLook(look)}
 				options={[
-					{ value: 'dark', label: t().settings.dark },
+					{ value: 'black', label: t().settings.dark },
+					{ value: 'dim', label: t().settings.dim },
 					{ value: 'light', label: t().settings.light },
 					{ value: 'system', label: t().settings.system }
 				]}
@@ -56,21 +57,21 @@
 			icon="globe"
 			label={t().settings.language}
 			value={t().settings.languageName}
-			href={resolve('/app/settings/language')}
+			href={here('/settings/language')}
 		/>
 		<Row
 			icon="bell"
 			label={t().settings.notifications}
 			value={notifies ? t().settings.on : t().settings.off}
-			href={resolve('/app/settings/notifications')}
+			href={here('/settings/notifications')}
 		/>
 	</Group>
 	<Group title={t().settings.node}>
 		<Row icon="pin" label={t().settings.onMap} note={t().settings.onMapNote} end={map} />
 	</Group>
 	<Group title={t().settings.app}>
-		<Row icon="help" label={t().settings.help} href={resolve('/app/settings/help')} />
-		<Row icon="info" label={t().settings.about} href={resolve('/app/settings/about')} />
+		<Row icon="help" label={t().settings.help} href={here('/settings/help')} />
+		<Row icon="info" label={t().settings.about} href={here('/settings/about')} />
 	</Group>
 </Page>
 

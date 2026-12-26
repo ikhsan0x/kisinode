@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatDuration, formatInteger } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { here } from '#lib/view.ts';
 	import Group from '#lib/ui/Group.svelte';
 	import Hexagon from '#lib/ui/Hexagon.svelte';
 	import Lattice from '#lib/ui/Lattice.svelte';
@@ -48,12 +48,12 @@
 					label: t().node.kept
 				},
 				{ value: formatDuration(app.now - app.startedAt), label: t().node.running },
-				{ value: t().node.roleValue, label: t().node.role, href: resolve('/app/validator') }
+				{ value: t().node.roleValue, label: t().node.role, href: here('/validator') }
 			]}
 		/>
 	{/if}
 	{#if app.links.length > 0}
-		{#snippet aside()}<a href={resolve('/app/map')}>{t().map.title}</a>{/snippet}
+		{#snippet aside()}<a href={here('/map')}>{t().map.title}</a>{/snippet}
 		<Group title={t().node.connections(app.links.length)} {aside}>
 			{#each app.links as link (link.peer)}
 				<Row

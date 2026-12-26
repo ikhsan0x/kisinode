@@ -18,14 +18,20 @@ announce(provider); // wagmi and others find it by themselves
 const reader = createPublicClient({ chain: kisinode, transport: http() });
 const wallet = createWalletClient({ chain: kisinode, transport: custom(provider) });
 
+let account;
+
 connectButton.onclick = async () => {
-	const [account] = await wallet.requestAddresses();
+	[account] = await wallet.requestAddresses();
+	payButton.disabled = false;
+};
+
+payButton.onclick = async () => {
 	const hash = await wallet.sendTransaction({ account, to: '0x…', value: parseEther('1') });
 	await reader.waitForTransactionReceipt({ hash });
 };
 ```
 
-**Ask from a click.** The wallet opens in a window, and browsers block windows that nobody has asked for.
+**Ask from a click.** The wallet opens in a window, and browsers block windows that nobody has asked for. One click opens one window, so connecting and paying have a button each (`payButton` starts disabled).
 
 | Works | Does not |
 |---|---|
