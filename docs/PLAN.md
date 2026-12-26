@@ -330,7 +330,7 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 7d | Validators in browsers | Start and stop work in a real browser, and no crash leads to two votes: **passed** in Chromium, on the public network, and in simulations. Real phones are missing |
 | 7e | Snapshots and checkpoints | **Done**: new nodes start without checking every block, and old validators cannot fool them ([rules](CONSENSUS.md#new-nodes)) |
 | 8a | License, KIPs, clearer stake page | **Done**: AGPL-3.0, [KIP-1](../kips/kip-1.md), and a stake page with the APR |
-| 8b | How much gas fits into a block | **Done**: measured on servers, in browsers and on a fast phone, which all follow the chain. A cheap phone is missing ([results](BENCHMARK.md)) |
+| 8b | How much gas fits into a block | Measured on servers, in browsers and on a fast phone. The storage in browsers is too slow for the worst blocks, and a cheap phone is missing ([results](BENCHMARK.md)) |
 | 8c | Design of the website for computers | **Done**: the owner has agreed to it |
 | 8d | Sessions, batches, sponsors, randomness, system contracts, gas | **Done**: a simulation passes the upgrade, and a test notices every rule that is broken on purpose ([KIP-2 to KIP-6](../kips/README.md)) |
 | 8e | Complete RPC, and a way for other websites to use the wallet | **Done**: `viem`, `ethers`, Foundry and Hardhat work, and a [sample app](../sdk/example/index.html) runs without ever seeing a key ([guide](DAPPS.md)) |

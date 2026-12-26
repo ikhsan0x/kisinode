@@ -1,6 +1,6 @@
 # Benchmarks
 
-Step 0 of the [plan](PLAN.md). **Status: not finished.** Two phones were measured and passed, but a cheap phone is still missing.
+Step 0 of the [plan](PLAN.md). **Status: not finished.** Two phones were measured. Both are fast enough for signatures and contracts, but the [storage in browsers](#what-a-browser-really-writes) is too slow for the worst blocks, and a cheap phone is still missing.
 
 ## How to measure a phone
 
@@ -217,10 +217,39 @@ December 26, 2026, with the page `/bench` in Chrome 159 and the rules of KIP-6. 
 | 180 payments in sessions | 0.11 s | 0.01 s | 0.08 s | less than 0.01 s |
 | 38 transfers | 0.04 s | 0.03 s | 0.01 s | 0.01 s |
 
-- **Both stay below the limit of 2 seconds.** The phone would reach it at 90 million gas, the computer at 151 million.
-- **The Galaxy is a fast phone.** One that is more than 1.5 times slower takes over 2 seconds for the worst block, so it would vote too late. It still follows the chain until it is 4.5 times slower, because a slot has 6 seconds.
+- **The processor is fast enough**, also for much slower phones: without the disk, every block takes less than 0.7 seconds on the Galaxy.
+- **The disk is counted too low here.** The page says that the phone manages 90 million gas and the computer 151 million, but it leaves out more than half of the records. See the next section.
 - **The upgrade does not make that worse.** Changing a slot costs 10,000 gas instead of 5,000, so a block with 60 million changes as many slots as one with 30 million does today.
 - The disk takes about 80% of the time for the two worst blocks. So the next step for phones is to write fewer records into IndexedDB, not to lower the gas limit.
+
+### What a browser really writes
+
+December 26, 2026, Chromium 159 on the server, with a database on its disk. The blocks change storage slots, and what the node stores for them (`RecentStore::take_changes`) was recorded and written again in three ways.
+
+`/bench` only writes new values and tree nodes. The node also writes a marker for everything that was replaced, and deletes the old versions and their markers 100 blocks later. For one block with 60 million gas in an almost empty database:
+
+| What is written | Operations | Time |
+|---|---|---|
+| Only what `/bench` counts | 16,500 | 0.86 s |
+| All that the node writes | 33,000 | 2.0 s |
+| Deleting it 100 blocks later | 33,000 | 2.7 s |
+
+So the worst block takes about 2.4 times longer to store than the page says. That would be about 2.9 seconds in total on the Galaxy and 1.7 on the computer, instead of 1.3 and 0.8 (calculated, not measured). A validator on the phone would vote too late for it. No table on this page contains the time for deleting old versions.
+
+The same blocks after 110 blocks with 15 million gas each, when the database holds 1 million records with 118 MB:
+
+| | One record per entry, as today | One record per block in IndexedDB | A file (OPFS) |
+|---|---|---|---|
+| Block with 60 million gas | **2,670 ms** | 12 ms | 1 ms |
+| Block with 15 million gas | 1,510 ms | 5 ms | 0.5 ms |
+| 38 transfers, plus what is deleted | 890 ms | 3 ms | 0.4 ms |
+| A vote, safely on the disk | 1.4 ms | 1.3 ms | 0.4 ms |
+| Reading everything when the app is opened | 6,300 ms | 250 ms | 50 ms |
+
+- The number of records decides, not their size. Reading and checking is not affected, because all of the state is in memory while the node runs.
+- A quiet network does not notice: 38 transfers take 22 ms in an almost empty database.
+- The disk of this server confirms writes faster than a phone does, so the times for votes only compare the three ways. Safari and Firefox were not measured.
+- One record per block needs a cleanup from time to time, which writes everything once more. That took 460 ms for 126 MB in IndexedDB.
 
 ## Conclusions so far
 

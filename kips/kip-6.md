@@ -53,7 +53,7 @@ An account exists if it has a balance, a nonce or code.
 
 - **1,000 gas per byte.** Then blocks at the target add 216 MB per day at most. Whoever fills them further raises the base fee by up to 37.5% with every block, which nobody can afford for long.
 - **60 million, and slow things cost twice as much.** So the worst block takes as long as before on every device: 0.30 s instead of 0.27 on a server. Nobody who can follow the network today loses that. Ordinary contracts and new data get the additional room.
-- **Not 200 million yet.** Then the worst block would take 1 second on a server and about 3 in a browser on a computer, and a slot has 6. A [fast phone](../docs/BENCHMARK.md#on-a-phone-and-a-computer-of-a-user) manages 90 million. More is possible once browsers write fewer records for each block.
+- **Not 200 million yet.** Then the worst block would take 1 second on a server and about 3 in a browser on a computer, and a slot has 6. More is possible once browsers write [fewer records](../docs/BENCHMARK.md#what-a-browser-really-writes) for each block.
 - **The target stays.** The base fee should rise as soon as blocks are used more than half of what a cheap server can do for a long time.
 - **Logs cost more**, because servers with the whole history keep them. With the old price, one could write 25 GB per day.
 - **Slots that are given up are not paid back later.** That invites people to store things only to sell the gas.
@@ -67,7 +67,7 @@ An account exists if it has a balance, a nonce or code.
 
 ## Security
 
-What stays possible: about 0.3 seconds of work per block on a server, 1 second in a browser on a computer and 1.3 seconds on a fast phone, as before. A validator with a tenth of a processor cannot keep up with the worst blocks, and could not before either. See the recommendation in `docs/BENCHMARK.md`.
+What stays possible: about 0.3 seconds of work per block on a server, and 2 to 3 seconds in a browser, as before. Most of that is its database, which writes [too many records](../docs/BENCHMARK.md#what-a-browser-really-writes). A validator with a tenth of a processor cannot keep up with the worst blocks, and could not before either. See the recommendation in `docs/BENCHMARK.md`.
 
 ## Tests
 
