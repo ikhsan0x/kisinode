@@ -632,6 +632,20 @@ async function checkSnapshot(browser) {
 			while ((await known()) <= height + 3) pay(other, '1');
 		};
 
+		/** Lets the server wait until the page knows the checkpoint. Else it could have these
+		 * few blocks before that, and would not need a snapshot. Counts from the next page on. */
+		const hold = async ({ page }) => {
+			const checkpoint = page.waitForResponse((response) => response.url().includes('/api/checkpoint'));
+			await page.routeWebSocket(
+				({ href }) => href.startsWith(url),
+				async (socket) => {
+					await (await checkpoint).finished();
+					await new Promise((resolve) => setTimeout(resolve, 200));
+					socket.connectToServer();
+				}
+			);
+		};
+
 		// A device that was there from the beginning
 		const lama = await Person.open(browser, site, 'Lama', network);
 		await lama.createWallet();
@@ -650,6 +664,8 @@ async function checkSnapshot(browser) {
 
 		// A new one gets everything from the server, but only a few blocks
 		const baru = await Person.open(browser, site, 'Baru', network);
+		await hold(baru);
+		await baru.page.reload();
 		await baru.createWallet();
 		await baru.page.getByText('1 connected').waitFor();
 		pay(baru.address, '3');
@@ -675,6 +691,7 @@ async function checkSnapshot(browser) {
 		await baru.balance('1.9987');
 
 		// The old one skips what it has missed, and still knows what it had before
+		await hold(lama);
 		await lama.page.goto(`${site}/app`);
 		await lama.balance('12');
 		await lama.open('explore/blocks');

@@ -53,7 +53,14 @@ jobs:
       - name: Test on wasm32, in Chrome
         run: |
           export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
-          cargo test --locked -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
+          set -o pipefail
+          # Now and then the runner asks for results before its page has loaded, and gives up.
+          # That says nothing about the tests, so only then they start again
+          for attempt in 1 2 3; do
+            if cargo test --locked -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown 2>&1 | tee test.log; then exit 0; fi
+            grep -q 'missing field `chunk`' test.log || exit 1
+          done
+          exit 1
         env:
           WASM_BINDGEN_USE_BROWSER: 1
           # Seconds for all tests of one file. The simulations take about 20
