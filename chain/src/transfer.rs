@@ -153,7 +153,7 @@ pub struct Position {
 pub fn transfer(
     account: &Account,
     position: Position,
-    rules: &Rules,
+    gas_limit: u64,
     (to, value): (Address, Amount),
     fee: Fee,
     randomness: &[u8; 32],
@@ -163,7 +163,6 @@ pub fn transfer(
         value,
         input: Vec::new(),
     };
-    let gas_limit = transfer_gas(rules, position.first);
     sign(account, position, action, gas_limit, fee, randomness)
 }
 
@@ -233,7 +232,8 @@ mod tests {
                 first,
             };
             let value = (account.address(), Amount::ONE_KISI);
-            let tx = transfer(&account, position, &rules, value, fee, &[0; 32]);
+            let gas = transfer_gas(&rules, first);
+            let tx = transfer(&account, position, gas, value, fee, &[0; 32]);
             let needed = intrinsic_gas(&rules, tx.encode().len());
             assert_eq!(tx.body.gas_limit, needed);
         }

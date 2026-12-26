@@ -6,7 +6,7 @@ use crate::{
     Address, Amount, Transaction,
     crypto::{Hash, tagged_hash},
     evm::Receipt,
-    genesis::EXTENDED_VERSION,
+    genesis::is_extended,
     merkle::merkle_root,
     randomness::Random,
 };
@@ -58,8 +58,7 @@ pub const BLOCK_OVERHEAD: usize = HEADER_LEN + 4;
 
 /// [`BLOCK_OVERHEAD`] for a block with this [`Header::version`].
 pub fn block_overhead(version: u32) -> usize {
-    let has_random = version & EXTENDED_VERSION != 0;
-    BLOCK_OVERHEAD + if has_random { RANDOM_LEN } else { 0 }
+    BLOCK_OVERHEAD + if is_extended(version) { RANDOM_LEN } else { 0 }
 }
 
 /// Everything about a header that has always been there, in the order of the encoding.
@@ -133,7 +132,7 @@ impl Header {
 
     /// Whether this header is from after the upgrade that brought random numbers.
     pub fn has_random(&self) -> bool {
-        self.version & EXTENDED_VERSION != 0
+        is_extended(self.version)
     }
 
     /// Whether these are exactly the transactions of this block, signatures

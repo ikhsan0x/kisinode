@@ -15,6 +15,8 @@ use anyhow::{Context, Result, anyhow, ensure};
 use kisi_chain::{Fee, Position, transfer, transfer_gas};
 use kisi_core::{
     Address, Amount, Rules,
+    evm::NEW_ACCOUNT_GAS,
+    is_extended,
     wallet::{Account, SeedPhrase},
 };
 use kisinode::{
@@ -237,7 +239,13 @@ impl Bench<'_> {
         let jobs = accounts
             .iter()
             .map(|receiver| (0, receiver.account.address(), amount));
-        self.send_all("To new addresses", source, jobs.collect(), fee)
+        // Somebody has to pay for keeping them
+        let extra = if is_extended(self.status.version) {
+            NEW_ACCOUNT_GAS
+        } else {
+            0
+        };
+        self.send_all("To new addresses", source, jobs.collect(), fee, extra)
     }
 
     /// Returns everything except for the highest possible fee.
@@ -256,7 +264,7 @@ impl Bench<'_> {
             Ok((index, home, value))
         });
         let jobs = jobs.collect::<Result<Vec<_>>>()?;
-        self.send_all("Back again", accounts, jobs, fee)
+        self.send_all("Back again", accounts, jobs, fee, 0)
     }
 
     /// A price that is still enough after this phase has filled all its blocks,
@@ -291,6 +299,7 @@ impl Bench<'_> {
         senders: &mut [Sender],
         jobs: Vec<(usize, Address, Amount)>,
         fee: Fee,
+        extra_gas: u64,
     ) -> Result<Phase> {
         let rules = self.rules();
         let mut phase = Phase {
@@ -319,20 +328,13 @@ impl Bench<'_> {
                     nonce: sender.nonce,
                     first: sender.first,
                 };
+                let gas = transfer_gas(&rules, sender.first) + extra_gas;
                 let started = Instant::now();
-                let tx = transfer(
-                    &sender.account,
-                    position,
-                    &rules,
-                    (to, value),
-                    fee,
-                    &random(),
-                );
+                let tx = transfer(&sender.account, position, gas, (to, value), fee, &random());
                 let signed = Instant::now();
                 self.signing += signed - started;
                 let id = self.api.submit(&tx)?;
                 self.submitting += signed.elapsed();
-                let gas = transfer_gas(&rules, sender.first);
                 waiting.insert(id, (index, gas, signed));
                 per_sender[index] += 1;
                 sender.nonce += 1;

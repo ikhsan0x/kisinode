@@ -3,7 +3,7 @@
 use kisi_chain::{
     Fee, Node, Position, RecentStore, Storage,
     explorer::{BlockSummary, Explorer},
-    transfer,
+    transfer, transfer_gas,
 };
 use kisi_core::{
     Address, Amount, ChainSpec, Genesis, Rules,
@@ -58,7 +58,14 @@ fn add(node: &mut Node<RecentStore>, slot: u64, tips: &[u128], signed: bool) {
             tip: Amount::from_units(*tip),
         };
         let value = (account(1).address(), Amount::ONE_KISI);
-        transfer(&sender, position, &Rules::default(), value, fee, &[7; 32])
+        transfer(
+            &sender,
+            position,
+            transfer_gas(&Rules::default(), position.first),
+            value,
+            fee,
+            &[7; 32],
+        )
     });
     let txs: Vec<_> = txs.collect();
     let new = build_block(node.spec(), node.tip(), node.store(), slot, txs).unwrap();

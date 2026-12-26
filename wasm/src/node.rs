@@ -13,7 +13,7 @@ use kisi_core::{
     Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionBody,
     block::Block,
     crypto::{Hash, PublicKey, Signature},
-    evm::{CallError, Log, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
+    evm::{CallError, Log, MAX_CALL_GAS, MAX_INIT_CODE_LEN, NEW_ACCOUNT_GAS, Outcome},
     ledger::{
         InvalidTransaction, Simulation, check_stake, intrinsic_gas, required_gas, split_fees,
     },
@@ -804,7 +804,14 @@ impl WebNode {
         let gas = transfer_gas(rules, pending.key.is_none());
         let Fee { max, tip: extra } = self.fee()?;
         let price = node.base_fee().checked_add(extra).unwrap_or(max);
-        let highest_fee = max.checked_mul(gas).unwrap_or(Amount::TOTAL_SUPPLY);
+        // The receiver may not have an account yet
+        let extra = if node.is_extended() {
+            NEW_ACCOUNT_GAS
+        } else {
+            0
+        };
+        let highest_fee = max.checked_mul(gas + extra);
+        let highest_fee = highest_fee.unwrap_or(Amount::TOTAL_SUPPLY);
         let own = node.stakes_of(self.address).map_err(storage_error)?;
         let unbonding = own.unbonding.iter().map(|entry| entry.amount.units());
         let stake_gas = gas + rules.gas_per_byte * MAX_TARGET_BYTES;

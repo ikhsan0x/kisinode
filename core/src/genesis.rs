@@ -154,7 +154,12 @@ pub struct Upgrade {
 }
 
 /// Marks the version of a header with random numbers, see [`crate::block::Header`].
-pub(crate) const EXTENDED_VERSION: u32 = 1 << 16;
+const EXTENDED_VERSION: u32 = 1 << 16;
+
+/// Whether blocks with this version have random numbers, and a price for new data.
+pub const fn is_extended(version: u32) -> bool {
+    version & EXTENDED_VERSION != 0
+}
 
 /// The rules of a network over its whole life: where it starts, and everything
 /// that was changed since.
