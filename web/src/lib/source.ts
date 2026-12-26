@@ -8,3 +8,5 @@ export const KIPS = `${SOURCE}/kips`;
 export const GUIDE = `${REPOSITORY}/blob/${__COMMIT__}/docs/DAPPS.md`;
 /** What other websites load to talk to the wallet. Built from `sdk/`. */
 export const LIBRARY = 'https://kisinode.kevincode.space/sdk/0.1/kisinode.js';
+/** The contracts that every network has, for developers. */
+export const CONTRACTS_GUIDE = `${REPOSITORY}/blob/${__COMMIT__}/docs/CONTRACTS.md#contracts-that-every-network-will-have`;

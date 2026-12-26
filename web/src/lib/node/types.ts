@@ -38,6 +38,11 @@ export interface Status {
 	/** Whether sessions, batches and random numbers can be used, or the time. */
 	sessions: boolean;
 	sessionsFrom: number | null;
+	/** The same for names, scheduled calls, random numbers on request and payments to many. */
+	services: boolean;
+	servicesFrom: number | null;
+	/** Price per gas that the next block asks for. */
+	baseFee: string;
 	/** What the user has delegated, and what is on its way back. */
 	delegated: string;
 	unbonding: string;
@@ -212,7 +217,9 @@ export interface TransactionView {
 		| 'batch'
 		| 'sponsored'
 		| 'open_session'
-		| 'close_session';
+		| 'close_session'
+		/** A payment of a call that a block has made by itself. `id` names no transaction. */
+		| 'automatic';
 	/** Names the function that is called. Missing if there is none. */
 	selector: string | null;
 	from: string;
@@ -237,6 +244,9 @@ export interface TransactionView {
 	/** Both are only known once the transaction is in a block. */
 	fee: string | null;
 	gasPrice: string | null;
+	/** A payment to many with MultiSend: who gets how much, in KISI or in the units of
+	 * the token. */
+	dispersed: { token: TokenView | null; payments: [address: string, amount: string][] } | null;
 }
 
 export interface BlockDetails {

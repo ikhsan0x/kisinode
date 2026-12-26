@@ -1,5 +1,6 @@
 <script lang="ts">
 	/** Finds pages, people and everything on the chain, without the mouse. */
+	import { t } from '#lib/i18n/index.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatAgo, movedBy, nameOf, shortAddress } from '#lib/format.ts';
@@ -44,6 +45,7 @@
 		{ group: words.commands, name: words.light, icon: 'eye', act: () => settings.setLook('light') },
 		{ group: words.pages, name: text.overview, icon: 'grid', act: here('') },
 		{ group: words.pages, name: text.wallet, icon: 'coin', act: here('/send') },
+		{ group: words.pages, name: t().names.title, icon: 'file', act: here('/names') },
 		{ group: words.pages, name: text.staking, icon: 'shield', act: here('/stake') },
 		{ group: words.pages, name: text.contracts, icon: 'file', act: here('/contracts') },
 		{ group: words.pages, name: text.explorer, icon: 'search', act: here('/explore') },

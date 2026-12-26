@@ -1,4 +1,5 @@
 /** The state of the app: one node, one wallet, and what the pages show of them. */
+import { nameIn } from './activity';
 import { loadCheckpoint, loadConfig, type NetworkConfig } from './config';
 import { movedBy, nameOf } from './format';
 import { t } from './i18n/index.svelte';
@@ -327,7 +328,7 @@ function announce(tx: TransactionView): void {
 			received ? notifications.receivedTitle(text) : notifications.includedTitle,
 			{
 				body: received
-					? notifications.receivedBody(nameOf(tx.from))
+					? notifications.receivedBody(tx.kind === 'automatic' ? nameIn(tx, app.address) : nameOf(tx.from))
 					: notifications.includedBody(text, nameOf(tx.to ?? tx.from)),
 				icon: '/icons/icon-192.png',
 				tag: tx.id

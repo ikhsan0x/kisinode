@@ -1,11 +1,10 @@
 <script lang="ts">
 	import { functionName } from '#lib/abi.ts';
-	import { nameIn, tokenIn } from '#lib/activity.ts';
+	import { linkOf, nameIn, tokenIn } from '#lib/activity.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatClock, formatDay, movedBy } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { TransactionView } from '#lib/node/types.ts';
-	import { here } from '#lib/view.ts';
 	import Icon from './Icon.svelte';
 
 	/** `dated` leaves out the day, because a title above already tells it. */
@@ -20,14 +19,14 @@
 	});
 </script>
 
-<a href="{here('/transaction')}?id={tx.id}">
+<a href={linkOf(tx)}>
 	<span class={['direction', !sent && 'in']}><Icon name={sent ? 'up' : 'down'} size={18} /></span>
 	<span class="who">
 		<span class="name">{nameIn(tx, app.address)}</span>
 		<span class="small muted">
 			{when}
 			{#if tx.failed}<span class="error">· {t().transaction.failed}</span>
-			{:else if tx.kind === 'create' || (tx.kind === 'call' && !tokenIn(tx, app.address))}
+			{:else if tx.kind === 'create' || (tx.kind === 'call' && !tx.dispersed && !tokenIn(tx, app.address))}
 				· {functionName(tx) ?? t().transaction.kinds[tx.kind]}
 			{/if}
 		</span>

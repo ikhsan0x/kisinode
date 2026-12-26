@@ -11,7 +11,7 @@ use kisi_chain::{
     mentions,
 };
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, KISI_VRF, Rules, Step,
+    Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, KISI_VRF, MULTI_SEND, Rules, Step,
     Transaction, TransactionBody, Upgrade,
     block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
@@ -21,7 +21,7 @@ use kisi_core::{
     randomness::Links,
     session::{SessionAction, SessionError},
     staking::{StakeAction, StakingRules},
-    state::{Entry, Outline},
+    state::{Entry, Outline, StateUpdate},
     wallet::{Account, SeedPhrase},
 };
 use kisi_net::{DisconnectReason, Engine, Hello, Message, NewBlock, NewProposal, Output, PeerId};
@@ -2971,10 +2971,22 @@ fn invoke(
 
 /// Calls `account(8)` once, or every `interval` seconds `runs` times.
 fn schedule(network: &Network, sender: usize, start: u64, interval: u64, runs: u64) -> Transaction {
+    schedule_to(network, sender, 8, start, interval, runs)
+}
+
+/// The same with one unit for another account.
+fn schedule_to(
+    network: &Network,
+    sender: usize,
+    receiver: usize,
+    start: u64,
+    interval: u64,
+    runs: u64,
+) -> Transaction {
     let mut input =
         keccak(b"schedule(address,bytes,uint96,uint32,uint64,uint32,uint32)")[..4].to_vec();
     let mut target = [0; 32];
-    target[12..].copy_from_slice(account(8).address().as_bytes());
+    target[12..].copy_from_slice(account(receiver).address().as_bytes());
     for part in [
         target,
         word(7 * 32),
@@ -3047,6 +3059,91 @@ fn a_quiet_network_makes_the_blocks_that_are_due_and_no_others() {
     assert_eq!(network.members[0].node.tip().height, 7);
     assert_eq!(automatic_after(&network, 6).len(), 1);
     assert_eq!(network.faults, []);
+}
+
+/// Every node here watches `account(1)`. No transaction tells that a scheduled call
+/// has paid it, and a payment of MultiSend announces nothing, so the node keeps both.
+#[test]
+fn a_node_keeps_who_has_paid_its_owner_without_a_transaction_to_them() {
+    let spec = spec_with_services(1);
+    let mut network = Network::with_spec(&spec, 46);
+    // Forgets all but its newest blocks
+    network.join_as(load(&spec, 2, Disk::new()), None);
+    network.connect(1, 0);
+    network.run(3 * 6_000);
+    network.submit(0, transfer(0, 0, 0));
+    network.run_until(1);
+    let start = network.unix() + 60;
+    network.submit(0, schedule_to(&network, 2, 1, start, 60, 3));
+    // A job for somebody else is none of its business
+    network.submit(0, schedule_to(&network, 3, 8, start, 60, 1));
+    network.run(400_000);
+
+    let paid = |network: &Network, member: usize| {
+        let store = network.members[member].node.store();
+        store.own_calls().unwrap()
+    };
+    let calls = paid(&network, 1);
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].height > calls[1].height, "newest first");
+    for own in &calls {
+        assert_eq!(own.payments, [(KISI_SCHEDULER, Amount::from_units(1))]);
+        assert!(own.logs.is_empty());
+    }
+    assert_eq!(calls, paid(&network, 0));
+
+    // Everybody pays everybody: only those that pay account 1 are kept
+    let owner = account(1).address();
+    for (sender, receiver) in [(2, 8), (3, 1)] {
+        let mut input = keccak(b"disperseEther(address[],uint256[])")[..4].to_vec();
+        let mut to = [0; 32];
+        to[12..].copy_from_slice(account(receiver).address().as_bytes());
+        for part in [word(64), word(128), word(1), to, word(1), word(1)] {
+            input.extend(part);
+        }
+        let tx = invoke(&network, sender, MULTI_SEND, "0.000000000000000001", input);
+        network.submit(0, tx);
+    }
+    network.run(60_000);
+    let store = network.members[1].node.store();
+    let own = store.own_transactions().unwrap();
+    let from_many: Vec<_> = own
+        .iter()
+        .filter(|own| matches!(&own.body.action, Action::Call { to, .. } if *to == MULTI_SEND))
+        .map(|own| own.body.sender)
+        .collect();
+    assert_eq!(from_many, [account(3).address()]);
+    let balance = network.members[1].node.account(owner).unwrap().balance;
+    assert_eq!(balance, "1000.000000000000000004".parse().unwrap());
+
+    // The blocks are gone, and everything is read from the disk again
+    for _ in 0..3 {
+        network.pay(0, 0);
+        network.run(12_000);
+    }
+    let newest = network.members[1].node.tip().height;
+    assert!(network.members[1].node.store().first_block().unwrap() > calls[0].height);
+    assert!(newest > calls[0].height);
+    network.restart(1, &spec);
+    let store = network.members[1].node.store();
+    assert!(store.block(calls[2].height).unwrap().is_none());
+    assert_eq!(store.own_calls().unwrap(), calls);
+
+    // A snapshot replaces the chain, but not what belongs to the user
+    let disk = network.members[1].disk.clone();
+    let mut store = RecentStore::load(owner, 2, disk).unwrap();
+    let node = &network.members[0].node;
+    let (genesis, tip) = (node.store().header(0), node.tip().clone());
+    let (genesis, validators) = (genesis.unwrap().unwrap(), node.validators().clone());
+    let state = StateUpdate {
+        version: tip.height,
+        root: tip.state_root,
+        nodes: Vec::new(),
+        values: Vec::new(),
+        stale_nodes: Vec::new(),
+    };
+    store.restore(&genesis, &tip, &validators, state).unwrap();
+    assert_eq!(store.own_calls().unwrap(), calls);
 }
 
 /// A node with the old program stops, and agrees again after its update.

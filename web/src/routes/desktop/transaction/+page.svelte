@@ -9,6 +9,7 @@
 	import TransactionFailure from '#lib/ui/details/TransactionFailure.svelte';
 	import TransactionFees from '#lib/ui/details/TransactionFees.svelte';
 	import TransactionProgress from '#lib/ui/details/TransactionProgress.svelte';
+	import TransactionMany from '#lib/ui/details/TransactionMany.svelte';
 	import TransactionSteps from '#lib/ui/details/TransactionSteps.svelte';
 	import TransactionTargets from '#lib/ui/details/TransactionTargets.svelte';
 	import TransactionTechnical from '#lib/ui/details/TransactionTechnical.svelte';
@@ -50,6 +51,9 @@
 				{/if}
 				{#if tx.steps.length > 0}
 					<Panel title={t().transaction.steps}><Facts><TransactionSteps {tx} /></Facts></Panel>
+				{/if}
+				{#if tx.dispersed}
+					<Panel title={t().transaction.recipients}><Facts><TransactionMany {tx} /></Facts></Panel>
 				{/if}
 				{#if tx.tokens.length > 0}
 					<Panel title={t().transaction.tokens}><Facts><TransactionTokens {tx} /></Facts></Panel>

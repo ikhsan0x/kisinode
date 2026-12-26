@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DeveloperTabs from '#lib/desktop/developer/DeveloperTabs.svelte';
 	import Console from '#lib/desktop/developer/Console.svelte';
 	import LiveEvents from '#lib/desktop/developer/LiveEvents.svelte';
 	import Tools from '#lib/desktop/developer/Tools.svelte';
@@ -15,6 +16,7 @@
 </script>
 
 <Page title={text.title} wide>
+	<DeveloperTabs />
 	{#if url}
 		<div class="flow">
 			<Console {url} />

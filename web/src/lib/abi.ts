@@ -14,12 +14,17 @@ import {
 	type Hex
 } from 'viem';
 import { formatAbiParams } from 'viem/utils';
+import names from '../../../contracts/build/KisiNames.json';
+import scheduler from '../../../contracts/build/KisiScheduler.json';
+import vrf from '../../../contracts/build/KisiVrf.json';
+import multiSend from '../../../contracts/build/MultiSend.json';
 import token from '../../../contracts/build/Token.json';
 import { app } from './app.svelte';
 import { t } from './i18n/index.svelte';
 import type { Answer, LogView, TransactionView } from './node/types';
 import { kisiscan } from './kisiscan.svelte';
 import { settings } from './settings.svelte';
+import { KISI_NAMES, KISI_SCHEDULER, KISI_VRF, MULTI_SEND } from './system';
 
 export type { Abi, AbiFunction, AbiParameter, Hex };
 
@@ -213,9 +218,19 @@ export async function explainRefusal(
 const savedAbi = (address: string | null | undefined): Abi | undefined =>
 	settings.stored.contracts.find((contract) => contract.address === address)?.abi;
 
-/** What the user has told this site about a contract, or else its verified source code. */
+/** The contracts that every network has. Their code is the one in this repository. */
+const SYSTEM_ABIS: Record<string, Abi> = {
+	[KISI_NAMES]: names.abi as Abi,
+	[KISI_SCHEDULER]: scheduler.abi as Abi,
+	[KISI_VRF]: vrf.abi as Abi,
+	[MULTI_SEND]: multiSend.abi as Abi
+};
+
+/** What is known about a contract of the network, what the user has told this site about
+ * any other, or else its verified source code. */
 export function abiFor(address: string | null | undefined): Abi | undefined {
-	return savedAbi(address) ?? (address ? kisiscan.abiOf(address) : undefined);
+	if (!address) return undefined;
+	return SYSTEM_ABIS[address] ?? savedAbi(address) ?? kisiscan.abiOf(address);
 }
 
 /** Name and arguments of an event. `null` if the interface does not tell. */
@@ -279,7 +294,7 @@ const common = bySelector(COMMON);
 
 /** Who tells the name of a function: the interface that the user has saved, the verified
  * source code, or only other contracts that usually call it like that. */
-type NamedBy = 'saved' | 'verified' | 'guessed';
+type NamedBy = 'system' | 'saved' | 'verified' | 'guessed';
 
 /** The function with this selector. */
 function findFunction(
@@ -289,7 +304,10 @@ function findFunction(
 	if (!selector) return undefined;
 	const abi = abiFor(to);
 	const known = abi && bySelector(abi).get(selector);
-	if (known) return { item: known, namedBy: savedAbi(to) ? 'saved' : 'verified' };
+	if (known) {
+		const namedBy = to! in SYSTEM_ABIS ? 'system' : savedAbi(to) ? 'saved' : 'verified';
+		return { item: known, namedBy };
+	}
 	const item = common.get(selector);
 	return item && { item, namedBy: 'guessed' };
 }

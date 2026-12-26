@@ -1,23 +1,15 @@
-/** People who get KISI, as many as one transaction can pay. */
+/** People who get KISI or a token, as many as one transaction can pay. */
 import { readReceiver } from '#lib/contacts.ts';
 import { parseAmount, parsePaymentLink, toUnits } from '#lib/format.ts';
+import type { Payment } from '#lib/many.ts';
 import { settings } from '#lib/settings.svelte.ts';
 import { pick } from './texts/index.ts';
 import * as texts from './texts/wallet.ts';
 
-/** See `MAX_STEPS` in core/src/transaction.rs. */
-export const MAX_PAYEES = 16;
-
-export interface Payee {
+export interface Payee extends Payment {
 	/** As the user wrote it: a name or an address. */
 	to: string;
-	address: string;
-	/** With a point, as in every amount. */
-	amount: string;
 }
-
-export const sumOf = (payees: Payee[]): bigint =>
-	payees.reduce((sum, { amount }) => sum + toUnits(amount), 0n);
 
 export interface Problem {
 	line: number;
@@ -42,7 +34,7 @@ export async function readList(list: string): Promise<{ payees: Payee[]; problem
 			return { line, text: text.badAmount(typed || '0', `12${settings.stored.decimal}5`) };
 		}
 		try {
-			return { to, address: await readReceiver(to), amount };
+			return { to, ...(await readReceiver(to)), amount };
 		} catch {
 			return { line, text: text.nobody(to) };
 		}

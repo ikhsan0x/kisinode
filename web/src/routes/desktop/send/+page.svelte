@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { abiFor, explainRefusal } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { readReceiver } from '#lib/contacts.ts';
 	import { saveCsv } from '#lib/csv.ts';
@@ -13,7 +12,7 @@
 	import PaymentReview from '#lib/desktop/PaymentReview.svelte';
 	import WalletTabs from '#lib/desktop/WalletTabs.svelte';
 	import { fileName, rowsOf } from '#lib/desktop/activity.ts';
-	import { MAX_PAYEES, sumOf, type Payee } from '#lib/desktop/payees.ts';
+	import type { Payee } from '#lib/desktop/payees.ts';
 	import { pick } from '#lib/desktop/texts/index.ts';
 	import * as texts from '#lib/desktop/texts/wallet.ts';
 	import {
@@ -22,15 +21,18 @@
 		formatClock,
 		formatCost,
 		formatDay,
+		formatToken,
 		fromUnits,
 		parseAmount,
 		parsePaymentLink,
 		shortAddress,
 		toUnits
 	} from '#lib/format.ts';
-	import { explain, t } from '#lib/i18n/index.svelte.ts';
-	import type { Call, SessionOffer } from '#lib/node/types.ts';
+	import { t } from '#lib/i18n/index.svelte.ts';
+	import { latest } from '#lib/latest.svelte.ts';
+	import { mostPayees, quotePayments, sumOf, unitsOf, type Asset, type Quoted } from '#lib/many.ts';
 	import { settings } from '#lib/settings.svelte.ts';
+	import AddressText from '#lib/ui/AddressText.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -43,6 +45,9 @@
 		to: string;
 		/** Empty until that could be read. */
 		address: string;
+		hex: string;
+		/** Such as `budi.kisi`, if that was typed. */
+		name?: string;
 		failure: string;
 		typed: string;
 	}
@@ -59,10 +64,12 @@
 	const hidden = $derived(settings.stored.hideBalance);
 
 	let nextId = 0;
-	const row = (to = '', amount = '', address = ''): Row => ({
+	const row = (to = '', amount = '', address = '', hex = '', name?: string): Row => ({
 		id: nextId++,
 		to,
 		address,
+		hex,
+		name,
 		failure: '',
 		typed: amount.replace('.', settings.stored.decimal)
 	});
@@ -76,43 +83,46 @@
 		canScan && searchParams.has('scan') ? 'scan' : undefined
 	);
 	/** Stays the same while the user looks at it, whatever arrives meanwhile. */
-	let reviewed = $state.raw<{ payees: Payee[]; fee: string; session?: SessionOffer }>();
+	let reviewed = $state.raw<{ payees: Payee[]; asset: Asset } & Quoted & { fee: string }>();
+
+	const tokens = latest(() => app.call('tokens'), { timed: false });
+	/** Address of the token that is paid. KISI if empty. */
+	let chosen = $state('');
+	const asset = $derived(tokens.value?.find(({ address }) => address === chosen));
+	const symbol = $derived(asset?.symbol ?? 'KISI');
+	const most = $derived(mostPayees(status));
 
 	const isEmpty = ({ to, typed }: Row) => !to.trim() && !typed;
 	const amountOf = ({ typed }: Row) => {
 		const amount = parseAmount(typed);
-		return amount !== null && toUnits(amount) > 0n ? amount : null;
+		if (amount === null || (amount.split('.')[1]?.length ?? 0) > (asset?.decimals ?? 18)) return null;
+		return unitsOf(amount, asset) > 0n ? amount : null;
 	};
 	const used = $derived(rows.filter((row) => !isEmpty(row)));
 	const payees = $derived<Payee[]>(
 		used.flatMap((row) => {
-			const [{ to, address }, amount] = [row, amountOf(row)];
-			return address && amount ? [{ to, address, amount }] : [];
+			const [{ to, address, hex, name }, amount] = [row, amountOf(row)];
+			return address && amount ? [{ to, address, hex, name, amount }] : [];
 		})
 	);
-	const calls = $derived<Call[]>(payees.map(({ address, amount }) => ({ to: address, value: amount })));
-	const sum = $derived(sumOf(payees));
-	const complete = $derived(used.length > 0 && payees.length === used.length);
+	const sum = $derived(sumOf(payees, asset));
+	const complete = $derived(used.length > 0 && payees.length === used.length && payees.length <= most);
 
 	/** What the network says about exactly these payments. */
-	let answer = $state.raw<{
-		calls: string;
-		fee?: string;
-		session?: SessionOffer;
-		failure?: string;
-	}>();
-	const wanted = $derived(complete ? JSON.stringify(calls) : '');
-	const known = $derived(answer?.calls === wanted ? answer : undefined);
-	const height = $derived(status?.height);
+	let answer = $state.raw<{ wanted: string } & Quoted>();
+	const wanted = $derived(complete ? JSON.stringify([chosen, payees]) : '');
+	const known = $derived(answer?.wanted === wanted ? answer : undefined);
+	// The price changes with every block. Trying out hundreds of payments takes longer
+	const height = $derived(used.length > 16 ? 0 : status?.height);
 	$effect(() => {
-		// The price changes with every block
 		void height;
 		const asked = wanted;
 		if (!asked) return;
 		let outdated = false;
 		const timer = setTimeout(async () => {
-			const next = await ask(JSON.parse(asked) as Call[]);
-			if (!outdated) answer = { calls: asked, ...next };
+			const [, payments] = JSON.parse(asked) as [string, Payee[]];
+			const next = await quotePayments(payments, $state.snapshot(asset) as Asset);
+			if (!outdated) answer = { wanted: asked, ...next };
 		}, PAUSE_MS);
 		return () => {
 			outdated = true;
@@ -120,36 +130,32 @@
 		};
 	});
 
-	async function ask(calls: Call[]) {
-		try {
-			const { fee, session, answer } = await app.call('quote', calls);
-			if (answer.success) return { fee: session?.fee ?? fee, session };
-			return { failure: await explainRefusal(answer, abiFor(calls[0].to)) };
-		} catch (error) {
-			return { failure: explain((error as Error).message) };
-		}
-	}
-
 	/** Known for one person even before the amount. */
 	const fee = $derived(answer?.fee ?? (used.length < 2 ? status?.transferFee : undefined));
-	const left = $derived(toUnits(status?.available ?? '0') - sum - toUnits(fee ?? '0'));
-	const failure = $derived(
-		left < 0n && sum > 0n ? t().send.missing(formatCost(fromUnits(-left))) : (known?.failure ?? '')
+	const left = $derived(
+		toUnits(status?.available ?? '0') - (asset ? 0n : sum) - toUnits(fee ?? '0')
 	);
+	const failure = $derived.by(() => {
+		if (asset && sum > BigInt(asset.units)) return t().send.notEnoughToken(asset.symbol);
+		if (left < 0n && (sum > 0n || asset)) return t().send.missing(formatCost(fromUnits(-left)));
+		if (used.length > most) return pick(texts).list.tooMany(used.length, most);
+		return known?.failure ?? '';
+	});
 	const ready = $derived(complete && !failure && !!known?.fee && !status?.syncing);
 	const several = $derived(!!status?.sessions);
-	const full = $derived(rows.length >= MAX_PAYEES);
+	const full = $derived(rows.length >= most);
 
 	/** `loud` tells what is wrong, which would only disturb while somebody types. */
 	async function read(row: Row, loud: boolean) {
 		const asked = row.to;
-		row.address = row.failure = '';
+		row.address = row.hex = row.failure = '';
+		row.name = undefined;
 		if (!asked.trim()) return;
 		const { amount } = parsePaymentLink(asked);
 		if (amount && !row.typed) row.typed = amount.replace('.', decimal);
 		try {
-			const address = await readReceiver(asked);
-			if (row.to === asked) row.address = address;
+			const { address, hex, name } = await readReceiver(asked);
+			if (row.to === asked) Object.assign(row, { address, hex, name });
 		} catch (error) {
 			if (loud && row.to === asked) row.failure = (error as Error).message;
 		}
@@ -172,7 +178,7 @@
 
 	/** Replaces rows without anything in them. */
 	function use(list: Payee[]) {
-		const read = list.map(({ to, amount, address }) => row(to, amount, address));
+		const read = list.map(({ to, amount, address, hex, name }) => row(to, amount, address, hex, name));
 		rows = [...rows.filter((row) => !isEmpty(row)), ...read];
 		dialog = undefined;
 	}
@@ -185,12 +191,13 @@
 	}
 
 	function sendAll() {
-		rows[0].typed = (status?.maxTransfer ?? '0').replace('.', decimal);
+		const all = asset ? fromUnits(BigInt(asset.units), asset.decimals) : (status?.maxTransfer ?? '0');
+		rows[0].typed = all.replace('.', decimal);
 	}
 
 	function review(event: SubmitEvent) {
 		event.preventDefault();
-		if (ready && known?.fee) reviewed = { payees, fee: known.fee, session: known.session };
+		if (ready && known?.fee) reviewed = { ...known, fee: known.fee, payees, asset };
 	}
 </script>
 
@@ -214,7 +221,7 @@
 						<tr>
 							<th scope="col" class="to">{text.to}</th>
 							<th scope="col">{text.address}</th>
-							<th scope="col" class="right amount">KISI</th>
+							<th scope="col" class="right amount">{symbol}</th>
 							<th scope="col" class="remove"></th>
 						</tr>
 					</thead>
@@ -242,6 +249,9 @@
 									<span id="address-{row.id}" role="status">
 										{#if row.failure}
 											<span class="error small">{row.failure}</span>
+										{:else if row.name && row.address}
+											<!-- A name always comes with its whole address -->
+											<span class="whole"><AddressText address={row.address} /></span>
 										{:else if row.address === app.address}
 											<span class="muted small">{t().send.toSelf}</span>
 										{:else if row.address}
@@ -284,6 +294,17 @@
 					<option value={name}>{shortAddress(address)}</option>
 				{/each}
 			</datalist>
+			{#if tokens.value?.length}
+				<div class="asset">
+					<label class="label" for="asset">{text.asset}</label>
+					<select id="asset" class="field" bind:value={chosen}>
+						<option value="">KISI</option>
+						{#each tokens.value as token (token.address)}
+							<option value={token.address}>{token.symbol} · {token.name}</option>
+						{/each}
+					</select>
+				</div>
+			{/if}
 			<div class="actions">
 				<button
 					class="button quiet fit"
@@ -305,7 +326,11 @@
 					</button>
 				{/if}
 				<span class="balance small muted numeric">
-					{t().send.balance(hidden ? '••••••' : formatAmount(status?.available ?? '0'))}
+					{#if asset}
+						{text.holds(hidden ? '••••••' : formatToken(asset))}
+					{:else}
+						{t().send.balance(hidden ? '••••••' : formatAmount(status?.available ?? '0'))}
+					{/if}
 					{#if rows.length === 1}
 						<button class="link" type="button" onclick={sendAll}>{text.all}</button>
 					{/if}
@@ -324,9 +349,9 @@
 			<div class="summary">
 				<Facts>
 					<Fact label={text.recipients}>
-						{several ? text.of(payees.length, MAX_PAYEES) : payees.length}
+						{several ? text.of(payees.length, most) : payees.length}
 					</Fact>
-					<Fact label={t().send.amount}>{formatAmount(fromUnits(sum), 18)} KISI</Fact>
+					<Fact label={t().send.amount}>{formatAmount(fromUnits(sum, asset?.decimals), 18)} {symbol}</Fact>
 					<Fact label={t().send.fee}>{fee ? text.about(formatCost(fee)) : '–'}</Fact>
 					<Fact label={text.left}>
 						{hidden ? '••••••' : left < 0n ? '–' : `${formatAmount(fromUnits(left))} KISI`}
@@ -357,7 +382,7 @@
 </Page>
 
 {#if dialog === 'paste'}
-	<PasteList others={used.length} onuse={use} onclose={() => (dialog = undefined)} />
+	<PasteList others={used.length} {most} onuse={use} onclose={() => (dialog = undefined)} />
 {:else if dialog === 'scan'}
 	<Dialog label={t().scan.title} onclose={() => (dialog = undefined)}>
 		<Scanner onscan={accept} />
@@ -430,6 +455,21 @@
 	.balance .link {
 		margin-left: 6px;
 		font-size: 13px;
+	}
+
+	.asset {
+		max-width: 320px;
+		margin-top: 14px;
+	}
+
+	.asset select {
+		width: 100%;
+	}
+
+	.whole :global(.address) {
+		gap: 0 6px;
+		max-width: 260px;
+		font-size: 12.5px;
 	}
 
 	.soon {

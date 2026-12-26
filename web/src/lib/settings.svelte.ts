@@ -49,6 +49,26 @@ interface Stored {
 	sites: Site[];
 	/** Which website the user prefers on a computer. Missing before they have chosen. */
 	view?: 'mobile' | 'desktop';
+	/** Where each name led when this wallet paid it last, to notice a change. */
+	paidNames: Record<string, string>;
+	/** Names that this wallet has registered or looked up as its own. */
+	ownNames: string[];
+	/** Registrations that have only done the first of their two steps. */
+	registrations: Registration[];
+}
+
+/** What a registration needs after the page was closed, see `registration.svelte.ts`. */
+export interface Registration {
+	network: string;
+	owner: string;
+	label: string;
+	years: number;
+	secret: `0x${string}`;
+	/** Unix time in seconds, from before the first step was sent. */
+	since: number;
+	/** Id of the first transaction, and of the second one. */
+	commit?: string;
+	register?: string;
 }
 
 const KEY = 'kisinode-settings';
@@ -67,7 +87,10 @@ const DEFAULTS: Stored = {
 	wordsSeen: false,
 	contacts: [],
 	contracts: [],
-	sites: []
+	sites: [],
+	paidNames: {},
+	ownNames: [],
+	registrations: []
 };
 
 /** Until December 2026, every browser stored Indonesian even if nobody had chosen it. So

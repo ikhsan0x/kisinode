@@ -5,6 +5,8 @@
 	import { here } from '#lib/view.ts';
 	import AddressText from '#lib/ui/AddressText.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
+	import Group from '#lib/ui/Group.svelte';
+	import Row from '#lib/ui/Row.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import PaymentCode from '#lib/ui/PaymentCode.svelte';
@@ -29,6 +31,9 @@
 		{/await}
 	</section>
 	<ShareButtons text={link} />
+	{#if app.status?.services}
+		<Group><Row icon="file" label={t().names.title} href={here('/names')} /></Group>
+	{/if}
 	<details class="card">
 		<summary>{t().receive.request}</summary>
 		<label class="label" for="amount">{t().receive.requestAmount}</label>

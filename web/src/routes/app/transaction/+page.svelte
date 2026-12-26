@@ -9,6 +9,7 @@
 	import TransactionFailure from '#lib/ui/details/TransactionFailure.svelte';
 	import TransactionFees from '#lib/ui/details/TransactionFees.svelte';
 	import TransactionProgress from '#lib/ui/details/TransactionProgress.svelte';
+	import TransactionMany from '#lib/ui/details/TransactionMany.svelte';
 	import TransactionSteps from '#lib/ui/details/TransactionSteps.svelte';
 	import TransactionTargets from '#lib/ui/details/TransactionTargets.svelte';
 	import TransactionTechnical from '#lib/ui/details/TransactionTechnical.svelte';
@@ -41,6 +42,9 @@
 		{/if}
 		{#if tx.steps.length > 0}
 			<Group title={t().transaction.steps}><TransactionSteps {tx} /></Group>
+		{/if}
+		{#if tx.dispersed}
+			<Group title={t().transaction.recipients}><TransactionMany {tx} /></Group>
 		{/if}
 		{#if tx.tokens.length > 0}
 			<Group title={t().transaction.tokens}><TransactionTokens {tx} /></Group>

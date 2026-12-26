@@ -4,6 +4,7 @@
 	import { abiFor, explainRefusal } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { readAddress } from '#lib/contacts.ts';
+	import { changedSince, rememberPaid, type Receiver } from '#lib/nameService.ts';
 	import {
 		cleanAmount,
 		formatAmount,
@@ -24,6 +25,7 @@
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import NameCheck from '#lib/ui/NameCheck.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import Scanner from '#lib/ui/Scanner.svelte';
@@ -40,6 +42,9 @@
 	/** A contract that receives KISI may need more gas than anybody else. */
 	let fee = $state('0');
 	let session = $state.raw<SessionOffer>();
+	/** What the field says, once it has been read. */
+	let receiver = $state.raw<Receiver & { typed: string }>();
+	let namesSeen = $state(false);
 
 	const status = $derived(app.status);
 	const decimal = $derived(settings.stored.decimal);
@@ -48,7 +53,10 @@
 	const units = $derived(amount === null ? 0n : toUnits(amount));
 	const missing = $derived(status ? units - toUnits(status.maxTransfer) : 0n);
 	const total = $derived(units + toUnits(fee));
-	const calls: Call[] = $derived([{ to, value: amount ?? '0' }]);
+	const read = $derived(receiver?.typed === to ? receiver : undefined);
+	const address = $derived(read?.address ?? to);
+	const name = $derived(read?.name);
+	const calls: Call[] = $derived([{ to: address, value: amount ?? '0' }]);
 	const ready = $derived(
 		to !== '' && !addressError && units > 0n && missing <= 0n && !!status && !status.syncing
 	);
@@ -81,7 +89,10 @@
 		to = parsePaymentLink(to).address;
 		if (!to) return;
 		try {
-			({ address: to } = await readAddress(to));
+			const found = await readAddress(to);
+			// A name stays in the field, with its address below
+			if (!found.name) to = found.address;
+			receiver = { ...found, typed: to };
 		} catch (error) {
 			addressError = (error as Error).message;
 		}
@@ -97,14 +108,17 @@
 				fee = session?.fee ?? quote.fee;
 				reviewing = true;
 			} else {
-				addressError = await explainRefusal(quote.answer, abiFor(to));
+				addressError = await explainRefusal(quote.answer, abiFor(address));
 			}
 		} catch (error) {
 			addressError = explain((error as Error).message);
 		}
 	}
 
+	const stillThere = () => changedSince([{ name, address }]);
+
 	async function sent(id: string) {
+		rememberPaid([{ name, address }]);
 		await goto(`${here('/transaction')}?id=${id}`, { replaceState: true });
 	}
 </script>
@@ -143,8 +157,9 @@
 			{/if}
 		</div>
 		<p id="to-hint" class={['small', addressError && 'error']} role="status">
-			{addressError || (to === app.address ? t().send.toSelf : '')}
+			{addressError || (address === app.address ? t().send.toSelf : '')}
 		</p>
+		{#if name}<AddressText {address} />{/if}
 		<div class="chips">
 			{#each settings.stored.contacts.slice(0, 6) as contact (contact.address)}
 				<button
@@ -212,13 +227,13 @@
 	<Dialog label={t().send.review} onclose={() => (reviewing = false)}>
 		<div class="review-head">
 			<div>
-				<p class="muted">{t().send.sendTo(nameOf(to))}</p>
+				<p class="muted">{t().send.sendTo(name ?? nameOf(address))}</p>
 				<p class="big numeric">{formatAmount(amount, 18)} KISI</p>
 			</div>
 			<button class="link" type="button" onclick={() => (reviewing = false)}>{t().send.change}</button>
 		</div>
 		<div class="card">
-			<AddressText address={to} />
+			<AddressText {address} />
 			<p class="small muted">{t().send.compare}</p>
 		</div>
 		<Group>
@@ -229,7 +244,10 @@
 			</Fact>
 		</Group>
 		{#if status.peers === 0}<Note>{t().send.offline}</Note>{/if}
-		<Approve {calls} {session} submit={t().send.confirm} onsent={sent} />
+		<NameCheck payments={[{ name, address }]} bind:ok={namesSeen} />
+		{#if namesSeen}
+			<Approve {calls} {session} submit={t().send.confirm} check={stillThere} onsent={sent} />
+		{/if}
 		<p class="small muted center">{t().send.final}</p>
 	</Dialog>
 {/if}

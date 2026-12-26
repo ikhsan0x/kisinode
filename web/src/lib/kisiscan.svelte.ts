@@ -84,6 +84,10 @@ class KisiScan {
 	/** The richest first. */
 	accounts = (page = 1) => this.get<{ total: number; accounts: ScanAccount[] }>(`accounts?page=${page}`);
 
+	/** Names that it has seen go to an address. Only a hint: ask the own node about each. */
+	namesOf = (owner: string) =>
+		this.get<{ name: string }[]>(`names?owner=${encodeURIComponent(owner)}&limit=100`);
+
 	/** By address. Without those who have never checked in. */
 	async uptimes(): Promise<Map<string, Uptime> | null> {
 		type Answer = { validators: { address: string; uptime: Uptime | null }[] } | null;

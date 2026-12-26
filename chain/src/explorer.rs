@@ -4,16 +4,16 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use kisi_core::{
-    Action, Address, Amount, Genesis, Rules, TransactionBody, ValidatorSet,
+    Action, Address, Amount, Genesis, MULTI_SEND, Rules, TransactionBody, ValidatorSet,
     block::{Block, Header, block_overhead},
     crypto::Hash,
-    evm::Outcome,
+    evm::{Outcome, keccak},
     ledger::{Automatic, split_fees},
     session::SessionAction,
     staking::StakeAction,
 };
 
-use crate::{Node, Storage, TokenTransfer};
+use crate::{Node, Storage, TokenTransfer, token::address_in};
 
 /// The median gas price covers about this many of the newest transactions.
 const PRICED: usize = 100;
@@ -223,6 +223,7 @@ impl BlockSummary {
                         .filter_map(TokenTransfer::read)
                         .flat_map(|transfer| [transfer.from, transfer.to])
                         .chain(helpers(&tx.body))
+                        .chain(dispersed_to(&tx.body))
                         .collect(),
                     gas_price: gas_price(&tx.body, header.base_fee).unwrap_or(header.base_fee),
                 }
@@ -285,6 +286,70 @@ pub fn helpers(body: &TransactionBody) -> impl Iterator<Item = Address> {
         .chain(body.action.sponsor())
 }
 
+/// What a call of MultiSend pays, see kips/kip-13.md.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dispersal {
+    /// Missing for KISI.
+    pub token: Option<Address>,
+    /// Who gets how much, in the smallest unit.
+    pub payments: Vec<(Address, Hash)>,
+}
+
+/// The payment to many that a transaction makes, from its input, which anybody can
+/// write. `None` if there is none, or if the input is not as the contract expects it.
+pub fn dispersal(body: &TransactionBody) -> Option<Dispersal> {
+    match &body.action {
+        Action::Call { to, input, .. } if *to == MULTI_SEND => read_dispersal(input),
+        action => {
+            let steps = action.steps()?.iter();
+            steps
+                .filter(|step| step.to == MULTI_SEND)
+                .find_map(|step| read_dispersal(&step.input))
+        }
+    }
+}
+
+fn dispersed_to(body: &TransactionBody) -> impl Iterator<Item = Address> {
+    let payments = dispersal(body).map(|dispersal| dispersal.payments);
+    payments.into_iter().flatten().map(|(to, _)| to)
+}
+
+fn read_dispersal(input: &[u8]) -> Option<Dispersal> {
+    let (selector, arguments) = input.split_first_chunk::<4>()?;
+    let is = |signature: &str| *selector == keccak(signature.as_bytes())[..4];
+    let word = |at: usize| -> Option<Hash> {
+        let end = at.checked_add(32)?;
+        arguments.get(at..end)?.try_into().ok()
+    };
+    // Offsets and lengths that fit into the input fit into four bytes
+    let number = |at: usize| -> Option<usize> {
+        let word = word(at)?;
+        let (high, low) = word.split_last_chunk::<4>()?;
+        let fits = high.iter().all(|byte| *byte == 0);
+        fits.then(|| u32::from_be_bytes(*low) as usize)
+    };
+    let (token, lists) = if is("disperseEther(address[],uint256[])") {
+        (None, 0)
+    } else if is("disperseToken(address,address[],uint256[])")
+        || is("disperseTokenSimple(address,address[],uint256[])")
+    {
+        (Some(address_in(&word(0)?)?), 32)
+    } else {
+        return None;
+    };
+    let (recipients, values) = (number(lists)?, number(lists + 32)?);
+    let count = number(recipients)?;
+    if number(values)? != count {
+        return None;
+    }
+    let payments = (1..=count).map(|i| {
+        let at = |list: usize| i.checked_mul(32)?.checked_add(list);
+        Some((address_in(&word(at(recipients)?)?)?, word(at(values)?)?))
+    });
+    let payments = payments.collect::<Option<Vec<_>>>()?;
+    Some(Dispersal { token, payments })
+}
+
 /// Short name for what a transaction does.
 pub fn kind(body: &TransactionBody) -> &'static str {
     match &body.action {
@@ -320,4 +385,72 @@ pub fn gas_price(body: &TransactionBody, base_fee: Amount) -> Option<Amount> {
 /// What the sender paid on top of the value, or its sponsor.
 pub fn paid_fee(body: &TransactionBody, base_fee: Amount, gas_used: u64) -> Option<Amount> {
     gas_price(body, base_fee)?.checked_mul(gas_used)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    fn word(number: u64) -> Hash {
+        let mut word = Hash::default();
+        word[24..].copy_from_slice(&number.to_be_bytes());
+        word
+    }
+
+    fn input(signature: &str, words: &[Hash]) -> Vec<u8> {
+        let mut input = keccak(signature.as_bytes())[..4].to_vec();
+        words.iter().for_each(|word| input.extend(word));
+        input
+    }
+
+    /// Anybody can write any input, and every wallet reads it.
+    #[test]
+    fn reads_payments_to_many_and_nothing_else() {
+        let ether = "disperseEther(address[],uint256[])";
+        let good = [word(64), word(128), word(1), word(7), word(1), word(5)];
+        let read = read_dispersal(&input(ether, &good)).unwrap();
+        let mut to = [0; 20];
+        to[19] = 7;
+        assert_eq!(read.token, None);
+        assert_eq!(read.payments, [(Address::from_bytes(to), word(5))]);
+
+        let token = "disperseToken(address,address[],uint256[])";
+        let words = [word(9), word(96), word(128), word(0), word(0)];
+        let read = read_dispersal(&input(token, &words)).unwrap();
+        assert!(read.token.is_some() && read.payments.is_empty());
+
+        let huge = [0xff; 32];
+        for broken in [
+            // Other lengths, offsets that lead nowhere, and an address that is none
+            [word(64), word(128), word(1), word(7), word(2), word(5)],
+            [huge, word(128), word(1), word(7), word(1), word(5)],
+            [
+                word(64),
+                word(u64::from(u32::MAX)),
+                word(1),
+                word(7),
+                word(1),
+                word(5),
+            ],
+            [
+                word(64),
+                word(128),
+                word(u64::from(u32::MAX)),
+                word(7),
+                word(1),
+                word(5),
+            ],
+            [word(64), word(128), word(1), huge, word(1), word(5)],
+        ] {
+            assert_eq!(read_dispersal(&input(ether, &broken)), None, "{broken:?}");
+        }
+        assert_eq!(
+            read_dispersal(&input("transfer(address,uint256)", &good)),
+            None
+        );
+        assert_eq!(read_dispersal(&[1, 2]), None);
+    }
 }

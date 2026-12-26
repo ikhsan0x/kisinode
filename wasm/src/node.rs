@@ -3,9 +3,9 @@ use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
 use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
-    ChainView, Checkpoint, Device, Duty, Fault, Fee, Node, OwnTransaction, PoolError, Position,
-    RecentStore, Storage, SubmitError, Token, TokenTransfer, Witness,
-    explorer::{BlockSummary, Explorer, gas_price, kind, paid_fee, receiver, signers},
+    ChainView, Checkpoint, Device, Duty, Fault, Fee, Node, OwnCalls, OwnTransaction, PoolError,
+    Position, RecentStore, Storage, SubmitError, Token, TokenTransfer, Witness,
+    explorer::{BlockSummary, Explorer, dispersal, gas_price, kind, paid_fee, receiver, signers},
     genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas,
     trusted_slots, unhex, unhex_vec,
 };
@@ -15,7 +15,8 @@ use kisi_core::{
     crypto::{Hash, PublicKey, Signature},
     evm::{CallError, Log, MAX_CALL_GAS, MAX_INIT_CODE_LEN, NEW_ACCOUNT_GAS, Outcome},
     ledger::{
-        InvalidTransaction, Simulation, check_stake, intrinsic_gas, required_gas, split_fees,
+        InvalidTransaction, SYSTEM_SENDER, Simulation, check_stake, intrinsic_gas, required_gas,
+        split_fees,
     },
     session::SessionError,
     staking::{MAX_ENTRIES, StakeAction, StakeError},
@@ -162,6 +163,12 @@ struct Status {
     /// The same for sessions, batches and random numbers.
     sessions: bool,
     sessions_from: Option<u64>,
+    /// The same for names, scheduled calls, random numbers on request and payments to
+    /// many, see kips/kip-10.md.
+    services: bool,
+    services_from: Option<u64>,
+    /// Price per gas that the next block asks for.
+    base_fee: String,
     /// What the user has delegated, and what is on its way back.
     delegated: String,
     unbonding: String,
@@ -271,6 +278,16 @@ struct TransactionView {
     /// Both are only known once the transaction is in a block.
     fee: Option<String>,
     gas_price: Option<String>,
+    /// Who a payment to many pays.
+    dispersed: Option<DispersalView>,
+}
+
+#[derive(Serialize)]
+struct DispersalView {
+    /// Missing for KISI.
+    token: Option<TokenView>,
+    /// Who gets how much: KISI, or the units of the token in hexadecimal.
+    payments: Vec<(String, String)>,
 }
 
 #[derive(Serialize)]
@@ -291,7 +308,7 @@ struct TokenPayment {
     units: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct TokenView {
     address: String,
     name: String,
@@ -773,8 +790,10 @@ impl WebNode {
             .store()
             .own_transactions()
             .map_err(storage_error)?;
+        let calls = self.node.store().own_calls().map_err(storage_error)?;
         let logs = own.iter().filter_map(|own| own.outcome.as_ref());
         let logs = logs.flat_map(|outcome| &outcome.receipt.logs);
+        let logs = logs.chain(calls.iter().flat_map(|calls| &calls.logs));
         let mut seen = Vec::new();
         for transfer in logs.filter_map(TokenTransfer::read) {
             if !seen.contains(&transfer.token) {
@@ -840,6 +859,9 @@ impl WebNode {
             staking_from: node.spec().staking_from().map(|s| genesis.slot_time(s)),
             sessions: node.is_extended(),
             sessions_from: node.spec().extended_from().map(|s| genesis.slot_time(s)),
+            services: node.spec().services_at(node.next_slot()),
+            services_from: node.spec().services_from().map(|s| genesis.slot_time(s)),
+            base_fee: node.base_fee().to_string(),
             delegated: own.delegated().to_string(),
             unbonding: Amount::from_units(unbonding.sum()).to_string(),
             max_stake: max_stake.unwrap_or_default().to_string(),
@@ -927,9 +949,11 @@ impl WebNode {
             let mentions = |view: &TransactionView, address: Address| {
                 let address = address.to_string();
                 let mut payments = view.tokens.iter();
+                let mut many = view.dispersed.iter().flat_map(|many| &many.payments);
                 view.from == address
                     || view.to.as_ref() == Some(&address)
                     || payments.any(|token| token.from == address || token.to == address)
+                    || many.any(|(to, _)| *to == address)
             };
             found.extend(transactions.filter(|view| address.is_none_or(|a| mentions(view, a))));
         }
@@ -1040,12 +1064,21 @@ impl WebNode {
         let kept = node.store().kept_waiting().map_err(storage_error)?;
         let waiting = kept.iter().rev().map(|tx| &tx.body);
         let waiting = waiting.filter(|body| node.waiting_transaction(&body.id()).is_some());
-        let own = node.store().own_transactions().map_err(storage_error)?;
-        let included = own
-            .iter()
-            .map(|own| self.describe(&own.body, Some(&self.place_of(own))));
         let waiting = waiting.map(|body| self.describe(body, None));
-        json(&waiting.chain(included).collect::<Result<Vec<_>, _>>()?)
+        let mut views = waiting.collect::<Result<Vec<_>, _>>()?;
+        let calls = node.store().own_calls().map_err(storage_error)?;
+        let mut calls = calls.iter().peekable();
+        for own in node.store().own_transactions().map_err(storage_error)? {
+            // The calls of a block run before its transactions, so they are older
+            while let Some(made) = calls.next_if(|made| made.height > own.height) {
+                views.extend(self.describe_calls(made)?);
+            }
+            views.push(self.describe(&own.body, Some(&self.place_of(&own)))?);
+        }
+        for made in calls {
+            views.extend(self.describe_calls(made)?);
+        }
+        json(&views)
     }
 
     /// A transaction in a block that is still on this device, or one of the
@@ -1409,7 +1442,73 @@ impl WebNode {
             tokens: receipt.map_or(Ok(Vec::new()), |receipt| self.payments_in(&receipt.logs))?,
             fee: fee.map(|fee| fee.to_string()),
             gas_price: price.map(|price| price.to_string()),
+            dispersed: self.dispersed(body)?,
         })
+    }
+
+    fn dispersed(&self, body: &TransactionBody) -> Result<Option<DispersalView>, JsError> {
+        let Some(dispersal) = dispersal(body) else {
+            return Ok(None);
+        };
+        let token = match dispersal.token {
+            Some(address) => match self.token(address)? {
+                Some(token) => Some(token),
+                None => return Ok(None),
+            },
+            None => None,
+        };
+        let payments = dispersal.payments.iter().map(|(to, units)| {
+            let amount = match (&token, units.split_last_chunk::<16>()) {
+                (None, Some((_, low))) => Amount::from_units(u128::from_be_bytes(*low)).to_string(),
+                _ => units_text(units),
+            };
+            (to.to_string(), amount)
+        });
+        Ok(Some(DispersalView {
+            payments: payments.collect(),
+            token,
+        }))
+    }
+
+    /// The payments of the calls that a block has made by itself, one for each. If it
+    /// has only moved tokens, one without KISI.
+    fn describe_calls(&self, own: &OwnCalls) -> Result<Vec<TransactionView>, JsError> {
+        let mut payments: Vec<_> = own.payments.iter().copied().map(Some).collect();
+        if payments.is_empty() {
+            payments.push(None);
+        }
+        let mut tokens = self.payments_in(&own.logs)?;
+        let views = payments.into_iter().enumerate().map(|(place, payment)| {
+            let (contract, amount) = payment.unwrap_or((SYSTEM_SENDER, Amount::ZERO));
+            let id = hex(&own.id);
+            TransactionView {
+                // Every row of a list needs its own
+                id: if place == 0 {
+                    id
+                } else {
+                    format!("{id}-{place}")
+                },
+                height: Some(own.height),
+                time: Some(self.node.genesis().slot_time(own.slot)),
+                kind: "automatic",
+                selector: None,
+                from: contract.to_string(),
+                to: payment.map(|_| self.address.to_string()),
+                value: amount.to_string(),
+                targets: Vec::new(),
+                returned: None,
+                steps: Vec::new(),
+                sponsor: None,
+                permissions: None,
+                nonce: 0,
+                failed: false,
+                tokens: std::mem::take(&mut tokens),
+                fee: None,
+                gas_price: None,
+                dispersed: None,
+            }
+        });
+        Ok(views.collect())
     }
 
     fn find_transaction(&self, id: &Hash) -> Result<Option<TransactionDetails>, JsError> {

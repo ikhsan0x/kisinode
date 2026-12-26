@@ -1,17 +1,18 @@
 <script lang="ts">
 	import Dialog from '#lib/ui/Dialog.svelte';
-	import { MAX_PAYEES, readList, type Payee, type Problem } from './payees.ts';
+	import { readList, type Payee, type Problem } from './payees.ts';
 	import { pick } from './texts/index.ts';
 	import * as texts from './texts/wallet.ts';
 
 	interface Props {
-		/** Payees that are there already. */
+		/** Payees that are there already, and how many there can be. */
 		others: number;
+		most: number;
 		onuse: (payees: Payee[]) => void;
 		onclose: () => void;
 	}
 
-	let { others, onuse, onclose }: Props = $props();
+	let { others, most, onuse, onclose }: Props = $props();
 
 	const text = $derived(pick(texts).list);
 	let list = $state('');
@@ -26,7 +27,7 @@
 		failure = '';
 		if (problems.length > 0) return;
 		if (read.payees.length === 0) failure = text.empty;
-		else if (count > MAX_PAYEES) failure = text.tooMany(count, MAX_PAYEES);
+		else if (count > most) failure = text.tooMany(count, most);
 		else onuse(read.payees);
 	}
 </script>

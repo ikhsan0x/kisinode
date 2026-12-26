@@ -38,7 +38,7 @@ pub use device::Device;
 pub use journal::{Writes, record_key};
 pub use mempool::{Pending, PoolError};
 pub use node::{Node, SubmitError};
-pub use recent::{OwnTransaction, RecentStore, mentions};
+pub use recent::{OwnCalls, OwnTransaction, RecentStore, mentions};
 pub use round::Fault;
 pub use snapshot::{Checkpoint, trusted_slots};
 pub use stakes::{OwnStakes, OwnUnbonding, StakedValidator, Stakes};

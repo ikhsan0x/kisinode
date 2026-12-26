@@ -607,6 +607,17 @@ The screens for web and Android are approved. What to remember when building the
 - **Ctrl K** finds pages, people, contracts, own transactions, and anything on the chain.
 - **Whole history:** browsers forget old blocks, so long statistics, all tokens and all accounts come from KisiScan. Pages work without it. Everything that somebody signs comes from the node in the browser.
 
+### What the wallet does with the contracts of the network
+
+Both websites, from the upgrade with `"services": true` on ([KIP-10](../kips/kip-10.md) to [KIP-14](../kips/kip-14.md)). Before, the pages say that this comes with the next upgrade.
+
+- **Names** (`/names`, on a computer a tab of the wallet). Registering is one action: the page sends `commit`, waits, and sends `register`. It stores the secret before, so a closed tab can go on for a day. The own names come from the history, from what the device has looked up and from KisiScan, and each one is checked with the own node.
+- **Paying a name** works wherever an address is typed for a payment. The full address is shown next to it, and the name is looked up again right before signing. If it leads elsewhere than the last time this wallet paid it, both addresses are shown, and the user has to confirm.
+- **Everything about names is asked from the own node**, never from a server.
+- **Payments to many** (`/desktop/send`): up to 16 as a batch, up to 300 with MultiSend, KISI or one token. What would take more than three quarters of a block is refused before signing.
+- **Payments by scheduled calls** have no transaction. The node in the browser keeps them like own transactions, and the history links to the block.
+- **Scheduled calls and random numbers** are tabs of `/desktop/developer`.
+
 ### Opening animation (3 seconds)
 
 | Time (seconds) | What happens |

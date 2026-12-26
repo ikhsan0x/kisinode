@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { functionName } from '#lib/abi.ts';
+	import { titleOf } from '#lib/activity.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { headingOf, isStake } from '#lib/explorer.svelte.ts';
 	import { formatAmount, nameOf } from '#lib/format.ts';
@@ -25,7 +26,7 @@
 		</p>
 	{:else}
 		<p class="amount">
-			{functionName(tx) ??
+			{(tx.dispersed ? titleOf(tx) : functionName(tx)) ??
 				(tx.kind === 'create' && tx.to ? nameOf(tx.to) : t().transaction.kinds[tx.kind])}
 		</p>
 	{/if}

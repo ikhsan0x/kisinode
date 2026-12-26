@@ -2,20 +2,25 @@
 import { app } from './app.svelte';
 import { parsePaymentLink } from './format';
 import { explain, t } from './i18n/index.svelte';
+import { readName, type Receiver } from './nameService';
+import { isName } from './names';
 import { settings, type Contact } from './settings.svelte';
 
-/** An address in any format, or a payment link. Fails with a text for the user. */
-export async function readAddress(text: string): Promise<{ address: string; hex: string }> {
-	return app.call('readAddress', parsePaymentLink(text).address).catch((error: Error) => {
+/** An address in any format, a payment link or a name such as `budi.kisi`. Fails with a
+ * text for the user. */
+export async function readAddress(text: string): Promise<Receiver> {
+	const typed = parsePaymentLink(text).address;
+	if (isName(typed)) return readName(typed);
+	return app.call('readAddress', typed).catch((error: Error) => {
 		throw new Error(explain(error.message));
 	});
 }
 
 /** The same, but the name of a contact works too. */
-export async function readReceiver(text: string): Promise<string> {
+export async function readReceiver(text: string): Promise<Receiver> {
 	const wanted = text.trim().toLowerCase();
 	const contact = settings.stored.contacts.find(({ name }) => name.toLowerCase() === wanted);
-	return contact?.address ?? (await readAddress(text)).address;
+	return readAddress(contact?.address ?? text);
 }
 
 export function findContacts(query: string): Contact[] {

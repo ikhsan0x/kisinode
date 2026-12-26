@@ -2,6 +2,7 @@
 import { t } from './i18n/index.svelte';
 import type { TokenBalance, TransactionView } from './node/types';
 import { settings } from './settings.svelte';
+import { SYSTEM_NAMES } from './system';
 
 const DECIMALS = 18;
 
@@ -34,6 +35,17 @@ export interface Movement {
 export function movementOf(tx: TransactionView, address: string): Movement {
 	const kisi = (amount: string | null, incoming: boolean) => ({ amount, symbol: 'KISI', incoming });
 	if (tx.kind === 'withdraw' || tx.kind === 'report') return kisi(tx.returned, true);
+	const { dispersed } = tx;
+	if (dispersed) {
+		const { token, payments } = dispersed;
+		const sent = tx.from === address;
+		const mine = sent ? payments : payments.filter(([to]) => to === address);
+		if (mine.length > 0) {
+			const units = mine.reduce((sum, [, amount]) => sum + (token ? BigInt(amount) : toUnits(amount)), 0n);
+			const amount = fromUnits(units, token?.decimals);
+			return { amount, symbol: token?.symbol ?? 'KISI', incoming: !sent };
+		}
+	}
 	const token = tx.tokens.find(({ from, to }) => from === address || to === address);
 	// Only the own part of a payment to many
 	if (tx.steps.length > 0 && tx.from !== address) {
@@ -126,7 +138,7 @@ export const isNobody = (address: string) => address === 'kisi111111111111111111
 
 /** Name of a contact, or a short address. */
 export function nameOf(address: string): string {
-	return settings.nameOf(address) ?? shortAddress(address);
+	return settings.nameOf(address) ?? SYSTEM_NAMES[address] ?? shortAddress(address);
 }
 
 export function shortId(id: string, start = 8): string {

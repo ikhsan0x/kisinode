@@ -11,16 +11,20 @@
 		session?: SessionOffer;
 		/** Text of the button. */
 		submit: string;
+		/** Runs right before signing. Gives why nothing may be signed. */
+		check?: () => Promise<string | null>;
 		/** Gets the id of the transaction. */
 		onsent: (id: string) => Promise<void>;
 	}
 
-	let { calls, session, submit, onsent }: Props = $props();
+	let { calls, session, submit, check, onsent }: Props = $props();
 
 	let busy = $state(false);
 	let failure = $state('');
 
 	async function unlock(key: Key) {
+		failure = (await check?.()) ?? '';
+		if (failure) return;
 		await onsent(await app.call('send', key, calls));
 	}
 
@@ -28,6 +32,8 @@
 		if (busy) return;
 		busy = true;
 		try {
+			failure = (await check?.()) ?? '';
+			if (failure) return;
 			await onsent(await app.call('sendInSession', number, calls));
 		} catch (error) {
 			failure = explain((error as Error).message);

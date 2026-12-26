@@ -17,6 +17,7 @@ export type Path =
 	| '/explore/transactions'
 	| '/history'
 	| '/map'
+	| '/names'
 	| '/node'
 	| '/receive'
 	| '/restore'
@@ -41,9 +42,9 @@ export type Path =
 	| DesktopPath;
 
 /** Pages that only computers have. */
-export type DesktopPath = '/developer' | '/explore/accounts' | '/explore/tokens';
+export type DesktopPath = '/developer' | '/developer/random' | '/developer/scheduled' | '/explore/accounts' | '/explore/tokens';
 
-const ONLY_DESKTOP: string[] = ['/developer', '/explore/accounts', '/explore/tokens'] satisfies DesktopPath[];
+const ONLY_DESKTOP: string[] = ['/developer', '/developer/random', '/developer/scheduled', '/explore/accounts', '/explore/tokens'] satisfies DesktopPath[];
 /** From this width on, there is enough room for the menu and two columns. */
 export const WIDE = '(min-width: 1000px)';
 

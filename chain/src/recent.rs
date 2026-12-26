@@ -8,13 +8,13 @@ use kisi_core::{
     consensus::Certificate,
     crypto::Hash,
     evm::{Log, Outcome},
-    ledger::{Automatic, BlockResult},
+    ledger::{Automatic, BlockResult, automatic_id},
     state::{Entry, StateStore, StateUpdate},
 };
 
 use crate::{
     Storage, Writes,
-    explorer::helpers,
+    explorer::{dispersal, helpers},
     journal::{Entries, Journal},
     keeps_certificate,
     token::address_in,
@@ -60,6 +60,8 @@ enum Table {
     Base = 15,
     /// Height to the calls that the block has made by itself, if it has made any.
     Automatic = 16,
+    /// Height to what these calls did for the watched address.
+    Paid = 17,
 }
 
 /// Everything about the chain itself, and not about the user.
@@ -124,6 +126,20 @@ pub struct OwnTransaction {
     pub outcome: Option<Outcome>,
 }
 
+/// What the calls that a block has made by itself did for the watched address. No
+/// transaction tells it, so it is kept forever like one.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct OwnCalls {
+    pub height: u64,
+    pub slot: u64,
+    /// The `automatic_id` of the block, which tools know the receipt by.
+    pub id: Hash,
+    /// Contract that has paid, and how much.
+    pub payments: Vec<(Address, Amount)>,
+    /// Only those that mention the watched address.
+    pub logs: Vec<Log>,
+}
+
 /// Longer data in a log of a transaction that is kept forever is cut off.
 const MAX_LOG_DATA: usize = 1_024;
 /// Likewise for more logs than this.
@@ -151,6 +167,23 @@ impl OwnTransaction {
 pub fn mentions(log: &Log, address: Address) -> bool {
     let mut addresses = log.topics.iter().filter_map(address_in);
     addresses.any(|found| found == address)
+}
+
+/// Leaves what is kept forever: only logs that mention the address, and not too much.
+fn keep_own_logs(logs: &mut Vec<Log>, address: Address) {
+    logs.retain(|log| mentions(log, address));
+    logs.truncate(MAX_LOGS);
+    logs.iter_mut()
+        .for_each(|log| log.data.truncate(MAX_LOG_DATA));
+}
+
+/// Whether a payment to many pays this address.
+fn is_paid_by_many(body: &TransactionBody, address: Address) -> bool {
+    let Some(dispersal) = dispersal(body) else {
+        return false;
+    };
+    let mut payments = dispersal.payments.iter();
+    payments.any(|(to, units)| *to == address && *units != Hash::default())
 }
 
 impl RecentStore {
@@ -211,6 +244,36 @@ impl RecentStore {
         let own = self.table(Table::Own).rev();
         own.map(|(_, transaction)| OwnTransaction::decode(transaction))
             .collect()
+    }
+
+    /// What automatic calls did for the watched address, newest first.
+    pub fn own_calls(&self) -> Result<Vec<OwnCalls>> {
+        let own = self.table(Table::Paid).rev();
+        own.map(|(_, calls)| decode(calls)).collect()
+    }
+
+    /// Keeps what the automatic calls of a block did for the watched address.
+    fn keep_own_calls(&mut self, header: &Header, automatic: &Automatic) {
+        let payments = automatic.calls.iter().flat_map(|call| {
+            let own = call.received.iter().filter(|(to, _)| *to == self.watched);
+            own.map(|(_, amount)| (call.to, *amount))
+        });
+        let payments: Vec<_> = payments.collect();
+        let mut logs = automatic.receipt.logs.clone();
+        keep_own_logs(&mut logs, self.watched);
+        if payments.is_empty() && logs.is_empty() {
+            return;
+        }
+        let own = OwnCalls {
+            height: header.height,
+            slot: header.slot,
+            id: automatic_id(header),
+            payments,
+            logs,
+        };
+        let key = Table::Paid.key(&[&header.height.to_be_bytes()]);
+        self.put(key, encode(&own));
+        self.own_version += 1;
     }
 
     /// Remembers a transaction until a block includes it, so that it can be sent
@@ -438,6 +501,7 @@ impl Storage for RecentStore {
         self.put(Table::Blocks.key(&[&height]), bytes);
         self.put(Table::Outcomes.key(&[&height]), outcomes);
         if let Some(automatic) = &result.automatic {
+            self.keep_own_calls(&block.header, automatic);
             let automatic = encode(automatic);
             self.block_bytes += automatic.len();
             self.put(Table::Automatic.key(&[&height]), automatic);
@@ -446,12 +510,11 @@ impl Storage for RecentStore {
         for (position, (tx, mut outcome)) in (0u32..).zip(transactions) {
             let body = &tx.body;
             let receives = matches!(&body.action, Action::Call { to, .. } if *to == self.watched)
-                || helpers(body).any(|address| address == self.watched);
+                || helpers(body).any(|address| address == self.watched)
+                // MultiSend announces nothing, so only the input tells who was paid
+                || (outcome.receipt.success && is_paid_by_many(body, self.watched));
             let logs = &mut outcome.receipt.logs;
-            logs.retain(|log| mentions(log, self.watched));
-            logs.truncate(MAX_LOGS);
-            logs.iter_mut()
-                .for_each(|log| log.data.truncate(MAX_LOG_DATA));
+            keep_own_logs(logs, self.watched);
             if body.sender == self.watched || receives || !logs.is_empty() {
                 let key = Table::Own.key(&[&height, &position.to_be_bytes()]);
                 let own = OwnTransaction {

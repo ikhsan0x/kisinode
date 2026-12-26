@@ -31,6 +31,9 @@
 			value={String(stored.sites.length)}
 			href={here('/settings/sites')}
 		/>
+		{#if app.status?.services}
+			<Row icon="file" label={t().names.title} href={here('/names')} />
+		{/if}
 		<Row
 			icon="people"
 			label={t().settings.contacts}

@@ -12,6 +12,8 @@ export const id = {
 		add: 'Tambah penerima',
 		paste: 'Tempel daftar',
 		all: 'Kirim semuanya',
+		asset: 'Yang dikirim',
+		holds: (amount: string) => `Punya ${amount}`,
 		soon: (day: string, clock: string) =>
 			`Mengirim ke beberapa orang sekaligus bisa mulai ${day}, pukul ${clock}.`,
 		unavailable: 'Jaringan ini belum bisa mengirim ke beberapa orang sekaligus.',
@@ -99,6 +101,8 @@ export const en: typeof id = {
 		add: 'Add recipient',
 		paste: 'Paste a list',
 		all: 'Send all',
+		asset: 'What to send',
+		holds: (amount) => `You have ${amount}`,
 		soon: (day, clock) => `Sending to several people at once works from ${day}, ${clock}.`,
 		unavailable: 'This network cannot send to several people at once yet.',
 		summary: 'Summary',

@@ -1,6 +1,6 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [storage|contracts|stakes|validator|sessions|connect|desktop|landing]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [storage|contracts|stakes|validator|sessions|connect|desktop|names|landing]
 // The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -1657,7 +1657,7 @@ async function checkDesktop(browser, site) {
 
 	await page.goto(at('/history'));
 	const link = await page.locator('a[href*="transaction?id="]').first().getAttribute('href');
-	const pages = [...PAGES, 'developer', 'stake', 'stake/delegate', 'validator/run', 'contracts', 'contracts/deploy', 'contracts/token', 'explore/accounts', 'explore/tokens', 'settings/sessions', 'settings/sites'];
+	const pages = [...PAGES, 'developer', 'developer/scheduled', 'developer/random', 'stake', 'stake/delegate', 'validator/run', 'contracts', 'contracts/deploy', 'contracts/token', 'explore/accounts', 'explore/tokens', 'settings/sessions', 'settings/sites'];
 	for (const [width, change] of [
 		[1440, { theme: 'dark', night: 'dim', language: 'en' }],
 		[1024, { theme: 'light', language: 'id', decimal: ',' }]
@@ -1701,12 +1701,221 @@ async function checkDesktop(browser, site) {
 	log('the website for computers has every page, and works without the mouse');
 }
 
+/** Names, payments to many and scheduled calls, which come with the upgrade with services. */
+async function checkNames(browser, site) {
+	cli('init', 'svc', '--wallet', 'v0.kisi', '--slot-seconds', '2');
+	const genesis = JSON.parse(readFileSync(join(dir, 'svc/genesis.json'), 'utf8'));
+	const rules = { ...genesis.rules, gas_limit: 60_000_000 };
+	const upgrades = [{ slot: 1, contracts: true, extended: true, services: true, rules }];
+	writeFileSync(join(dir, 'svc/upgrades.json'), JSON.stringify(upgrades));
+	writeFileSync(join(dir, 'svc.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const { api, url, rpc } = await startNode('svc', []);
+	const network = { genesis, upgrades, nodes: [url], iceServers: [] };
+	const viewport = { width: 1440, height: 900 };
+	const [mira, nino] = [
+		await Person.open(browser, site, 'Mira', network, { viewport }),
+		await Person.open(browser, site, 'Nino', network, { viewport })
+	];
+	for (const person of [mira, nino]) {
+		await person.createWallet();
+		cli('wallet', 'send', 'v0.kisi', person.address, '100', '--node', api);
+		await person.balance('100');
+	}
+	const ask = async (method, ...params) => {
+		const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+		const headers = { 'content-type': 'application/json' };
+		return (await (await fetch(rpc, { method: 'POST', headers, body })).json()).result;
+	};
+	const go = (person, path) => person.page.goto(`${site}/desktop/${path}`);
+	const dialogOf = (person) => person.page.getByRole('dialog');
+	const sign = async (person, button) => {
+		const dialog = dialogOf(person);
+		await dialog.getByLabel('Password').fill(PASSWORD);
+		await dialog.getByRole('button', { name: button }).click();
+	};
+	const done = async (person) => {
+		await person.page.waitForURL('**/transaction?id=*');
+		await person.page.locator('[data-included=true]').waitFor();
+	};
+
+	// Registering is one action, also with a closed tab between its two steps
+	const name = 'mira-test.kisi';
+	await go(mira, 'names');
+	await mira.page.getByLabel('Find a name').fill(name);
+	await mira.button('Search').click();
+	await mira.button('Register').click();
+	await sign(mira, 'Register');
+	await mira.page.waitForFunction(
+		() => JSON.parse(localStorage.getItem('kisinode-settings')).registrations[0]?.commit
+	);
+	const context = mira.page.context();
+	await mira.page.close();
+	mira.page = await context.newPage();
+	mira.page.setDefaultTimeout(20_000);
+	mira.page.on('pageerror', (error) => errors.push(`Mira: ${error}`));
+	await mira.page.route('**/network.json', (route) => route.fulfill({ json: network }));
+	await go(mira, 'names');
+	await mira.page.getByText(`The registration of ${name} is not finished.`).waitFor();
+	await mira.picture('names-unfinished');
+	await mira.button('Finish it').click();
+	await sign(mira, 'Register');
+	await mira.page.getByText(`${name} is yours.`).waitFor({ timeout: 40_000 });
+	const own = mira.page.getByRole('region', { name });
+	await own.getByRole('button', { name: 'Show this name for my address' }).click();
+	await sign(mira, 'Send now');
+	await done(mira);
+	await go(mira, `address?a=${mira.address}`);
+	await mira.page.getByText(name).waitFor();
+	log('a name is registered with one password, also with a closed tab in between');
+
+	// Given away, the new owner finds it in the own history
+	await go(mira, 'names');
+	await own.getByRole('button', { name: 'Transfer' }).click();
+	await dialogOf(mira).getByLabel('New owner').fill(nino.address);
+	await mira.button('Continue').click();
+	await sign(mira, 'Send now');
+	await done(mira);
+	const [one, two] = ['name1', 'name2'].map((file) => /kisi\w{33}/.exec(cli('wallet', 'create', `${file}.kisi`))[0]);
+	const lead = async (address) => {
+		await go(nino, 'names');
+		await nino.page.getByRole('region', { name }).getByRole('button', { name: 'Change target' }).click();
+		await dialogOf(nino).getByLabel('Address that the name leads to').fill(address);
+		await nino.button('Continue').click();
+		await sign(nino, 'Send now');
+		await done(nino);
+	};
+
+	// KisiScan only helps to find names. Each one is checked with the own node
+	const explorer = 'https://kisiscan.kevincode.space';
+	const claimed = ['mira-test.kisi', 'somebody-else.kisi'];
+	const scan = (route) => {
+		const asked = new URL(route.request().url()).pathname === '/api/v1/names';
+		const json = asked ? claimed.map((name) => ({ name })) : null;
+		return route.fulfill({ json, headers: { 'Access-Control-Allow-Origin': '*' } });
+	};
+	network.explorer = explorer;
+	await mira.page.context().route(`${explorer}/**`, scan);
+	const asked = mira.page.waitForResponse((response) => response.url().includes('/api/v1/names?owner='));
+	await go(mira, 'names');
+	await asked;
+	await mira.page.getByText('You have no names yet.').waitFor();
+	await mira.page.waitForTimeout(1_000);
+	assert.equal(await mira.page.getByRole('region').filter({ hasText: '.kisi' }).count(), 0);
+	delete network.explorer;
+	await mira.page.context().unroute(`${explorer}/**`, scan);
+
+	// The name is looked up again before signing, and compared with the last payment
+	const review = async () => {
+		await go(mira, 'send');
+		await mira.page.getByLabel('Recipient 1', { exact: true }).fill(name);
+		await mira.page.getByLabel('Amount for recipient 1, in KISI').fill('1');
+		await mira.button('Review and send').click();
+		await dialogOf(mira).getByText('Check this payment').waitFor();
+	};
+	await review();
+	await lead(one);
+	await sign(mira, 'Send now');
+	await dialogOf(mira).getByText(`${name} has changed while you were looking.`).waitFor();
+	await review();
+	await sign(mira, 'Send now');
+	await done(mira);
+	await lead(two);
+	await review();
+	await dialogOf(mira).getByText(`${name} now leads somewhere else`).waitFor();
+	assert.equal(await dialogOf(mira).getByLabel('Password').count(), 0);
+	assert.equal(await dialogOf(mira).locator(`[data-address=${one}]`).count(), 1);
+	await mira.picture('names-changed');
+	await dialogOf(mira).getByRole('checkbox').check();
+	await sign(mira, 'Send now');
+	await done(mira);
+	log('a payment to a name notices where it leads');
+
+	// Twenty at once, with MultiSend
+	const hex = Array.from({ length: 20 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, '5')}`);
+	const many = async (amount) => {
+		await go(mira, 'send');
+		return async (asset) => {
+			if (asset) await mira.page.getByLabel('What to send').selectOption({ label: asset });
+			await mira.button('Paste a list').click();
+			await dialogOf(mira).getByLabel('List').fill(hex.map((to) => `${to}, ${amount}`).join('\n'));
+			await mira.button('Use this list').click();
+			await mira.button('Review and send').click();
+			await dialogOf(mira).getByText('Check these 20 payments').waitFor();
+			await sign(mira, 'Send now');
+			await done(mira);
+			await mira.page.getByText('20.').waitFor();
+		};
+	};
+	await (await many('0.5'))();
+	for (const to of [hex[0], hex[19]]) {
+		assert.equal(BigInt(await ask('eth_getBalance', to, 'latest')), 5n * 10n ** 17n);
+	}
+	await go(mira, 'contracts/token');
+	await mira.page.getByLabel('Name of the token').fill('Kopi');
+	await mira.page.getByLabel('Symbol').fill('KOPI');
+	await mira.page.getByLabel('Supply').fill('1000');
+	await mira.button('Review').click();
+	await sign(mira, 'Deploy now');
+	await done(mira);
+	await (await many('2'))('KOPI · Kopi');
+	const history = await mira.page.locator('main').innerText();
+	assert.ok(history.includes('Paid to'), history);
+	const token = await mira.page.evaluate(
+		() => JSON.parse(localStorage.getItem('kisinode-settings')).contracts[0].address
+	);
+	await go(mira, `address?a=${token}`);
+	await mira.page.getByRole('button', { name: /^Copy: 0x/ }).click();
+	const tokenHex = await mira.page.evaluate(() => navigator.clipboard.readText());
+	const word = (address) => address.slice(2).toLowerCase().padStart(64, '0');
+	const call = async (data) => BigInt(await ask('eth_call', { to: tokenHex, data }, 'latest'));
+	assert.equal(await call(`0x70a08231${word(hex[19])}`), 2n * 10n ** 18n);
+	await go(mira, `address?a=${mira.address}`);
+	await mira.page.getByRole('button', { name: /^Copy: 0x/ }).click();
+	const miraHex = await mira.page.evaluate(() => navigator.clipboard.readText());
+	const multiSend = '0x4b49534900000000000000000000000000000002';
+	// Nothing is allowed afterwards
+	assert.equal(await call(`0xdd62ed3e${word(miraHex)}${word(multiSend)}`), 0n);
+	await go(mira, 'history');
+	await mira.page.getByText('to 20 people').first().waitFor();
+	log('one signature pays twenty people, with KISI and with a token');
+
+	// The own node tells the price of a random number, at the price of gas of now
+	await go(mira, 'developer/random');
+	await mira.page.getByText('0.0012 KISI').waitFor();
+
+	// A call that the network makes pays without a transaction
+	await go(mira, 'developer/scheduled');
+	const { page } = mira;
+	await page.getByLabel('Target address or .kisi name').fill(nino.address);
+	const field = page.getByLabel('First time');
+	await field.evaluate((input) => (input.step = '1'));
+	const soon = new Date(Date.now() + 20_000);
+	await field.fill(new Date(soon - soon.getTimezoneOffset() * 60_000).toISOString().slice(0, 19));
+	await page.getByLabel('KISI that go along').fill('1.25');
+	await page.getByLabel('Deposit (KISI)').fill('2');
+	await mira.button('Review').click();
+	await sign(mira, 'Send now');
+	await done(mira);
+	await go(nino, 'history');
+	await nino.page.getByText('Scheduled payment').waitFor({ timeout: 60_000 });
+	await nino.page.getByText('+1.25 KISI').waitFor();
+	await nino.picture('names-scheduled');
+	await nino.page.getByRole('link', { name: 'Received' }).first().click();
+	await nino.page.waitForURL('**/block?n=*');
+	// Also after a restart, and on the website for phones
+	await nino.page.goto(`${site}/app/history`);
+	await nino.page.getByText('Scheduled payment').waitFor();
+	log('a scheduled payment appears in the history, with its block');
+	await context.close();
+	await nino.page.context().close();
+}
+
 /** Every page of the app, with things that exist. */
 const PAGES = [
 	'', 'send', 'receive', 'history', 'transaction?id=ID', 'map', 'node', 'explore', 'block?n=2',
 	'explore/blocks', 'explore/transactions', 'address?a=ADDRESS', 'validator',
 	'settings', 'settings/phrase', 'settings/security', 'settings/contacts', 'settings/language',
-	'settings/notifications', 'settings/help', 'settings/about'
+	'settings/notifications', 'settings/help', 'settings/about', 'names'
 ];
 
 /** What an attacker could try with the signaling room. */
@@ -1797,6 +2006,7 @@ async function main() {
 		if (process.argv[4] === 'sessions') return await checkSessions(browser, site);
 		if (process.argv[4] === 'connect') return await checkConnect(browser, site);
 		if (process.argv[4] === 'desktop') return await checkDesktop(browser, site);
+		if (process.argv[4] === 'names') return await checkNames(browser, site);
 		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
 		if (process.argv[4] === 'snapshot') return await checkSnapshot(browser);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
@@ -1894,6 +2104,7 @@ async function main() {
 		log('sessions pay without a password, and only within their limits');
 		await checkConnect(browser, site);
 		await checkDesktop(browser, site);
+		await checkNames(browser, site);
 
 		await checkLanding(browser, site);
 		log('the landing page explains itself in both languages');

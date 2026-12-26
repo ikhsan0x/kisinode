@@ -1,6 +1,6 @@
 /** Rows of the own history for tables, and for files. */
 import { functionName } from '#lib/abi.ts';
-import { partyOf, tokenIn } from '#lib/activity.ts';
+import { partyOf, titleOf, tokenIn } from '#lib/activity.ts';
 import { app } from '#lib/app.svelte.ts';
 import { formatAmount, movedBy, movementOf, nameOf, shortAddress } from '#lib/format.ts';
 import { t } from '#lib/i18n/index.svelte.ts';
@@ -41,6 +41,11 @@ export function describe(tx: TransactionView, address: string): Described {
 	};
 	const party = partyOf(tx, address);
 	const steps = tx.steps.length;
+	if (tx.kind === 'automatic') return { ...payment, icon: 'clock', who: titleOf(tx), party: null };
+	if (tx.dispersed) {
+		if (!incoming) return { ...payment, who: text.people(tx.dispersed.payments.length), party: null };
+		return { ...payment, who: text.from(nameOf(tx.from)), party };
+	}
 	if (tx.kind === 'transfer' || (tx.kind === 'call' && tokenIn(tx, address)) || (incoming && steps)) {
 		const name = party ? nameOf(party) : '';
 		return { ...payment, who: incoming ? text.from(name) : text.to(name), party };
@@ -73,7 +78,8 @@ export const paidFee = (tx: TransactionView, address: string): string | null =>
 
 export function matches(tx: TransactionView, address: string, query: string): boolean {
 	const { what, who, amount, party } = describe(tx, address);
-	const steps = tx.steps.map(({ to }) => `${to} ${nameOf(to)}`);
+	const many = tx.dispersed?.payments.map(([to]) => to) ?? tx.steps.map(({ to }) => to);
+	const steps = many.map((to) => `${to} ${nameOf(to)}`);
 	const words = [what, who, amount, party, tx.id, tx.to, tx.from, ...steps];
 	return words.join(' ').toLowerCase().includes(query.trim().toLowerCase());
 }
@@ -90,7 +96,7 @@ export function rowsOf(transactions: TransactionView[], address: string): string
 			tx.time === null ? '' : new Date(tx.time * 1000).toISOString(),
 			what,
 			party ? (settings.nameOf(party) ?? '') : who,
-			party ?? tx.steps.map(({ to }) => to).join(' '),
+			party ?? (tx.dispersed?.payments.map(([to]) => to) ?? tx.steps.map(({ to }) => to)).join(' '),
 			isMoved ? `${incoming || amount === '0' ? '' : '-'}${amount}` : '',
 			isMoved ? symbol : '',
 			paidFee(tx, address) ?? '',

@@ -38,7 +38,7 @@
 					name: text.wallet,
 					icon: 'coin',
 					path: '/send',
-					also: ['/receive', '/history', '/token', '/settings/contacts']
+					also: ['/receive', '/history', '/token', '/settings/contacts', '/names']
 				},
 				{ name: text.staking, icon: 'shield', path: '/stake', also: ['/validator'] }
 			]

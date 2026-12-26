@@ -14,6 +14,7 @@
 		{ href: here('/send'), label: t().send.title },
 		{ href: here('/receive'), label: t().receive.title },
 		{ href: here('/history'), label: text.activity },
-		{ href: here('/settings/contacts'), label: t().contacts.title }
+		{ href: here('/settings/contacts'), label: t().contacts.title },
+		{ href: here('/names'), label: t().names.title }
 	]}
 />

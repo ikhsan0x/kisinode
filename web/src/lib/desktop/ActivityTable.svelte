@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { linkOf } from '#lib/activity.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatAgo, formatClock, formatCost, formatDay } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
@@ -38,7 +39,7 @@
 				{const fee = $derived(paidFee(tx, app.address))}
 				<tr>
 					<th scope="row">
-						<a class="what" href="{here('/transaction')}?id={tx.id}">
+						<a class="what" href={linkOf(tx)}>
 							<span class="muted"><Icon name={icon} size={18} width={1.8} /></span>
 							<span>{what}</span>
 							{#if tx.failed}<span class="tag bad">{t().transaction.failed}</span>{/if}
