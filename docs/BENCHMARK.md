@@ -1,10 +1,10 @@
 # Benchmarks
 
-Step 0 of the [plan](PLAN.md). **Status: not finished.** One phone was measured and passed by a wide margin, but a cheap phone is still missing.
+Step 0 of the [plan](PLAN.md). **Status: not finished.** Two phones were measured and passed, but a cheap phone is still missing.
 
 ## How to measure a phone
 
-**Browser.** Open <https://kisinode.kevincode.space/bench>, press Start, wait about 15 seconds, and copy the results.
+**Browser.** Open <https://kisinode.kevincode.space/bench>, press Start, wait until it is done, and copy the results. That takes 1 to 4 minutes.
 
 **Native.** Download the artifact `kisi-bench-<abi>` from GitHub Actions. Then, with the phone connected by USB:
 
@@ -23,6 +23,7 @@ Medians in milliseconds, one line per device.
 | Device | How | Sign | Check 1 block | Proof of finality |
 |---|---|---|---|---|
 | Phone A: model not noted yet, 6 cores, 8 GB, Android 17 | Browser (Chrome 159) | 0.54 | 4.5 | 1.6 |
+| Phone B: Samsung Galaxy S25 Edge, 8 cores, Android 17 | Browser (Chrome 159) | 0.54 | 4.3 | 2.6 |
 | Cheap phone | Browser | | | |
 | Cheap phone | Native | | | |
 
@@ -201,6 +202,25 @@ December 26, 2026, on the same server. Blocks have **60 million** gas here, and 
 | 38 transfers | 0.01 s | 0.01 s |
 
 So a block may hold twice as much, and the slowest one still takes as long as before. **New data went down**: one block adds 58 KB of slots instead of 297, and 0.6 MB of events instead of 3.5.
+
+### On a phone and a computer of a user
+
+December 26, 2026, with the page `/bench` in Chrome 159 and the rules of KIP-6. The page fills a sixth of a block, and these are the times for a full one with 60 million gas, sorted by the phone.
+
+| What the block does | Galaxy S25 Edge | of which the disk | Computer, 20 cores, Windows | of which the disk |
+|---|---|---|---|---|
+| Changing storage slots | **1.32 s** | 1.11 s | 0.78 s | 0.64 s |
+| Clearing storage slots | 1.20 s | 0.94 s | **0.79 s** | 0.63 s |
+| Multiplying modulo a number | 0.64 s | 0.03 s | 0.32 s | 0.01 s |
+| Keccak-256 of short texts | 0.47 s | 0.02 s | 0.31 s | 0.01 s |
+| BN254 multiply | 0.40 s | 0.01 s | 0.36 s | 0.01 s |
+| 180 payments in sessions | 0.11 s | 0.01 s | 0.08 s | less than 0.01 s |
+| 38 transfers | 0.04 s | 0.03 s | 0.01 s | 0.01 s |
+
+- **Both stay below the limit of 2 seconds.** The phone would reach it at 90 million gas, the computer at 151 million.
+- **The Galaxy is a fast phone.** One that is more than 1.5 times slower takes over 2 seconds for the worst block, so it would vote too late. It still follows the chain until it is 4.5 times slower, because a slot has 6 seconds.
+- **The upgrade does not make that worse.** Changing a slot costs 10,000 gas instead of 5,000, so a block with 60 million changes as many slots as one with 30 million does today.
+- The disk takes about 80% of the time for the two worst blocks. So the next step for phones is to write fewer records into IndexedDB, not to lower the gas limit.
 
 ## Conclusions so far
 
