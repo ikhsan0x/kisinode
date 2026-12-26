@@ -1,0 +1,182 @@
+//! JSON-RPC over a WebSocket, which also tells clients about news by itself.
+
+use std::{net::IpAddr, sync::Arc, time::Duration};
+
+use axum::extract::ws::{Message, WebSocket};
+use futures_util::{SinkExt, StreamExt};
+use kisi_chain::hex;
+use serde_json::{Value, json};
+use tokio::{sync::OwnedSemaphorePermit, time::timeout};
+
+use super::{
+    Guard, INTERNAL_ERROR, LIMIT_EXCEEDED, RpcError, Server, answer, failure,
+    filters::{Topic, Watch, topic_of},
+    params::Params,
+};
+use crate::random;
+
+/// A visitor without any subscriptions has to say something from time to time.
+const PING_EVERY: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_SUBSCRIPTIONS: usize = 20;
+
+struct Subscription {
+    id: String,
+    watch: Watch,
+}
+
+/// Serves one connection until either side closes it. `_place` is given back then.
+pub async fn serve(
+    socket: WebSocket,
+    server: Server,
+    visitor: IpAddr,
+    _place: Option<OwnedSemaphorePermit>,
+) {
+    let (mut sink, mut stream) = socket.split();
+    let mut changes = server.node.changes();
+    let mut subscriptions: Vec<Subscription> = Vec::new();
+    let mut ping = tokio::time::interval(PING_EVERY);
+    let mut answered = true;
+    loop {
+        let messages = tokio::select! {
+            message = stream.next() => match message {
+                Some(Ok(Message::Text(text))) => {
+                    answered = true;
+                    let text = text.as_str().as_bytes().to_vec();
+                    let (server, before) = (server.clone(), std::mem::take(&mut subscriptions));
+                    let work = move || respond(&server, visitor, &text, before);
+                    let Ok((reply, after)) = tokio::task::spawn_blocking(work).await else {
+                        break;
+                    };
+                    subscriptions = after;
+                    vec![reply]
+                }
+                Some(Ok(Message::Pong(_) | Message::Ping(_))) => {
+                    answered = true;
+                    continue;
+                }
+                Some(Ok(Message::Binary(_) | Message::Close(_)) | Err(_)) | None => break,
+            },
+            changed = changes.changed(), if !subscriptions.is_empty() => {
+                if changed.is_err() {
+                    break;
+                }
+                let (server, before) = (server.clone(), std::mem::take(&mut subscriptions));
+                let work = move || news(&server, visitor, before);
+                let Ok((news, after)) = tokio::task::spawn_blocking(work).await else {
+                    break;
+                };
+                subscriptions = after;
+                news
+            }
+            _ = ping.tick() => {
+                if !answered {
+                    break;
+                }
+                answered = false;
+                let sent = timeout(WRITE_TIMEOUT, sink.send(Message::Ping(Vec::new().into())));
+                if !matches!(sent.await, Ok(Ok(()))) {
+                    break;
+                }
+                continue;
+            }
+        };
+        for message in messages {
+            let message = Message::Text(message.to_string().into());
+            // Whoever reads too slowly must not fill up the memory of the node
+            if !matches!(timeout(WRITE_TIMEOUT, sink.send(message)).await, Ok(Ok(()))) {
+                return;
+            }
+        }
+    }
+    let _ = timeout(Duration::from_secs(1), sink.close()).await;
+}
+
+/// Answers one message, which may change the subscriptions of this connection.
+fn respond(
+    server: &Server,
+    visitor: IpAddr,
+    text: &[u8],
+    mut subscriptions: Vec<Subscription>,
+) -> (Value, Vec<Subscription>) {
+    let guard = server.guard.as_ref();
+    let mut pay = Guard::payer(guard, visitor);
+    if let Err(error) = pay() {
+        return (failure(&Value::Null, error), subscriptions);
+    }
+    let request: Value = serde_json::from_slice(text).unwrap_or_default();
+    let params = Params(&request["params"]);
+    let result = match request["method"].as_str() {
+        Some("eth_subscribe") => subscribe(server, &params, &mut subscriptions),
+        Some("eth_unsubscribe") => {
+            let before = subscriptions.len();
+            subscriptions.retain(|known| params.0[0] != known.id.as_str());
+            Ok((subscriptions.len() < before).into())
+        }
+        _ => return (answer(server, text, pay), subscriptions),
+    };
+    // The next request pays for this one
+    let _ = pay();
+    let id = &request["id"];
+    let reply = match result {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(error) => failure(id, error),
+    };
+    (reply, subscriptions)
+}
+
+fn subscribe(
+    server: &Server,
+    params: &Params<'_>,
+    subscriptions: &mut Vec<Subscription>,
+) -> Result<Value, RpcError> {
+    if subscriptions.len() >= MAX_SUBSCRIPTIONS {
+        let message = format!("a connection can have {MAX_SUBSCRIPTIONS} subscriptions at most");
+        return Err(RpcError::new(LIMIT_EXCEEDED, message));
+    }
+    let topic = topic_of(params)?;
+    let watch = Watch::new(&server.node.lock(), topic)?;
+    let id = format!("0x{}", hex(&random::<16>()));
+    let reply = id.as_str().into();
+    subscriptions.push(Subscription { id, watch });
+    Ok(reply)
+}
+
+/// What has happened since the last time, for every subscription.
+fn news(
+    server: &Server,
+    visitor: IpAddr,
+    mut subscriptions: Vec<Subscription>,
+) -> (Vec<Value>, Vec<Subscription>) {
+    let guard = server.guard.as_ref();
+    let mut pay = Guard::payer(guard, visitor);
+    let mut messages = Vec::new();
+    for Subscription { id, watch } in &mut subscriptions {
+        // Nothing is lost if the budget is used up. It comes together with the next block
+        if pay().is_err() {
+            break;
+        }
+        let node = server.node.lock();
+        match watch.news(&node, matches!(watch.topic(), Topic::Waiting { .. })) {
+            Ok(news) => messages.extend(news.into_iter().map(|result| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "eth_subscription",
+                    "params": { "subscription": id, "result": result },
+                })
+            })),
+            Err(error) if error.code == INTERNAL_ERROR => break,
+            Err(_) => {}
+        }
+    }
+    let _ = pay();
+    (messages, subscriptions)
+}
+
+/// So many connections can be open at the same time.
+pub const MAX_CONNECTIONS: usize = 200;
+
+/// Gives a connection its place, if there is one left.
+pub fn place(guard: &Arc<Guard>) -> Option<OwnedSemaphorePermit> {
+    guard.connections.clone().try_acquire_owned().ok()
+}

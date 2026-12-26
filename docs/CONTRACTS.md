@@ -141,7 +141,7 @@ The entry with `"extended": true` in `web/static/network.json` tells the slot. C
 | `0x4b02` | Whether an account has signed a message, with its current key, for 37,600 gas ([KIP-5](../kips/kip-5.md)) |
 | `blockhash(n)` | The last 256 blocks. The contract `0x0000F908…2935` knows 8,191 |
 | CREATE2 factory, Multicall3 | At the same addresses as on other chains, so Foundry and viem find them |
-| WKISI | `0x4B49534900000000000000000000000000000001`, like WETH |
+| WKISI | `0x4b49534900000000000000000000000000000001`, like WETH |
 | Several calls in one transaction | Up to 16, all or none, also paid by somebody else ([KIP-2](../kips/kip-2.md)) |
 | Sessions | One signature, then 256 small ones. A payment needs 186,600 gas ([KIP-3](../kips/kip-3.md)) |
 | Gas | New data costs ten times more, and hashing twice as much ([KIP-6](../kips/kip-6.md)). 60 million per block. A transaction may use up to that for new data, and 16,777,216 for work |

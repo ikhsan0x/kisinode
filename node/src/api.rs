@@ -290,11 +290,13 @@ fn details(body: &TransactionBody) -> TransactionDetails {
 
 /// Takes the encoded transaction as the raw request body.
 async fn submit(State(node): State<SharedNode>, bytes: Bytes) -> Reply<Submitted> {
+    let shared = node.clone();
     run(node, move |node| {
         let tx = Transaction::decode(&bytes)
             .map_err(InvalidTransaction::from)
             .map_err(SubmitError::from)?;
         let id = node.submit(tx)?;
+        shared.announce(node);
         Ok(Submitted { id: hex(&id) })
     })
     .await

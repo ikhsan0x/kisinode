@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::Node;
 
 /// Hash of an empty list of uncles, which some tools insist on.
-const NO_UNCLES: &str = "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347";
+pub const NO_UNCLES: &str = "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347";
 
 pub fn quantity(number: impl Into<u128>) -> Value {
     format!("{:#x}", number.into()).into()

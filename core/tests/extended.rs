@@ -1230,7 +1230,7 @@ fn traces_show_what_contracts_did() {
     assert_eq!(shape(&calls[0]), expected);
     assert_eq!(calls[0].input, deposit());
     let mut logs = outcomes[1].receipt.logs.clone();
-    assert_eq!(calls[0].logs, [logs.remove(0)]);
+    assert_eq!(calls[0].logs, [(0, logs.remove(0))]);
     let zero = Amount::ZERO;
     assert_eq!(shape(&calls[1]), (plain, me, Some(MULTICALL), zero, None));
     let inner = &calls[1].calls[0];

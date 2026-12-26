@@ -26,7 +26,7 @@ The upgrade installs four contracts that tools for Ethereum expect at fixed addr
 | `0x4e59b44847b379578588920cA78FbF26c0B4956C` | CREATE2 factory of Arachnid | `0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989` |
 | `0xcA11bde05977b3631167028862bE2a173976CA11` | Multicall3 | `0xd5c15df687b16f2ff992fc8d767b4216323184a2bbc6ee2f9c398c318e770891` |
 | `0x0000F90827F1C53a10cb7A02335B175320002935` | Ids of old blocks (EIP-2935) | `0x6e49e66782037c0555897870e29fa5e552daf4719552131a0abce779daec0a5d` |
-| `0x4B49534900000000000000000000000000000001` | WKISI, the coin as a token | `0xc6191721264aa71e7cd484b5ac2ab447d4c1ee8e2374a1506a4812d04ae644b5` |
+| `0x4b49534900000000000000000000000000000001` | WKISI, the coin as a token | `0xc6191721264aa71e7cd484b5ac2ab447d4c1ee8e2374a1506a4812d04ae644b5` |
 
 The first three are byte for byte the same as on Ethereum. WKISI works like WETH, with the source in `contracts/src/WrappedKisi.sol`. Its address starts with `KISI` in ASCII.
 

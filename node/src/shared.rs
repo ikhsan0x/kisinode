@@ -3,6 +3,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+use tokio::sync::watch;
+
 use crate::Node;
 
 /// A node shared between the API and the network.
@@ -13,6 +15,8 @@ struct Shared {
     node: Mutex<Node>,
     peers: AtomicUsize,
     syncing: AtomicBool,
+    /// Height of the newest block, and how many transactions wait.
+    changes: watch::Sender<(u64, usize)>,
 }
 
 impl SharedNode {
@@ -21,6 +25,7 @@ impl SharedNode {
             node: Mutex::new(node),
             peers: AtomicUsize::new(0),
             syncing: AtomicBool::new(false),
+            changes: watch::Sender::default(),
         }))
     }
 
@@ -40,6 +45,21 @@ impl SharedNode {
     /// Whether other nodes have blocks that this one lacks.
     pub fn is_syncing(&self) -> bool {
         self.0.syncing.load(Ordering::SeqCst)
+    }
+
+    /// Tells whenever there is a new block, or a transaction that waits for one.
+    pub fn changes(&self) -> watch::Receiver<(u64, usize)> {
+        self.0.changes.subscribe()
+    }
+
+    /// Has to be called after everything that may have changed the node.
+    pub(crate) fn announce(&self, node: &Node) {
+        let new = (node.tip().height, node.waiting());
+        self.0.changes.send_if_modified(|old| {
+            let changed = *old != new;
+            *old = new;
+            changed
+        });
     }
 
     pub(crate) fn set_network(&self, peers: usize, syncing: bool) {

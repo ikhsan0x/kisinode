@@ -162,6 +162,7 @@ fn decide(
         };
         let behind = engine.is_behind(&chain);
         log.update(&mut guard, behind)?;
+        node.announce(&guard);
         drop(guard);
 
         waiting_for_peers &= engine.peer_count() == 0 && started.elapsed() < STARTUP_GRACE;

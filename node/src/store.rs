@@ -78,6 +78,7 @@ const NEWER_SCHEMA: &str = "
         account BLOB NOT NULL,
         PRIMARY KEY (height, address)
     ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS accounts_address ON accounts (address, height);
     -- Blocks whose whole state is kept for new nodes
     CREATE TABLE IF NOT EXISTS snapshots (height INTEGER PRIMARY KEY);
     -- Values that nothing but this snapshot and older ones need
@@ -242,6 +243,44 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    /// The transaction with this number of an account, if this node has its block.
+    pub fn transaction_with_nonce(&self, sender: Address, nonce: u64) -> Result<Option<Included>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT account FROM accounts WHERE address = ? AND height <= ?
+             ORDER BY height DESC LIMIT 1",
+        )?;
+        let mut is_done = |height: u64| -> Result<bool> {
+            let key = (sender.as_bytes(), sql(height)?);
+            let found = query.query_row(key, |row| row.get::<_, Vec<u8>>(0));
+            let account = found.optional()?.map(|bytes| decode::<Account>(&bytes));
+            Ok(account
+                .transpose()?
+                .is_some_and(|account| account.nonce > nonce))
+        };
+        // The first block after which the account has done more than that
+        let tip = self.tip()?.map_or(0, |tip| tip.height);
+        let (mut low, mut high) = (self.first_block()?.saturating_sub(1), tip);
+        if !is_done(high)? || is_done(low)? {
+            return Ok(None);
+        }
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            if is_done(middle)? {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        for id in self.transaction_ids(high)? {
+            let found = self.transaction(&id)?;
+            let matches = |tx: &Included| tx.body.sender == sender && tx.body.nonce == nonce;
+            if let Some(found) = found.filter(matches) {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     /// Number of stored tree nodes and values, old versions included.

@@ -16,6 +16,13 @@ const READ_GAS: u64 = 500_000;
 const MAX_NAME: usize = 40;
 const MAX_SYMBOL: usize = 12;
 
+/// Keccak-256 of `Transfer(address,address,uint256)`, with which a token announces a
+/// payment.
+pub const TRANSFER_TOPIC: Hash = [
+    0xdd, 0xf2, 0x52, 0xad, 0x1b, 0xe2, 0xc8, 0x9b, 0x69, 0xc2, 0xb0, 0x68, 0xfc, 0x37, 0x8d, 0xaa,
+    0x95, 0x2b, 0xa7, 0xf1, 0x63, 0xc4, 0xa1, 0x16, 0x28, 0xf5, 0x5a, 0x4d, 0xf5, 0x23, 0xb3, 0xef,
+];
+
 /// How a token describes itself. Nobody checks whether that is true.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
@@ -40,7 +47,7 @@ impl TokenTransfer {
         let [event, from, to] = log.topics[..] else {
             return None;
         };
-        if event != keccak(b"Transfer(address,address,uint256)") {
+        if event != TRANSFER_TOPIC {
             return None;
         }
         Some(Self {

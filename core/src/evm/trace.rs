@@ -44,7 +44,8 @@ pub struct Trace {
     pub output: Vec<u8>,
     /// In the words of geth.
     pub error: Option<&'static str>,
-    pub logs: Vec<Log>,
+    /// With the number of calls that were made before each.
+    pub logs: Vec<(usize, Log)>,
     pub calls: Vec<Trace>,
 }
 
@@ -187,7 +188,8 @@ impl<CTX: ContextTr> Inspector<CTX> for Tracer {
         if !self.is_full
             && let Some(trace) = self.open.last_mut()
         {
-            trace.logs.push(convert_log(log));
+            let place = trace.calls.len();
+            trace.logs.push((place, convert_log(log)));
         }
     }
 

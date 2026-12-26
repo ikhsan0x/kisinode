@@ -5,8 +5,13 @@
 //! ones instead. Messages are in English like those of all other nodes, since some
 //! tools look for certain words in them.
 
+mod debug;
+mod filters;
 mod limit;
 mod methods;
+mod params;
+mod simulate;
+mod socket;
 mod views;
 
 use std::{
@@ -17,9 +22,12 @@ use std::{
 
 use anyhow::Result;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
-    extract::{ConnectInfo, DefaultBodyLimit, State},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, State, WebSocketUpgrade,
+        ws::rejection::WebSocketUpgradeRejection,
+    },
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -28,6 +36,7 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::Semaphore};
 
 use crate::{SharedNode, network::address_in};
+use filters::Filters;
 use limit::Limiter;
 
 /// Room for a batch, or for the largest transaction as hexadecimal text.
@@ -77,11 +86,14 @@ struct Server {
     node: SharedNode,
     /// Only for visitors from the internet.
     guard: Option<Arc<Guard>>,
+    filters: Arc<Filters>,
 }
 
 struct Guard {
     limiter: Mutex<Limiter>,
     waiting: Semaphore,
+    /// For WebSockets, which stay open.
+    connections: Arc<Semaphore>,
     started: Instant,
     proxy_header: Option<HeaderName>,
 }
@@ -92,7 +104,11 @@ pub fn local_router(node: SharedNode) -> Router {
     Router::new()
         .route("/rpc", get(greet).post(answer_local))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_LEN))
-        .with_state(Server { node, guard: None })
+        .with_state(Server {
+            node,
+            guard: None,
+            filters: Arc::default(),
+        })
 }
 
 /// Answers everybody, websites included, until the listener fails. If a proxy names
@@ -105,12 +121,14 @@ pub async fn serve_public(
     let guard = Guard {
         limiter: Mutex::new(Limiter::default()),
         waiting: Semaphore::new(MAX_WAITING),
+        connections: Arc::new(Semaphore::new(socket::MAX_CONNECTIONS)),
         started: Instant::now(),
         proxy_header,
     };
     let server = Server {
         node,
         guard: Some(Arc::new(guard)),
+        filters: Arc::default(),
     };
     let router = Router::new()
         .route("/", get(greet).post(answer_visitor).options(preflight))
@@ -120,12 +138,42 @@ pub async fn serve_public(
     Ok(axum::serve(listener, service).await?)
 }
 
-async fn greet() -> &'static str {
-    "Kisinode JSON-RPC. Send requests with POST. Guide: https://github.com/ikhsan0x/kisinode\n"
+/// Opens a WebSocket, or tells people what this address is for.
+async fn greet(
+    State(server): State<Server>,
+    connection: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    let Ok(upgrade) = upgrade else {
+        let text = "Kisinode JSON-RPC. Send requests with POST, or open a WebSocket. \
+                    Guide: https://github.com/ikhsan0x/kisinode\n";
+        return text.into_response();
+    };
+    let address = connection.map(|Extension(ConnectInfo(address))| address.ip());
+    let visitor = match (&server.guard, address) {
+        (Some(guard), Some(address)) => guard.visitor(&headers, address),
+        // Websites may open WebSockets to any computer, also to the one that they run on.
+        // Nobody else sends this header
+        (None, _) if headers.contains_key(header::ORIGIN) => {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        _ => IpAddr::from([127, 0, 0, 1]),
+    };
+    let place = match &server.guard {
+        Some(guard) => match socket::place(guard) {
+            Some(place) => Some(place),
+            None => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+        None => None,
+    };
+    upgrade
+        .max_message_size(MAX_REQUEST_LEN)
+        .on_upgrade(move |socket| socket::serve(socket, server, visitor, place))
 }
 
 async fn answer_local(State(server): State<Server>, body: Bytes) -> Response {
-    let reply = tokio::task::spawn_blocking(move || answer(&server.node, &body, || Ok(()))).await;
+    let reply = tokio::task::spawn_blocking(move || answer(&server, &body, || Ok(()))).await;
     match reply {
         Ok(reply) => Json(reply).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -155,14 +203,10 @@ async fn answer_visitor(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(guard) = server.guard else {
+    let Some(guard) = server.guard.clone() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let named = guard.proxy_header.as_ref();
-    let visitor = match named {
-        Some(name) => address_in(&headers, name).unwrap_or(address.ip()),
-        None => address.ip(),
-    };
+    let visitor = guard.visitor(&headers, address.ip());
     let too_much = |message: &str| {
         let reply = failure(&Value::Null, RpcError::new(LIMIT_EXCEEDED, message));
         allow_websites((StatusCode::TOO_MANY_REQUESTS, Json(reply)).into_response())
@@ -173,23 +217,11 @@ async fn answer_visitor(
     if !guard.may_ask(visitor) {
         return too_much("rate limit exceeded, try again later");
     }
-    let (node, guard) = (server.node, guard.clone());
+    let payer = Guard::payer(Some(&guard), visitor);
     let reply = tokio::task::spawn_blocking(move || {
-        let mut before = Instant::now();
-        // Called before every request of a batch, and pays for the one before it
-        let pay = || {
-            let spent = before.elapsed();
-            before = Instant::now();
-            guard.charge(visitor, spent);
-            if guard.may_ask(visitor) {
-                Ok(())
-            } else {
-                let message = "rate limit exceeded, try again later";
-                Err(RpcError::new(LIMIT_EXCEEDED, message))
-            }
-        };
-        let reply = answer(&node, &body, pay);
-        guard.charge(visitor, before.elapsed());
+        let mut pay = payer;
+        let reply = answer(&server, &body, &mut pay);
+        let _ = pay();
         reply
     });
     match reply.await {
@@ -199,6 +231,36 @@ async fn answer_visitor(
 }
 
 impl Guard {
+    fn visitor(&self, headers: &HeaderMap, address: IpAddr) -> IpAddr {
+        let named = self.proxy_header.as_ref();
+        let named = named.and_then(|name| address_in(headers, name));
+        named.unwrap_or(address)
+    }
+
+    /// Has to be called before every request, and pays for the one before it. Programs on
+    /// the same machine pay nothing.
+    fn payer(
+        guard: Option<&Arc<Self>>,
+        visitor: IpAddr,
+    ) -> impl FnMut() -> Result<(), RpcError> + use<> {
+        let guard = guard.cloned();
+        let mut before: Option<Instant> = None;
+        move || {
+            let Some(guard) = &guard else {
+                return Ok(());
+            };
+            if let Some(before) = before.replace(Instant::now()) {
+                guard.charge(visitor, before.elapsed());
+            }
+            if guard.may_ask(visitor) {
+                Ok(())
+            } else {
+                let message = "rate limit exceeded, try again later";
+                Err(RpcError::new(LIMIT_EXCEEDED, message))
+            }
+        }
+    }
+
     fn may_ask(&self, visitor: IpAddr) -> bool {
         self.limiter().may_ask(visitor, self.started.elapsed())
     }
@@ -215,7 +277,7 @@ impl Guard {
 
 /// Answers one request or a batch. `may_go_on` decides before each request.
 fn answer(
-    node: &SharedNode,
+    server: &Server,
     body: &[u8],
     mut may_go_on: impl FnMut() -> Result<(), RpcError>,
 ) -> Value {
@@ -228,7 +290,7 @@ fn answer(
         let result = may_go_on().and_then(|()| {
             let method = request["method"].as_str();
             let method = method.ok_or(RpcError::new(INVALID_REQUEST, "the method is missing"))?;
-            methods::call(node, method, &request["params"])
+            methods::call(&server.node, &server.filters, method, &request["params"])
         });
         match result {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),

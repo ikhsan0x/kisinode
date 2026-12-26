@@ -4,15 +4,15 @@ use std::{
 };
 
 use kisi_chain::{
-    Checkpoint, Fee, Storage, SubmitError, Witness, explorer::signers, revert_reason,
-    suggested_fee, unhex_vec,
+    Checkpoint, Fee, Storage, SubmitError, explorer::signers, revert_reason, suggested_fee,
+    transaction_len,
 };
 use kisi_core::{
-    Action, Address, Amount, Genesis, MAX_STEPS, Step, Transaction,
+    Address, Amount, Genesis, Transaction,
     block::{Block, Header},
     crypto::Hash,
-    evm::{CallError, Log, MAX_CALL_GAS, Outcome},
-    ledger::{InvalidTransaction, Ledger, Simulation, most_gas},
+    evm::{CallError, Log, MAX_CALL_GAS, Outcome, keccak},
+    ledger::{InvalidTransaction, Ledger, Override, Sandbox, Simulation, most_gas},
     state::Account,
 };
 use serde_json::{Value, json};
@@ -20,6 +20,12 @@ use serde_json::{Value, json};
 use super::{
     INTERNAL_ERROR, INVALID_PARAMS, LIMIT_EXCEEDED, REVERTED, RpcError, SERVER_ERROR,
     UNKNOWN_METHOD,
+    debug::{trace_call, trace_transaction, trace_whole_block},
+    filters::Filters,
+    params::{
+        Params, find_block, parse_address, parse_bytes, parse_hash, parse_quantity, parse_word,
+    },
+    simulate::simulate,
     views::{self, bytes, quantity},
 };
 use crate::{Node, SharedNode, Store};
@@ -34,9 +40,9 @@ const MAX_LOG_BYTES: usize = 2_000_000;
 const MAX_ALTERNATIVES: usize = 100;
 const MAX_FEE_HISTORY: u64 = 100;
 
-type Reply = Result<Value, RpcError>;
+pub type Reply = Result<Value, RpcError>;
 
-pub fn call(shared: &SharedNode, method: &str, params: &Value) -> Reply {
+pub fn call(shared: &SharedNode, filters: &Filters, method: &str, params: &Value) -> Reply {
     let params = Params(params);
     // Those that need no lock come first
     match method {
@@ -44,6 +50,19 @@ pub fn call(shared: &SharedNode, method: &str, params: &Value) -> Reply {
         "net_peerCount" => return Ok(quantity(shared.peers() as u64)),
         "web3_clientVersion" => {
             return Ok(concat!("kisinode/", env!("CARGO_PKG_VERSION")).into());
+        }
+        "web3_sha3" => {
+            let text = parse_bytes(&params.0[0]).ok_or_else(|| params.wrong(0, "bytes"))?;
+            return Ok(bytes(&keccak(&text)));
+        }
+        "eth_subscribe" | "eth_unsubscribe" => {
+            let message = "subscriptions need a WebSocket. Use eth_newFilter with HTTP";
+            return Err(RpcError::new(SERVER_ERROR, message));
+        }
+        "eth_getProof" => {
+            let message = "the state of Kisinode is in another kind of tree than on Ethereum, \
+                           so its proofs would not fit";
+            return Err(RpcError::new(SERVER_ERROR, message));
         }
         "eth_accounts" => return Ok(json!([])),
         "eth_sendRawTransaction" => return Err(refuse_ethereum()),
@@ -58,11 +77,16 @@ pub fn call(shared: &SharedNode, method: &str, params: &Value) -> Reply {
     let syncing = shared.is_syncing();
     let mut node = shared.lock();
     if method == "kisi_sendTransaction" {
-        return send(&mut node, &params);
+        let sent = send(&mut node, &params);
+        shared.announce(&node);
+        return sent;
     }
     // Reading cannot leave the chain half updated. So a mistake here must not stop
     // the node, as a panic with the lock would
-    let read = AssertUnwindSafe(|| read(&node, syncing, method, &params));
+    let read = AssertUnwindSafe(|| {
+        let filtered = filters.call(&node, method, &params);
+        filtered.unwrap_or_else(|| read(&node, syncing, method, &params))
+    });
     catch_unwind(read).unwrap_or_else(|_| Err(RpcError::new(INTERNAL_ERROR, "internal error")))
 }
 
@@ -109,23 +133,41 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
 
         "eth_call" => {
             let header = params.state(node, 1)?;
-            params.no_overrides(2)?;
+            let mut sandbox = sandbox(node, &header, &params.overrides(2)?)?;
+            sandbox.change_block(&params.block_override(3)?);
             let call = params.simulation(node, 0)?;
-            let outcome = simulate(node, &header, &call)?;
+            let outcome = sandbox.run(&call, None).map_err(call_error)?;
             if outcome.receipt.success {
                 Ok(bytes(&outcome.output))
             } else {
                 Err(reverted(&outcome))
             }
         }
-        "eth_estimateGas" => {
-            params.no_overrides(2)?;
-            let (sender, action) = params.action(0)?;
-            let witness = params.witness(0, node.pending(sender)?.key.is_none());
-            let gas = node.gas_for(sender, &action, witness);
-            let gas = gas.map_err(call_error)?;
-            gas.map(quantity).map_err(|outcome| reverted(&outcome))
+        "eth_estimateGas" => estimate(node, params),
+        // There is nothing to declare in advance here, and it would not save any gas
+        "eth_createAccessList" => {
+            let header = params.state(node, 1)?;
+            let mut sandbox = sandbox(node, &header, &params.overrides(2)?)?;
+            let outcome = sandbox.run(&params.simulation(node, 0)?, None);
+            let outcome = outcome.map_err(call_error)?;
+            let mut list = json!({
+                "accessList": [],
+                "gasUsed": quantity(outcome.receipt.gas_used),
+            });
+            if !outcome.receipt.success {
+                list["error"] = reverted(&outcome).message.into();
+            }
+            Ok(list)
         }
+        "eth_simulateV1" => simulate(node, params),
+        "debug_traceCall" => trace_call(node, params),
+        "debug_traceTransaction" => trace_transaction(node, params),
+        "debug_traceBlockByNumber" | "debug_traceBlockByHash" => trace_whole_block(node, params),
+        "txpool_status" => Ok(json!({
+            "pending": quantity(node.waiting() as u64),
+            // Nobody may skip a number, so none waits for an earlier one
+            "queued": "0x0",
+        })),
         "kisi_prepareTransaction" => prepare(node, params),
         "kisi_getValidators" => {
             let stakes = node.stakes()?;
@@ -226,6 +268,21 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             let place = header.as_ref().map(|h| (h, found.position as usize));
             Ok(views::transaction(&found.body, place))
         }
+        "eth_getTransactionBySenderAndNonce" => {
+            let (sender, nonce) = (params.address(0)?, params.quantity(1)?);
+            let waiting = node.waiting_ids().into_iter();
+            let mut waiting = waiting.filter_map(|id| node.waiting_transaction(&id));
+            if let Some(tx) = waiting.find(|tx| tx.body.sender == sender && tx.body.nonce == nonce)
+            {
+                return Ok(views::transaction(&tx.body, None));
+            }
+            let Some(found) = node.store().transaction_with_nonce(sender, nonce)? else {
+                return Ok(Value::Null);
+            };
+            let header = node.store().header(found.height)?;
+            let place = header.as_ref().map(|h| (h, found.position as usize));
+            Ok(views::transaction(&found.body, place))
+        }
         "eth_getTransactionReceipt" => {
             let Some(found) = node.store().transaction(&params.hash(0)?)? else {
                 return Ok(Value::Null);
@@ -233,7 +290,7 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             let all = receipts(node, found.height)?;
             Ok(all.into_iter().nth(found.position as usize).into())
         }
-        "eth_getLogs" => logs(node, params),
+        "eth_getLogs" => logs_of(node, &params.0[0]),
         "eth_getUncleCountByBlockNumber" | "eth_getUncleCountByBlockHash" => Ok("0x0".into()),
         // The words of geth, which tell ethers to try another way
         _ => Err(RpcError::new(
@@ -353,7 +410,7 @@ fn rewards_of(node: &Node, header: &Header, percentiles: &[Value]) -> Result<Val
     Ok(percentiles.iter().map(tip_at).collect())
 }
 
-fn block(node: &Node, header: &Header, full: bool) -> Reply {
+pub fn block(node: &Node, header: &Header, full: bool) -> Reply {
     let block = node.store().block(header.height)?;
     let outcomes = block.as_ref().map(|block| node.outcomes(block));
     let outcomes = outcomes.transpose()?.unwrap_or_default();
@@ -408,16 +465,44 @@ fn receipts(node: &Node, height: u64) -> Result<Vec<Value>, RpcError> {
     Ok(views::receipts(&block, &node.outcomes(&block)?))
 }
 
-fn simulate(node: &Node, header: &Header, call: &Simulation) -> Result<Outcome, RpcError> {
-    let result = if header.height == node.tip().height {
-        node.simulate(call)
+/// The block after this one, with some changes of the state.
+pub fn sandbox<'a>(
+    node: &'a Node,
+    header: &'a Header,
+    changes: &[(Address, Override)],
+) -> Result<Sandbox<'a, Store>, RpcError> {
+    let slot = if header.height == node.tip().height {
+        node.next_slot()
     } else {
-        call.run(node.spec(), header, node.store(), header.slot + 1)
+        header.slot + 1
     };
-    result.map_err(call_error)
+    let mut sandbox = Sandbox::new(node.spec(), header, node.store(), slot).map_err(call_error)?;
+    for (address, change) in changes {
+        sandbox.change(*address, change)?;
+    }
+    Ok(sandbox)
 }
 
-fn call_error(error: CallError) -> RpcError {
+fn estimate(node: &Node, params: &Params<'_>) -> Reply {
+    let (sender, action) = params.action(0)?;
+    let witness = params.witness(0, node.pending(sender)?.key.is_none());
+    let changes = params.overrides(2)?;
+    let gas = if changes.is_empty() {
+        node.gas_for(sender, &action, witness)
+    } else {
+        let header = params.state(node, 1)?;
+        let call = Simulation {
+            encoded_len: transaction_len(&action, witness),
+            ..params.simulation(node, 0)?
+        };
+        let most = most_gas(node.spec(), node.next_slot());
+        sandbox(node, &header, &changes)?.estimate_gas(&call, most)
+    };
+    let gas = gas.map_err(call_error)?;
+    gas.map(quantity).map_err(|outcome| reverted(&outcome))
+}
+
+pub fn call_error(error: CallError) -> RpcError {
     match error {
         CallError::Rejected(reason) => RpcError::new(SERVER_ERROR, reason),
         CallError::Storage(error) => error.into(),
@@ -483,9 +568,9 @@ impl Filter {
     }
 }
 
-fn logs(node: &Node, params: &Params<'_>) -> Reply {
-    let request = &params.0[0];
-    let filter = Filter::parse(request).ok_or_else(|| params.wrong(0, "a filter"))?;
+/// Answers `eth_getLogs`.
+pub fn logs_of(node: &Node, request: &Value) -> Reply {
+    let wrong = || RpcError::new(INVALID_PARAMS, "invalid argument 0: expected a filter");
     let end = |name: &str| -> Result<u64, RpcError> {
         match &request[name] {
             Value::Null => Ok(node.tip().height),
@@ -494,7 +579,7 @@ fn logs(node: &Node, params: &Params<'_>) -> Reply {
                 Some(height) => Ok(height),
                 None => {
                     let header = find_block(node, block)?;
-                    Ok(header.ok_or_else(|| params.wrong(0, "a filter"))?.height)
+                    Ok(header.ok_or_else(wrong)?.height)
                 }
             },
         }
@@ -507,9 +592,20 @@ fn logs(node: &Node, params: &Params<'_>) -> Reply {
             (header.height, header.height)
         }
     };
-    let to = to.min(node.tip().height);
+    Ok(logs_between(node, request, from, to.min(node.tip().height))?.into())
+}
+
+/// Logs in these blocks that fit to the addresses and topics of a filter.
+pub fn logs_between(
+    node: &Node,
+    request: &Value,
+    from: u64,
+    to: u64,
+) -> Result<Vec<Value>, RpcError> {
+    let wrong = || RpcError::new(INVALID_PARAMS, "invalid argument 0: expected a filter");
+    let filter = Filter::parse(request).ok_or_else(wrong)?;
     if from > to {
-        return Ok(json!([]));
+        return Ok(Vec::new());
     }
     if to - from >= MAX_LOG_RANGE {
         let message = format!("a request for logs can cover at most {MAX_LOG_RANGE} blocks");
@@ -552,234 +648,5 @@ fn logs(node: &Node, params: &Params<'_>) -> Reply {
             }
         }
     }
-    Ok(logs.into())
-}
-
-/// The parameters of a request, as a list.
-struct Params<'a>(&'a Value);
-
-impl Params<'_> {
-    fn wrong(&self, index: usize, expected: &str) -> RpcError {
-        let message = format!("invalid argument {index}: expected {expected}");
-        RpcError::new(INVALID_PARAMS, message)
-    }
-
-    fn address(&self, index: usize) -> Result<Address, RpcError> {
-        parse_address(&self.0[index]).ok_or_else(|| self.wrong(index, "an address"))
-    }
-
-    fn hash(&self, index: usize) -> Result<Hash, RpcError> {
-        parse_hash(&self.0[index]).ok_or_else(|| self.wrong(index, "a hash"))
-    }
-
-    /// `None` if there is no such block.
-    fn block(&self, node: &Node, index: usize) -> Result<Option<Header>, RpcError> {
-        find_block(node, &self.0[index])
-    }
-
-    fn known_block(&self, node: &Node, index: usize) -> Result<Header, RpcError> {
-        let header = self.block(node, index)?;
-        header.ok_or_else(|| RpcError::new(SERVER_ERROR, "unknown block"))
-    }
-
-    fn at(&self, node: &Node, height: u64) -> Result<Header, RpcError> {
-        let header = node.store().header(height)?;
-        header.ok_or_else(|| RpcError::new(SERVER_ERROR, "unknown block"))
-    }
-
-    /// A block whose state is still there.
-    fn state(&self, node: &Node, index: usize) -> Result<Header, RpcError> {
-        let header = self.known_block(node, index)?;
-        if node.tip().height - header.height > Store::KEPT_STATES {
-            let message = format!(
-                "the state is only available for the newest {} blocks",
-                Store::KEPT_STATES
-            );
-            return Err(RpcError::new(SERVER_ERROR, message));
-        }
-        Ok(header)
-    }
-
-    /// Refuses what would silently change the result if it was ignored.
-    fn no_overrides(&self, index: usize) -> Result<(), RpcError> {
-        match &self.0[index] {
-            Value::Null => Ok(()),
-            Value::Object(overrides) if overrides.is_empty() => Ok(()),
-            _ => Err(RpcError::new(
-                INVALID_PARAMS,
-                "state overrides are not supported",
-            )),
-        }
-    }
-
-    /// Sender and action of a call that looks like a transaction.
-    fn action(&self, index: usize) -> Result<(Address, Action), RpcError> {
-        let request = &self.0[index];
-        let optional = |name: &str| Some(&request[name]).filter(|value| !value.is_null());
-        let sponsor = optional("sponsor");
-        let from = match optional("from") {
-            Some(from) => parse_address(from).ok_or_else(|| self.wrong(index, "a sender"))?,
-            None => Address::from_bytes([0; Address::LEN]),
-        };
-        // Ethereum has no words for stakes, so they come in the encoding of this
-        // network
-        if let Some(action) = optional("action") {
-            let action = parse_bytes(action).and_then(|bytes| borsh::from_slice(&bytes).ok());
-            return Ok((from, action.ok_or_else(|| self.wrong(index, "an action"))?));
-        }
-        if let Some(calls) = optional("calls") {
-            let calls = calls.as_array().filter(|calls| calls.len() <= MAX_STEPS);
-            let steps = calls.and_then(|calls| calls.iter().map(parse_step).collect());
-            let steps = steps.ok_or_else(|| self.wrong(index, "1 to 16 calls"))?;
-            let action = match sponsor {
-                Some(sponsor) => Action::Sponsored {
-                    sponsor: parse_address(sponsor)
-                        .ok_or_else(|| self.wrong(index, "a sponsor"))?,
-                    steps,
-                },
-                None => Action::Batch { steps },
-            };
-            return Ok((from, action));
-        }
-        let value = match optional("value") {
-            Some(value) => parse_amount(value).ok_or_else(|| self.wrong(index, "a value"))?,
-            None => Amount::ZERO,
-        };
-        let input = match optional("input").or(optional("data")) {
-            Some(input) => parse_bytes(input).ok_or_else(|| self.wrong(index, "an input"))?,
-            None => Vec::new(),
-        };
-        let action = match optional("to") {
-            Some(to) => {
-                let to = parse_address(to).ok_or_else(|| self.wrong(index, "a recipient"))?;
-                Action::Call { to, value, input }
-            }
-            None => Action::Create {
-                value,
-                init_code: input,
-            },
-        };
-        Ok((from, action))
-    }
-
-    /// How the sender would sign. `session: true` in the request means with a key of a
-    /// session.
-    fn witness(&self, index: usize, first: bool) -> Witness {
-        match self.0[index]["session"].as_bool() {
-            Some(true) => Witness::Session,
-            _ => Witness::of_account(first),
-        }
-    }
-
-    fn simulation(&self, node: &Node, index: usize) -> Result<Simulation, RpcError> {
-        let (sender, action) = self.action(index)?;
-        let gas = parse_quantity(&self.0[index]["gas"]);
-        let mut steps = Vec::new();
-        let (to, value, input) = match action {
-            Action::Create { value, init_code } => (None, value, init_code),
-            Action::Call { to, value, input } => (Some(to), value, input),
-            Action::Batch { steps: all } | Action::Sponsored { steps: all, .. } => {
-                steps = all;
-                (Some(sender), Amount::ZERO, Vec::new())
-            }
-            Action::RotateKey { .. } | Action::Stake(_) | Action::Session(_) => {
-                return Err(self.wrong(index, "a call"));
-            }
-        };
-        let limit = most_gas(node.spec(), node.next_slot());
-        Ok(Simulation {
-            sender,
-            to,
-            value,
-            input,
-            steps,
-            gas_limit: gas.unwrap_or(limit).min(limit),
-            encoded_len: 0,
-        })
-    }
-}
-
-/// One of several calls, with the names that wallets use for them (EIP-5792).
-fn parse_step(call: &Value) -> Option<Step> {
-    let optional = |name: &str| Some(&call[name]).filter(|value| !value.is_null());
-    Some(Step {
-        to: parse_address(optional("to")?)?,
-        value: optional("value").map_or(Some(Amount::ZERO), parse_amount)?,
-        input: optional("data")
-            .or(optional("input"))
-            .map_or(Some(Vec::new()), parse_bytes)?,
-    })
-}
-
-/// A number, a name like `latest`, a hash, or an object with a number or a hash.
-fn find_block(node: &Node, block: &Value) -> Result<Option<Header>, RpcError> {
-    let block = match block {
-        Value::Object(fields) => (fields.get("blockHash"))
-            .or(fields.get("blockNumber"))
-            .unwrap_or(&Value::Null),
-        block => block,
-    };
-    let height = match block.as_str() {
-        // Every block is final at once, so all of these are the same
-        None if block.is_null() => return Ok(Some(node.tip().clone())),
-        Some("latest" | "pending" | "safe" | "finalized") => return Ok(Some(node.tip().clone())),
-        Some("earliest") => Some(0),
-        _ => match parse_hash(block) {
-            Some(hash) => node.store().height_of(&hash)?,
-            None => {
-                let wrong = || RpcError::new(INVALID_PARAMS, "expected the number of a block");
-                Some(parse_quantity(block).ok_or_else(wrong)?)
-            }
-        },
-    };
-    // Of the block with which a snapshot starts, there is only the header
-    let first = node.store().first_block()?;
-    let known = |height: &u64| *height == 0 || (first..=node.tip().height).contains(height);
-    match height.filter(known) {
-        Some(height) => Ok(node.store().header(height)?),
-        None => Ok(None),
-    }
-}
-
-/// Hexadecimal text without unnecessary zeros, although nobody minds them. Also
-/// takes plain numbers, which some people type by hand.
-fn parse_number(value: &Value) -> Option<u128> {
-    match value {
-        Value::Number(number) => number.as_u64().map(u128::from),
-        Value::String(text) => {
-            let digits = text.strip_prefix("0x")?;
-            // The parser of the standard library would accept a sign
-            let valid = digits.bytes().all(|byte| byte.is_ascii_hexdigit());
-            valid.then(|| u128::from_str_radix(digits, 16).ok())?
-        }
-        _ => None,
-    }
-}
-
-fn parse_quantity(value: &Value) -> Option<u64> {
-    parse_number(value)?.try_into().ok()
-}
-
-fn parse_amount(value: &Value) -> Option<Amount> {
-    parse_number(value).map(Amount::from_units)
-}
-
-fn parse_bytes(value: &Value) -> Option<Vec<u8>> {
-    unhex_vec(value.as_str()?.strip_prefix("0x")?)
-}
-
-fn parse_hash(value: &Value) -> Option<Hash> {
-    parse_bytes(value)?.try_into().ok()
-}
-
-/// A slot, which some tools shorten like a number.
-fn parse_word(value: &Value) -> Option<Hash> {
-    let digits = value.as_str()?.strip_prefix("0x")?;
-    unhex_vec(&format!("{digits:0>64}"))?.try_into().ok()
-}
-
-/// Takes both ways to write an address.
-fn parse_address(value: &Value) -> Option<Address> {
-    let text = value.as_str()?;
-    kisi_chain::parse_address(text).ok()
+    Ok(logs)
 }
