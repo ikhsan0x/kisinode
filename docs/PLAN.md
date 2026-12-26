@@ -331,10 +331,10 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 7e | Snapshots and checkpoints | **Done**: new nodes start without checking every block, and old validators cannot fool them ([rules](CONSENSUS.md#new-nodes)) |
 | 8a | License, KIPs, clearer stake page | **Done**: AGPL-3.0, [KIP-1](../kips/kip-1.md), and a stake page with the APR |
 | 8b | How much gas fits into a block | Measured on servers, in browsers and on a phone ([results](BENCHMARK.md)) |
-| 8c | Design of the website for computers | The owner has agreed to it |
+| 8c | Design of the website for computers | **Done**: the owner has agreed to it |
 | 8d | Sessions, batches, sponsors, randomness, system contracts, gas | **Done**: a simulation passes the upgrade, and a test notices every rule that is broken on purpose ([KIP-2 to KIP-6](../kips/README.md)) |
 | 8e | Complete RPC, and a way for other websites to use the wallet | **Done**: `viem`, `ethers`, Foundry and Hardhat work, and a [sample app](../sdk/example/index.html) runs without ever seeing a key ([guide](DAPPS.md)) |
-| 8f | Website for computers at `/desktop` | It uses the same node and wallet as the mobile one |
+| 8f | Website for computers at `/desktop` | **Done**: it uses the same node and wallet as the mobile one, and shows the uptime of validators ([KIP-9](../kips/kip-9.md)) |
 | 8g | The upgrade on the public network, Chainlist, TURN, 30 days | The network has run for 30 days with the new rules, and its traffic is known |
 | 9 | Audit and evaluation | Critical findings are fixed |
 | 10 | Android app, light nodes | 2 browsers and 1 phone are in sync |
