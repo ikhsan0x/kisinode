@@ -17,6 +17,7 @@ use kisi_core::{
     ledger::{
         InvalidTransaction, Simulation, check_stake, intrinsic_gas, required_gas, split_fees,
     },
+    session::SessionError,
     staking::{MAX_ENTRIES, StakeAction, StakeError},
     wallet::{Account, SeedPhrase},
 };
@@ -24,7 +25,10 @@ use kisi_net::{BATCH, DisconnectReason, Engine, Output, PeerId};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+mod sessions;
+
 use crate::{exactly, fail, wallet};
+use sessions::{Permissions, SessionKeys};
 
 /// A validator that neither built nor signed any of this many blocks is probably
 /// offline. One of four that works misses them all in one of 300 cases, even if
@@ -63,6 +67,7 @@ pub struct WebNode {
     ended: Option<Ended>,
     /// Height of the block whose state it has started from, or zero.
     base: u64,
+    session_keys: Option<SessionKeys>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -153,6 +158,9 @@ struct Status {
     /// The same for stakes.
     staking: bool,
     staking_from: Option<u64>,
+    /// The same for sessions, batches and random numbers.
+    sessions: bool,
+    sessions_from: Option<u64>,
     /// What the user has delegated, and what is on its way back.
     delegated: String,
     unbonding: String,
@@ -248,6 +256,12 @@ struct TransactionView {
     targets: Vec<(String, String)>,
     /// What the sender got or took back from a stake, if that is known already.
     returned: Option<String>,
+    /// The calls of a batch.
+    steps: Vec<StepView>,
+    /// Who pays the fee, if it is not the sender.
+    sponsor: Option<String>,
+    /// What a new session may do.
+    permissions: Option<Permissions>,
     nonce: u64,
     /// Whether a contract has refused the transaction.
     failed: bool,
@@ -256,6 +270,15 @@ struct TransactionView {
     /// Both are only known once the transaction is in a block.
     fee: Option<String>,
     gas_price: Option<String>,
+}
+
+#[derive(Serialize)]
+struct StepView {
+    to: String,
+    value: String,
+    /// Names the function that is called. Missing if the input is too short for it.
+    selector: Option<String>,
+    input: String,
 }
 
 #[derive(Serialize)]
@@ -340,6 +363,8 @@ struct TransactionDetails {
     slot: Option<u64>,
     /// Place in the block, counted from 1, and the number of transactions there.
     position: Option<(usize, usize)>,
+    /// Whether a key of a session has signed. `false` if this device does not know.
+    in_session: bool,
     /// Missing if the block is no longer on this device.
     signature: Option<String>,
     /// Only the first transaction of an account brings its key.
@@ -497,6 +522,7 @@ impl WebNode {
             tokens: RefCell::default(),
             ended: None,
             base,
+            session_keys: None,
         })
     }
 
@@ -634,22 +660,7 @@ impl WebNode {
         Ok(output)
     }
 
-    /// Signs and queues a transaction, and returns its id. The next step spreads it.
-    /// Without a recipient, `input` is the code of a new contract. Opening the vault
-    /// takes about a second. Needs 32 random bytes.
-    pub fn send(
-        &mut self,
-        vault: &[u8],
-        password: String,
-        to: Option<String>,
-        amount: &str,
-        input: &str,
-        random: &[u8],
-    ) -> Result<String, JsError> {
-        self.sign_and_queue(vault, password, read_action(to, amount, input)?, random)
-    }
-
-    /// The same for stakes. `request` is a `StakeRequest` as JSON.
+    /// Like `send`, for stakes. `request` is a `StakeRequest` as JSON.
     pub fn stake(
         &mut self,
         vault: &[u8],
@@ -738,40 +749,6 @@ impl WebNode {
         })
     }
 
-    /// What `send` would cost with the same parameters, or why a contract would
-    /// refuse it.
-    pub fn quote(&self, to: Option<String>, amount: &str, input: &str) -> Result<String, JsError> {
-        let action = read_action(to, amount, input)?;
-        if action.needs_contracts() && !self.node.has_contracts() {
-            return Err(fail("no_contracts"));
-        }
-        if matches!(&action, Action::Create { init_code, .. } if init_code.len() > MAX_INIT_CODE_LEN)
-        {
-            return Err(fail("code_too_large"));
-        }
-        self.check_balance(&action)?;
-        let first = self.pending()?.key.is_none();
-        let price = self.price()?;
-        let gas = self.node.gas_for(self.address, &action, witness(first));
-        json(&match gas.map_err(call_error)? {
-            Ok(gas) => {
-                let limit = self
-                    .node
-                    .gas_limit_for(self.address, &action, witness(first));
-                Quote {
-                    gas_limit: limit.map_err(call_error)?.ok(),
-                    fee: price.checked_mul(gas).unwrap_or_default().to_string(),
-                    answer: Answer::of(&Outcome::plain(gas)),
-                }
-            }
-            Err(outcome) => Quote {
-                gas_limit: None,
-                fee: Amount::ZERO.to_string(),
-                answer: Answer::of(&outcome),
-            },
-        })
-    }
-
     /// Asks a contract something. Costs nothing, and nobody else notices.
     pub fn read(&self, to: &str, input: &str) -> Result<String, JsError> {
         let call = Simulation {
@@ -852,6 +829,8 @@ impl WebNode {
             contracts_from: node.spec().contracts_from().map(|s| genesis.slot_time(s)),
             staking: node.has_stakes(),
             staking_from: node.spec().staking_from().map(|s| genesis.slot_time(s)),
+            sessions: node.is_extended(),
+            sessions_from: node.spec().extended_from().map(|s| genesis.slot_time(s)),
             delegated: own.delegated().to_string(),
             unbonding: Amount::from_units(unbonding.sum()).to_string(),
             max_stake: max_stake.unwrap_or_default().to_string(),
@@ -1238,10 +1217,54 @@ impl WebNode {
             nonce: pending.next_nonce,
             first,
         };
-        let tx = sign(&account, position, action, gas_limit, self.fee()?, &random);
+        self.queue(sign(
+            &account,
+            position,
+            action,
+            gas_limit,
+            self.fee()?,
+            &random,
+        ))
+    }
+
+    fn queue(&mut self, tx: Transaction) -> Result<String, JsError> {
         let id = self.node.submit(tx.clone()).map_err(submit_error)?;
         self.node.store_mut().keep_waiting(&tx);
         Ok(hex(&id))
+    }
+
+    fn quote_action(&self, action: Action) -> Result<String, JsError> {
+        if action.is_extended() && !self.node.is_extended() {
+            return Err(fail("no_sessions"));
+        }
+        if action.needs_contracts() && !self.node.has_contracts() {
+            return Err(fail("no_contracts"));
+        }
+        if matches!(&action, Action::Create { init_code, .. } if init_code.len() > MAX_INIT_CODE_LEN)
+        {
+            return Err(fail("code_too_large"));
+        }
+        self.check_balance(&action)?;
+        let first = self.pending()?.key.is_none();
+        let price = self.price()?;
+        let gas = self.node.gas_for(self.address, &action, witness(first));
+        json(&match gas.map_err(call_error)? {
+            Ok(gas) => {
+                let limit = self
+                    .node
+                    .gas_limit_for(self.address, &action, witness(first));
+                Quote {
+                    gas_limit: limit.map_err(call_error)?.ok(),
+                    fee: price.checked_mul(gas).unwrap_or_default().to_string(),
+                    answer: Answer::of(&Outcome::plain(gas)),
+                }
+            }
+            Err(outcome) => Quote {
+                gas_limit: None,
+                fee: Amount::ZERO.to_string(),
+                answer: Answer::of(&outcome),
+            },
+        })
     }
 
     /// Whether the user has what this takes, apart from the fee.
@@ -1338,7 +1361,7 @@ impl WebNode {
             time: place.map(|at| genesis.slot_time(at.slot)),
             kind: kind(body),
             selector: match &body.action {
-                Action::Call { input, .. } => input.first_chunk::<4>().map(|name| hex(name)),
+                Action::Call { input, .. } => selector(input),
                 _ => None,
             },
             from: body.sender.to_string(),
@@ -1360,6 +1383,16 @@ impl WebNode {
                 _ => None,
             }
             .map(|amount| amount.to_string()),
+            steps: (body.action.steps().unwrap_or_default().iter())
+                .map(|step| StepView {
+                    to: step.to.to_string(),
+                    value: step.value.to_string(),
+                    selector: selector(&step.input),
+                    input: hex(&step.input),
+                })
+                .collect(),
+            sponsor: body.action.sponsor().map(|sponsor| sponsor.to_string()),
+            permissions: Permissions::of(&body.action),
             nonce: body.nonce,
             failed: receipt.is_some_and(|receipt| !receipt.success),
             tokens: receipt.map_or(Ok(Vec::new()), |receipt| self.payments_in(&receipt.logs))?,
@@ -1403,6 +1436,7 @@ impl WebNode {
         place: Option<&Place<'_>>,
     ) -> Result<TransactionDetails, JsError> {
         Ok(TransactionDetails {
+            in_session: tx.signature.in_session().is_some(),
             signature: Some(signature_hex(&tx.signature)),
             public_key: tx.public_key.as_ref().map(key_hex),
             ..self.body_details(&tx.body, tx.encode().len(), place)?
@@ -1451,6 +1485,7 @@ impl WebNode {
             base_fee: place.map(|at| at.base_fee.to_string()),
             slot: place.map(|at| at.slot),
             position: None,
+            in_session: false,
             signature: None,
             public_key: None,
         })
@@ -1535,6 +1570,10 @@ fn read_stake(request: &str) -> Result<Action, JsError> {
     }))
 }
 
+fn selector(input: &[u8]) -> Option<String> {
+    input.first_chunk::<4>().map(|name| hex(name))
+}
+
 fn units_text(units: &Hash) -> String {
     format!("0x{}", hex(units))
 }
@@ -1615,6 +1654,15 @@ fn submit_error(error: SubmitError) -> JsError {
             StakeError::ListFull => "validators_full",
             StakeError::KeyReplaced => "key_replaced",
             _ => "rejected",
+        },
+        SubmitError::Invalid(Invalid::Session(error)) => match error {
+            SessionError::NotSupported => "no_sessions",
+            SessionError::NotOpen => "session_over",
+            SessionError::WrongTime => "session_time",
+            SessionError::TooMany => "too_many_sessions",
+            SessionError::TooManyTargets => "rejected",
+            SessionError::NotAllowed => "session_not_allowed",
+            SessionError::LimitReached => "session_limit",
         },
         SubmitError::Pool(PoolError::TooManyFromSender) => "too_many_waiting",
         SubmitError::Pool(PoolError::Full) => "pool_full",

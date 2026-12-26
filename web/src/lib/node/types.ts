@@ -35,6 +35,9 @@ export interface Status {
 	/** The same for stakes. */
 	staking: boolean;
 	stakingFrom: number | null;
+	/** Whether sessions, batches and random numbers can be used, or the time. */
+	sessions: boolean;
+	sessionsFrom: number | null;
 	/** What the user has delegated, and what is on its way back. */
 	delegated: string;
 	unbonding: string;
@@ -127,12 +130,61 @@ export interface Answer {
 	reason: string | null;
 }
 
+/** Something to do on the chain. Several of them can go into one transaction, and then
+ * all succeed or none does. */
+export interface Call {
+	/** Missing if `input` is the code of a new contract. */
+	to?: string;
+	/** In KISI. */
+	value?: string;
+	/** In hexadecimal. */
+	input?: string;
+}
+
+/** What a session may do, or may still do. */
+export interface Permissions {
+	/** Unix time in seconds. */
+	expires: number;
+	/** Most KISI that can be spent, fees included. */
+	limit: string;
+	/** Whether KISI can be sent to anybody. */
+	payments: boolean;
+	targets: {
+		contract: string;
+		/** The first four bytes of their input. */
+		functions: string[];
+		/** Most tokens that can be sent. No limit if it is missing. */
+		tokens: string | null;
+	}[];
+}
+
+/** A session that is open on the chain. */
+export interface SessionView extends Permissions {
+	number: number;
+	/** Key for the next transaction, counted from 0. There are 256. */
+	nextKey: number;
+	/** Whether this device has the keys. */
+	here: boolean;
+	/** Who has asked for it. Missing if it was the user, or another device. */
+	name?: string;
+}
+
+/** A session that can sign some calls without the password. */
+export interface SessionOffer {
+	number: number;
+	fee: string;
+	expires: number;
+	name?: string;
+}
+
 /** What a transaction would cost. */
 export interface Quote {
 	/** Missing if the contract refuses, as told in `answer`. */
 	gasLimit: number | null;
 	fee: string;
 	answer: Answer;
+	/** Missing if the password is needed. */
+	session?: SessionOffer;
 }
 
 export interface LogView {
@@ -156,7 +208,11 @@ export interface TransactionView {
 		| 'undelegate'
 		| 'withdraw'
 		| 'check_in'
-		| 'report';
+		| 'report'
+		| 'batch'
+		| 'sponsored'
+		| 'open_session'
+		| 'close_session';
 	/** Names the function that is called. Missing if there is none. */
 	selector: string | null;
 	from: string;
@@ -167,6 +223,12 @@ export interface TransactionView {
 	targets: [validator: string, amount: string][];
 	/** What the sender got or took back from a stake, if that is known already. */
 	returned: string | null;
+	/** The calls of a batch. */
+	steps: { to: string; value: string; selector: string | null; input: string }[];
+	/** Who pays the fee, if it is not the sender. */
+	sponsor: string | null;
+	/** What a new session may do. */
+	permissions: Permissions | null;
 	nonce: number;
 	/** Whether a contract has refused the transaction. */
 	failed: boolean;
@@ -233,6 +295,8 @@ export interface TransactionDetails extends TransactionView {
 	slot: number | null;
 	/** Place in the block, counted from 1, and the number of transactions there. */
 	position: [place: number, count: number] | null;
+	/** Whether a key of a session has signed. `false` if this device does not know. */
+	inSession: boolean;
 	/** Missing if the block is no longer on this device. */
 	signature: string | null;
 	/** Only the first transaction of an account brings its key. */
@@ -353,9 +417,16 @@ export interface NodeApi {
 
 	/** Reads an address in either format. */
 	readAddress(text: string): { address: string; hex: string };
-	/** Without a recipient, the input is the code of a new contract. */
-	send(key: Key, to: string | undefined, amount: string, input: string): string;
-	quote(to: string | undefined, amount: string, input: string): Quote;
+	send(key: Key, calls: Call[]): string;
+	quote(calls: Call[]): Quote;
+	/** Signs with a session of this device, so without the password. */
+	sendInSession(number: number, calls: Call[]): string;
+	/** Sessions of this wallet, also those of other devices. */
+	sessions(): SessionView[];
+	openSession(key: Key, permissions: Permissions, name?: string): string;
+	/** The fee. */
+	quoteSession(permissions: Permissions): string;
+	closeSession(key: Key, number: number): string;
 	stake(key: Key, request: StakeRequest): string;
 	/** The fee. Fails if it is not possible. */
 	quoteStake(request: StakeRequest): string;

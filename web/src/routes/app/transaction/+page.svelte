@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { abiFor, explainLog, explainRefusal, functionName } from '#lib/abi.ts';
+	import { abiFor, explainLog, explainRefusal, functionName, nameFunction } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import {
 		formatAgo,
@@ -32,6 +32,7 @@
 	import Lattice from '#lib/ui/Lattice.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
+	import SessionFacts from '#lib/ui/SessionFacts.svelte';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let found = $state.raw<TransactionDetails | null>();
@@ -49,8 +50,8 @@
 	const tx = $derived(details ?? app.history.find((tx) => tx.id === id) ?? found);
 	const sent = $derived(tx?.from === app.address);
 	const received = $derived(tx?.to === app.address);
-	const isStake = (kind: string) =>
-		!['transfer', 'call', 'create', 'rotate_key'].includes(kind);
+	const OTHERS = 'transfer call create rotate_key batch sponsored open_session close_session';
+	const isStake = (kind: string) => !OTHERS.split(' ').includes(kind);
 	/** What a stake has moved, in any direction. */
 	const staked = $derived(tx?.returned ?? (tx && tx.value !== '0' ? tx.value : null));
 	const heading = $derived.by(() => {
@@ -58,6 +59,9 @@
 		const { transaction } = t();
 		if (tx.kind === 'create') return transaction.kinds.create;
 		if (isStake(tx.kind)) return tx.from === app.address ? '' : nameOf(tx.from);
+		if (tx.steps.length > 0 || tx.kind.endsWith('_session')) {
+			return sent ? '' : nameOf(tx.from);
+		}
 		if (tx.kind === 'rotate_key' || !tx.to) return transaction.rotated;
 		if (tx.kind === 'call') return transaction.called(nameOf(tx.to));
 		if (sent && received) return transaction.self;
@@ -119,6 +123,29 @@
 			<a class="button" href="{resolve('/app/contracts/use')}?a={tx.to}">{t().contracts.use}</a>
 		{/if}
 		{#if details?.selector}<FunctionCall tx={details} />{/if}
+		{#if tx.permissions}
+			<Group title={t().transaction.permissions}><SessionFacts permissions={tx.permissions} /></Group>
+		{/if}
+		{#if tx.steps.length > 0}
+			<Group title={t().transaction.steps}>
+				{#each tx.steps as step, i (i)}
+					<div class="payment numeric">
+						<span>
+							<span class="muted">{i + 1}.</span>
+							<AddressLink address={step.to} />
+						</span>
+						<span>
+							{#if step.selector}
+								{#await nameFunction(step.to, step.selector) then text}{text.split('(')[0]}{/await}
+							{/if}
+							{#if step.value !== '0' || !step.selector}
+								<b>{formatAmount(step.value, 18)} KISI</b>
+							{/if}
+						</span>
+					</div>
+				{/each}
+			</Group>
+		{/if}
 		{#if tx.tokens.length > 0}
 			<Group title={t().transaction.tokens}>
 				{#each tx.tokens as payment, i (i)}
@@ -184,6 +211,9 @@
 		</Group>
 		<Group title={t().transaction.fee}>
 			{#if tx.fee}<Fact label={t().send.fee}>{formatCost(tx.fee)} KISI</Fact>{/if}
+			{#if tx.sponsor}
+				<Fact label={t().transaction.sponsor}><AddressLink address={tx.sponsor} /></Fact>
+			{/if}
 			{#if details}
 				<Fact label={t().transaction.gas}>
 					{t().transaction.gasOf(formatInteger(details.gasUsed), formatInteger(details.gasLimit))}
@@ -243,7 +273,9 @@
 					<Fact label={t().block.slot}>{formatInteger(details.slot)}</Fact>
 				{/if}
 				<Fact label={t().transaction.chain}>{details.chainId}</Fact>
-				<Fact label={t().block.signedWith}>ML-DSA-44</Fact>
+				<Fact label={t().block.signedWith}>
+					{details.inSession ? t().transaction.sessionKey : 'ML-DSA-44'}
+				</Fact>
 				{#if details.signature}
 					<Fact label={t().transaction.signature}>
 						<CopyButton text={details.signature} label={shortId(details.signature)} />
@@ -255,9 +287,11 @@
 					</Fact>
 				{/if}
 			</Group>
-			<p class="small muted">
-				{details.publicKey ? t().transaction.keyNote : t().transaction.signatureNote}
-			</p>
+			{#if !details.inSession}
+				<p class="small muted">
+					{details.publicKey ? t().transaction.keyNote : t().transaction.signatureNote}
+				</p>
+			{/if}
 		{/if}
 		{#if tx.height !== null}
 			<Note icon="check">{t().transaction.finality}</Note>

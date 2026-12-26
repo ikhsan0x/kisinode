@@ -30,6 +30,12 @@ export function movedBy(tx: TransactionView, address: string): { text: string; i
 		return { text: tx.returned ? `${formatAmount(tx.returned)} KISI` : '', incoming: true };
 	}
 	const token = tx.tokens.find(({ from, to }) => from === address || to === address);
+	// Only the own part of a payment to many
+	if (tx.steps.length > 0 && tx.from !== address) {
+		const mine = tx.steps.filter(({ to }) => to === address).map(({ value }) => toUnits(value));
+		const sum = mine.reduce((sum, units) => sum + units, 0n);
+		if (sum > 0n) return { text: `${formatAmount(fromUnits(sum))} KISI`, incoming: true };
+	}
 	if (token && tx.value === '0') {
 		return { text: formatToken(token), incoming: token.from !== address };
 	}
@@ -125,6 +131,12 @@ export function formatClock(time: number, seconds = false): string {
 	const second = seconds ? '2-digit' : undefined;
 	const options = { hour: '2-digit', minute: '2-digit', second } as const;
 	return new Date(time * 1000).toLocaleTimeString(locale(), options);
+}
+
+/** A time in the future, such as `14:30` or `27 December 14:30`. */
+export function formatUntil(time: number, now: number): string {
+	const today = new Date(time * 1000).toDateString() === new Date(now * 1000).toDateString();
+	return today ? formatClock(time) : `${formatDay(time, now)} ${formatClock(time)}`;
 }
 
 export function formatDuration(seconds: number): string {

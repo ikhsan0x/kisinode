@@ -15,9 +15,10 @@
 		toUnits
 	} from '#lib/format.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
-	import type { Key } from '#lib/node/types.ts';
+	import type { Call, SessionOffer } from '#lib/node/types.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import AddressText from '#lib/ui/AddressText.svelte';
+	import Approve from '#lib/ui/Approve.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
@@ -25,7 +26,6 @@
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import Scanner from '#lib/ui/Scanner.svelte';
-	import Unlock from '#lib/ui/Unlock.svelte';
 
 	const canScan = 'BarcodeDetector' in window;
 	const params = page.url.searchParams;
@@ -38,6 +38,7 @@
 	let reviewing = $state(false);
 	/** A contract that receives KISI may need more gas than anybody else. */
 	let fee = $state('0');
+	let session = $state.raw<SessionOffer>();
 
 	const status = $derived(app.status);
 	const decimal = $derived(settings.stored.decimal);
@@ -46,6 +47,7 @@
 	const units = $derived(amount === null ? 0n : toUnits(amount));
 	const missing = $derived(status ? units - toUnits(status.maxTransfer) : 0n);
 	const total = $derived(units + toUnits(fee));
+	const calls: Call[] = $derived([{ to, value: amount ?? '0' }]);
 	const ready = $derived(
 		to !== '' && !addressError && units > 0n && missing <= 0n && !!status && !status.syncing
 	);
@@ -88,9 +90,10 @@
 		await check();
 		if (!ready || amount === null) return;
 		try {
-			const quote = await app.call('quote', to, amount, '');
+			const quote = await app.call('quote', calls);
 			if (quote.answer.success) {
-				fee = quote.fee;
+				session = quote.session;
+				fee = session?.fee ?? quote.fee;
 				reviewing = true;
 			} else {
 				addressError = await explainRefusal(quote.answer, abiFor(to));
@@ -100,9 +103,7 @@
 		}
 	}
 
-	async function send(key: Key) {
-		if (amount === null) return;
-		const id = await app.call('send', key, to, amount, '');
+	async function sent(id: string) {
 		await goto(`${resolve('/app/transaction')}?id=${id}`, { replaceState: true });
 	}
 </script>
@@ -227,7 +228,7 @@
 			</Fact>
 		</Group>
 		{#if status.peers === 0}<Note>{t().send.offline}</Note>{/if}
-		<Unlock submit={t().send.confirm} working={t().send.working} onunlock={send} />
+		<Approve {calls} {session} submit={t().send.confirm} onsent={sent} />
 		<p class="small muted center">{t().send.final}</p>
 	</Dialog>
 {/if}

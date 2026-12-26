@@ -544,17 +544,25 @@ fn a_session_opens_and_pays_in_the_same_block() {
         expires: chain.spec.genesis().slot_time(ACTIVE) + 3_600,
         limit: kisi("10"),
         payments: true,
-        targets: vec![],
+        targets: vec![Target {
+            contract: address(1),
+            functions: vec![[1; 4]],
+            tokens: None,
+        }],
     });
     let mut txs = vec![chain.sign(0, 1, open)];
+    let opening = txs[0].encode().len() as u64;
     for nonce in 2..12 {
         let mut body = chain.body(0, nonce, chain.pay(address(2), "0.1"));
         body.gas_limit = 186_600;
         txs.push(Transaction::sign_in_session(body, &keys, 1).unwrap());
     }
     let before = chain.balance(address(2)).units();
-    let (block, _) = chain.add_in(ACTIVE + 1, txs);
+    let (block, outcomes) = chain.add_in(ACTIVE + 1, txs);
     assert_eq!(block.transactions.len(), 11);
+    // Everybody has to keep the session: 220 bytes, and 33 for the target
+    let gas = 21_000 + 300 * opening + 1_000 * (220 + 33);
+    assert_eq!(outcomes[0].receipt.gas_used, gas);
     assert_eq!(
         chain.balance(address(2)).units(),
         before + kisi("1").units()
@@ -844,6 +852,53 @@ fn old_block_ids_are_known() {
     }
 }
 
+/// Of the ids, the contract knows more, but neither the instruction nor the random
+/// numbers may confuse a block with one that came much later.
+#[test]
+fn very_old_blocks_are_forgotten() {
+    let mut chain = Chain::new();
+    let asks = chain.deploy(&unhex("5f35405f5260205ff3"));
+    let pay = chain.pay(address(2), "1");
+    let mut old = Vec::new();
+    for _ in 0..260 {
+        old.push((chain.tip.height, chain.tip.id(), chain.tip.random.mix));
+        chain.send(1, pay.clone());
+    }
+    let next = chain.tip.height + 1;
+    for (height, id, mix) in old {
+        let input = word(height.into()).to_vec();
+        let age = next - height;
+        let expected = if age <= 256 { id } else { [0; 32] };
+        assert_eq!(chain.read(asks, input.clone()), expected, "{age}");
+        assert_eq!(chain.read(kisi_core::HISTORY, input.clone()), id);
+        let expected = if age < 256 { mix } else { [0; 32] };
+        assert_eq!(chain.read(KISI_RANDOM, input), expected, "{age}");
+    }
+}
+
+#[test]
+fn old_versions_do_not_take_part_in_the_upgrade() {
+    let chain = Chain::old();
+    let without = ChainSpec::new(
+        chain.spec.genesis().clone(),
+        chain.spec.upgrades()[..1].to_vec(),
+    );
+    // The same rules under another name
+    let mut upgrades = chain.spec.upgrades().to_vec();
+    upgrades[1].extended = false;
+    let other = ChainSpec::new(chain.spec.genesis().clone(), upgrades);
+    // Batches would make no sense without contracts
+    let mut upgrades = chain.spec.upgrades().to_vec();
+    upgrades[0].contracts = false;
+    assert!(ChainSpec::new(chain.spec.genesis().clone(), upgrades).is_err());
+    for spec in [without.unwrap(), other.unwrap()] {
+        let same = |slot| spec.fingerprint(slot) == chain.spec.fingerprint(slot);
+        assert!(same(ACTIVE - 1));
+        assert!(!same(ACTIVE));
+        assert!(!same(ACTIVE + 1_000));
+    }
+}
+
 #[test]
 fn system_contracts_work() {
     let mut chain = Chain::new();
@@ -916,6 +971,10 @@ fn contracts_check_signatures_of_accounts() {
     assert!(!ask(&chain, address(1), &message, &own));
     assert!(!ask(&chain, address(0), &[6; 32], &own));
     assert!(!ask(&chain, address(0), &message, &own[1..]));
+    // Every address has only one way to write it
+    let mut dirty = [&address_word(address(0))[..], &message, &own].concat();
+    dirty[0] = 1;
+    assert_eq!(chain.read(ACCOUNT_SIGNATURE, dirty), word(0));
     // Nobody knows the key of an account that has never sent anything
     assert!(!ask(
         &chain,

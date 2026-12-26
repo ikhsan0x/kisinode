@@ -294,6 +294,20 @@ function findFunction(
 	return item && { item, namedBy: 'guessed' };
 }
 
+/** Such as `play(uint256 bet)`, or the selector if nobody knows the function. */
+export async function nameFunction(contract: string, selector: string): Promise<string> {
+	if (!savedAbi(contract)) await kisiscan.ask(contract);
+	const found = findFunction(contract, selector);
+	return found ? signatureOf(found.item) : `0x${selector}`;
+}
+
+const MOVES_TOKENS = functionsOf(COMMON)
+	.filter(({ name }) => /^(transfer|approve|increase|safe|setApproval)/.test(name) && !name.endsWith('Ownership'))
+	.map((item) => toFunctionSelector(item).slice(2));
+
+/** Whether a function sends tokens, or lets others do that. */
+export const movesTokens = (selector: string): boolean => MOVES_TOKENS.includes(selector);
+
 /** Such as `0xa9059cbb`. */
 export const selectorOf = (item: AbiFunction): string => toFunctionSelector(item);
 

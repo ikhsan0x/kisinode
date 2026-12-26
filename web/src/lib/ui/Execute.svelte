@@ -6,12 +6,12 @@
 	import { app } from '#lib/app.svelte.ts';
 	import { formatAmount, formatCost } from '#lib/format.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
-	import type { Key } from '#lib/node/types.ts';
+	import type { Call } from '#lib/node/types.ts';
+	import Approve from './Approve.svelte';
 	import Dialog from './Dialog.svelte';
 	import Fact from './Fact.svelte';
 	import Group from './Group.svelte';
 	import Note from './Note.svelte';
-	import Unlock from './Unlock.svelte';
 
 	interface Props {
 		title: string;
@@ -46,17 +46,18 @@
 		children
 	}: Props = $props();
 
+	const calls: Call[] = $derived([{ to, value, input }]);
+
 	/** Fails with a text for the user. */
-	async function ask(): Promise<string> {
-		const quote = await app.call('quote', to, value, input).catch((error: Error) => {
+	async function ask() {
+		const quote = await app.call('quote', calls).catch((error: Error) => {
 			throw new Error(explain(error.message));
 		});
 		if (!quote.answer.success) throw new Error(await explainRefusal(quote.answer, abi));
-		return quote.fee;
+		return quote;
 	}
 
-	async function send(key: Key) {
-		const id = await app.call('send', key, to, value, input);
+	async function sent(id: string) {
 		await onsent?.(id);
 		await goto(`${resolve('/app/transaction')}?id=${id}`, { replaceState: !returns });
 	}
@@ -67,15 +68,15 @@
 	{@render children()}
 	{#await ask()}
 		<p class="muted">{t().contracts.trying}</p>
-	{:then fee}
+	{:then { fee, session }}
 		<Group>
 			{#if value !== '0'}
 				<Fact label={t().contracts.value}>{formatAmount(value, 18)} KISI</Fact>
 			{/if}
-			<Fact label={t().send.fee}>{t().send.about(formatCost(fee))}</Fact>
+			<Fact label={t().send.fee}>{t().send.about(formatCost(session?.fee ?? fee))}</Fact>
 		</Group>
 		{#if app.status?.peers === 0}<Note>{t().send.offline}</Note>{/if}
-		<Unlock {submit} working={t().send.working} onunlock={send} />
+		<Approve {calls} {session} {submit} onsent={sent} />
 	{:catch error}
 		<p class="error" role="alert">{error.message}</p>
 	{/await}

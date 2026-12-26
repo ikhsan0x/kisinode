@@ -176,6 +176,7 @@ mod tests {
         let mut known = Commitments::default();
         // Nothing to show before the first check-in counts
         assert!(known.show(5, Hash::default()));
+        assert!(!known.show(5, [1; 32]));
         known.commit(5, links.commitment());
         assert_eq!(known.active(5), None);
         assert!(known.show(5, Hash::default()));

@@ -22,6 +22,9 @@
 	<Group title={t().settings.wallet}>
 		<Row icon="key" label={t().settings.words} href={resolve('/app/settings/phrase')} />
 		<Row icon="lock" label={t().settings.security} href={resolve('/app/settings/security')} />
+		{#if app.status?.sessions}
+			<Row icon="clock" label={t().sessions.title} href={resolve('/app/settings/sessions')} />
+		{/if}
 		<Row
 			icon="people"
 			label={t().settings.contacts}

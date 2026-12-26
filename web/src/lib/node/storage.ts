@@ -8,6 +8,9 @@ const WALLET = 'wallet';
 const WALLET_KEY = 'main';
 /** Names whoever may write the chain. */
 const OWNER_KEY = 'owner';
+const SESSIONS_KEY = 'sessions';
+/** Encrypts the seeds of sessions. Scripts can use it, but not read it. */
+const SEALING_KEY = 'session-key';
 
 export type Entry = [key: Uint8Array<ArrayBuffer>, value: Uint8Array<ArrayBuffer> | undefined];
 
@@ -24,6 +27,22 @@ export interface WalletPasskey {
 	/** The words come from the passkey. So every device that has it can restore
 	 * the wallet. */
 	holdsWallet: boolean;
+}
+
+/** The keys of a session, see kips/kip-3.md. What it may do is written on the chain. */
+export interface StoredSession {
+	/** Number of the transaction that opened it. */
+	number: number;
+	/** Who has asked for it. Missing if it was the user. */
+	name?: string;
+	/** Unix time in seconds. */
+	expires: number;
+	/** Encrypted. */
+	seed: Uint8Array;
+	iv: Uint8Array<ArrayBuffer>;
+	/** Id of the transaction that each key has signed. A key that signs a second one
+	 * gives itself away, so this is written before anything is sent. */
+	used: Record<number, string>;
 }
 
 function done(transaction: IDBTransaction): Promise<void> {
@@ -64,6 +83,31 @@ export class Storage {
 		const transaction = this.db.transaction(WALLET, 'readwrite', { durability: 'strict' });
 		transaction.objectStore(WALLET).put(wallet, WALLET_KEY);
 		await done(transaction);
+	}
+
+	async sessions(): Promise<StoredSession[]> {
+		const store = this.db.transaction(WALLET).objectStore(WALLET);
+		return (await result(store.get(SESSIONS_KEY) as IDBRequest<StoredSession[] | undefined>)) ?? [];
+	}
+
+	/** Resolves once they are really on the disk. */
+	async saveSessions(sessions: StoredSession[]): Promise<void> {
+		const transaction = this.db.transaction(WALLET, 'readwrite', { durability: 'strict' });
+		transaction.objectStore(WALLET).put(sessions, SESSIONS_KEY);
+		await done(transaction);
+	}
+
+	/** Made when it is needed for the first time. */
+	async sealingKey(): Promise<CryptoKey> {
+		const store = this.db.transaction(WALLET).objectStore(WALLET);
+		const known = await result(store.get(SEALING_KEY) as IDBRequest<CryptoKey | undefined>);
+		if (known) return known;
+		const algorithm = { name: 'AES-GCM', length: 256 };
+		const key = await crypto.subtle.generateKey(algorithm, false, ['encrypt', 'decrypt']);
+		const transaction = this.db.transaction(WALLET, 'readwrite', { durability: 'strict' });
+		transaction.objectStore(WALLET).put(key, SEALING_KEY);
+		await done(transaction);
+		return key;
 	}
 
 	/** Reads the chain and takes it over. Whoever had it before cannot write from then
