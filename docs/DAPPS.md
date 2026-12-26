@@ -103,7 +103,7 @@ uint256 number = KisiRandom.read(decidedBy, round);     // in a later transactio
 
 - **There are only blocks when there are transactions.** If nobody sends anything, the deciding block does not come. The lottery lets `finish()` do nothing if it is too early, so that a second click is enough.
 - Numbers are kept for 256 blocks. Afterwards, let another block decide.
-- The validator that builds the block can give up its turn if it does not like the number. Do not use this for large amounts. See [KIP-4](../kips/kip-4.md#what-it-is-good-for-and-what-not).
+- **Validators know more than others.** The one that builds the deciding block can give up its turn if it does not like the number. If it builds the block before as well, it knows the number while bets are still open. Do not use this if a validator could win something that is worth it, or for large amounts. [KIP-11](../kips/kip-11.md) will close the second gap. See [KIP-4](../kips/kip-4.md#what-it-is-good-for-and-what-not).
 
 ## Events
 

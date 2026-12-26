@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
-/// Random numbers of Kisinode for contracts, in the way that nobody can cheat with.
+/// Random numbers of Kisinode for contracts, in the way that nobody but a validator can
+/// cheat with. If validators may take part, use `KisiVrfConsumer.sol` instead.
 ///
 /// Whoever sends a transaction can look at the number of its block, and undo everything
 /// if they do not like it. So a contract must first write down which **later** block
@@ -15,7 +16,8 @@ pragma solidity ^0.8.30;
 /// players, or whoever has lost could wait until the number is gone.
 ///
 /// The validator that builds the deciding block knows the number a little earlier, and can
-/// leave its turn to the next one. Do not use this for more money than the fees of a few
+/// leave its turn to the next one. If it builds the block before as well, it even knows the
+/// number while bets are still open. Do not use this for more money than the fees of a few
 /// blocks are worth. See kips/kip-4.md.
 library KisiRandom {
     address private constant NUMBERS = address(0x4b03);

@@ -5,13 +5,31 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import solc from 'solc';
+import { keccak256 } from 'viem';
 
 const root = import.meta.dir;
-const names = ['Lottery', 'Probe', 'Token', 'WrappedKisi'];
+const names = [
+	'KisiNames',
+	'KisiScheduler',
+	'KisiVrf',
+	'Lottery',
+	'MultiSend',
+	'Probe',
+	'Token',
+	'VrfLottery',
+	'WrappedKisi'
+];
 /** Only used by others. */
-const libraries = ['KisiRandom'];
-/** Part of every network from the beginning, so `core` holds its final code. */
-const builtIn = { WrappedKisi: join(root, '../core/src/system/wrapped_kisi.hex') };
+const libraries = ['KisiRandom', 'KisiVrfConsumer'];
+/** Installed by the network itself, so `core` holds their final code. */
+const system = (file: string) => join(root, '../core/src/system', `${file}.hex`);
+const builtIn = {
+	KisiNames: system('kisi_names'),
+	KisiScheduler: system('kisi_scheduler'),
+	KisiVrf: system('kisi_vrf'),
+	MultiSend: system('multi_send'),
+	WrappedKisi: system('wrapped_kisi')
+};
 const read = (path: string) => readFileSync(path, 'utf8');
 
 const input = {
@@ -25,7 +43,16 @@ const input = {
 		optimizer: { enabled: true, runs: 200 },
 		// Keep comments and file paths from changing the bytecode
 		metadata: { bytecodeHash: 'none', appendCBOR: false },
-		outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object'] } }
+		outputSelection: {
+			'*': {
+				'*': [
+					'abi',
+					'evm.bytecode.object',
+					'evm.deployedBytecode.object',
+					'evm.deployedBytecode.immutableReferences'
+				]
+			}
+		}
 	}
 };
 const imported = (path: string) => ({ contents: read(join(root, 'node_modules', path)) });
@@ -51,6 +78,21 @@ for (const name of names) {
 	const json = JSON.stringify({ compiler: solc.version(), abi, bytecode: `0x${evm.bytecode.object}` });
 	keep(join(root, 'build', `${name}.json`), json + '\n');
 	const path = (builtIn as Record<string, string>)[name];
-	if (path) keep(path, evm.deployedBytecode.object + '\n');
+	if (path) {
+		// No constructor runs for these, so nothing could fill in an immutable
+		if (Object.keys(evm.deployedBytecode.immutableReferences).length > 0) {
+			console.error(`${name} has immutables`);
+			process.exit(1);
+		}
+		keep(path, evm.deployedBytecode.object + '\n');
+		console.log(name, 'installed', evm.deployedBytecode.object.length / 2, 'bytes', keccak256(`0x${evm.deployedBytecode.object}`));
+	}
 	console.log(name, evm.bytecode.object.length / 2, 'bytes');
+}
+
+// CreateX is not compiled here: it is the code that runs on Ethereum, byte for byte
+const createx = '0xbd8a7ea8cfca7b4e5f5041d7d4b17bc317c5ce42cfbc42066a00cf26b43eb53f';
+if (keccak256(`0x${read(system('createx')).trim()}`) !== createx) {
+	console.error(`${system('createx')} is not the code of CreateX`);
+	process.exit(1);
 }

@@ -31,12 +31,14 @@ A validator derives its secret from its key, the network and the period of the c
 
 **This is like RANDAO, not a number that is only for you.** The proposer knows its link before the others. If it does not like the result, it can leave its turn to the next one, and lose the fees of that block. So one validator can sometimes choose between two numbers.
 
+**A validator that builds two blocks in a row knows even more.** Everybody can calculate whose turn it is for a whole period. If block `n` and block `n + 1` have the same builder, it knows both of its links, and so the number of block `n + 1`, while it still chooses what goes into block `n`. In a quiet network it can arrange that, because it decides when it sends the transaction that makes the next block. **So never use the number of the next block if a validator could take part and win something.** [KIP-11](kip-11.md) waits for the links of at least two validators, and closes this gap.
+
 | Use | Good enough? |
 |---|---|
 | Games, drawing lots, random pictures | Yes |
 | A lottery worth more than the fees of a few blocks | No, wait for several blocks, or do not do it |
 
-**Never use the number in the same transaction that places the bet.** The caller could be a contract that undoes everything if it loses. Take the bet first, and use the number of a later block. `KisiRandom.sol` does exactly that.
+**Never use the number in the same transaction that places the bet.** The caller could be a contract that undoes everything if it loses. Take the bet first, and use the number of a later block. `KisiRandom.sol` does exactly that, which is enough against everybody but the validators.
 
 ## Decisions
 
@@ -54,6 +56,7 @@ A validator derives its secret from its key, the network and the period of the c
 |---|---|
 | Choosing the secret after seeing the numbers of others | A commitment only counts in the next period, when many others have been mixed in |
 | Skipping a turn | Possible, and the reason for the limits above |
+| Two blocks in a row | The builder knows the second number in advance. Ask with KIP-11 instead |
 | All validators together | Know every number in advance. Then they could also decide everything else |
 | Trying out a call to learn the number | Gets a different one |
 
