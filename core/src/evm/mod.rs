@@ -56,6 +56,9 @@ const CHANGE_SLOT_GAS: u64 = 7_900;
 /// For every byte and topic of an event, which servers keep. 8 and 375 on Ethereum.
 const LOG_BYTE_GAS: u64 = 100;
 const LOG_TOPIC_GAS: u64 = 32 * LOG_BYTE_GAS;
+/// Twice as much as on Ethereum, because hashing long texts takes the most time for its
+/// gas.
+const HASH_WORD_GAS: u64 = 12;
 
 /// Largest code that creates a contract (EIP-3860).
 pub const MAX_INIT_CODE_LEN: usize = 49_152;
@@ -290,7 +293,7 @@ pub(crate) fn run(
 }
 
 /// Everything else costs the same as on Ethereum.
-fn own_prices() -> [(GasId, u64); 13] {
+fn own_prices() -> [(GasId, u64); 14] {
     /// Every access already pays this much.
     const ACCESS: u64 = 100;
     let change = CHANGE_SLOT_GAS - ACCESS;
@@ -309,6 +312,7 @@ fn own_prices() -> [(GasId, u64); 13] {
         (GasId::code_deposit_state_gas(), STATE_BYTE_GAS),
         (GasId::logdata(), LOG_BYTE_GAS),
         (GasId::logtopic(), LOG_TOPIC_GAS),
+        (GasId::keccak256_per_word(), HASH_WORD_GAS),
     ]
 }
 

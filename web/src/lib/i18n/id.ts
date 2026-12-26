@@ -288,10 +288,10 @@ export const id = {
 			verify_certificate: 'Verifikasi bukti final (22 suara)'
 		},
 		blocksTitle: 'Blok penuh',
-		blocksText: 'Setiap blok ini melakukan satu hal sebanyak yang muat hari ini. Yang paling lambat menentukan seberapa besar isi sebuah blok.',
+		blocksText: 'Setiap blok ini melakukan satu hal sebanyak yang muat menurut aturan upgrade berikutnya. Yang paling lambat menentukan seberapa besar isi sebuah blok.',
 		work: 'Isi blok',
 		fullBlock: 'Periksa dan simpan',
-		most: (gas: string) => `Perangkat ini sanggup mengikuti blok sampai sekitar ${gas} juta gas. Sekarang isinya 30 juta.`,
+		most: (gas: string) => `Perangkat ini sanggup mengikuti blok sampai sekitar ${gas} juta gas. Setelah upgrade berikutnya isinya 60 juta.`,
 		note: 'Hasilnya hanya ada di halaman ini dan tidak dikirim ke mana pun.',
 		copy: 'Salin hasil',
 		cannotCopy: 'Tidak bisa menyalin, pilih teks di bawah'

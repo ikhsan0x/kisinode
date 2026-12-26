@@ -90,6 +90,38 @@ fn functions(is_extended: bool) -> &'static Precompiles {
             )
         };
         extended.extend([
+            Precompile::new(
+                PrecompileId::Sha256,
+                u64_to_address(2),
+                |input, gas, reservoir| {
+                    let run = |input: &[u8], gas| at_twice(hash::sha256_run, input, gas);
+                    Ok(call_eth_precompile(run, input, gas, reservoir))
+                },
+            ),
+            Precompile::new(
+                PrecompileId::Ripemd160,
+                u64_to_address(3),
+                |input, gas, reservoir| {
+                    let run = |input: &[u8], gas| at_twice(hash::ripemd160_run, input, gas);
+                    Ok(call_eth_precompile(run, input, gas, reservoir))
+                },
+            ),
+            Precompile::new(
+                PrecompileId::ModExp,
+                u64_to_address(5),
+                |input, gas, reservoir| {
+                    let run = |input: &[u8], gas| at_twice(modexp::osaka_run, input, gas);
+                    Ok(call_eth_precompile(run, input, gas, reservoir))
+                },
+            ),
+            Precompile::new(
+                PrecompileId::Blake2F,
+                u64_to_address(9),
+                |input, gas, reservoir| {
+                    let run = |input: &[u8], gas| at_twice(blake2::run, input, gas);
+                    Ok(call_eth_precompile(run, input, gas, reservoir))
+                },
+            ),
             elsewhere("ACCOUNT_SIGNATURE", ACCOUNT_SIGNATURE),
             elsewhere("KISI_RANDOM", KISI_RANDOM),
         ]);
@@ -148,6 +180,17 @@ fn all() -> &'static Precompiles {
         ]);
         all
     })
+}
+
+/// The same function for twice its price. These were the slowest ones for their gas, and
+/// blocks have had room for twice as much of it since then. See kips/kip-6.md.
+fn at_twice(
+    run: impl Fn(&[u8], u64) -> EthPrecompileResult,
+    input: &[u8],
+    gas_limit: u64,
+) -> EthPrecompileResult {
+    let output = run(input, gas_limit / 2)?;
+    Ok(EthPrecompileOutput::new(output.gas_used * 2, output.bytes))
 }
 
 fn recover(input: &[u8], gas_limit: u64) -> EthPrecompileResult {

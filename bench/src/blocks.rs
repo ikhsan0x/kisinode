@@ -9,18 +9,25 @@ use kisi_chain::Storage;
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, Rules, Transaction, TransactionBody, Upgrade,
     block::Header,
-    crypto::{Domain, Hash, MlDsa44, SecretKey, SignatureScheme},
+    crypto::{Domain, Hash, MlDsa44, OneTimeKeys, SecretKey, SignatureScheme, sha3_256},
     evm::MAX_CALL_GAS,
     ledger::{build_block, genesis_block, verify_block},
+    session::SessionAction,
 };
 use serde::Serialize;
 
-/// Gas that results are given for: a full block of today.
-pub const BLOCK_GAS: u64 = 30_000_000;
+/// Gas that results are given for: a full block from the next upgrade on.
+pub const BLOCK_GAS: u64 = 60_000_000;
+/// Payments with small signatures that fill a block of 100 KB.
+const SESSION_PAYMENTS: u64 = 180;
 /// Slots that exist before the first measurement.
 const SLOTS: u64 = 20_000;
 /// Places where a contract can start to work without meeting an earlier round.
 const STEP: u64 = 1 << 32;
+/// The new prices apply from here on. The first slots are cheaper to fill before.
+const EXTENDED: u64 = 100;
+/// Belongs to the only account, which is also the validator.
+const KEY: [u8; 32] = [7; 32];
 const MIN_ROUNDS: usize = 3;
 const MAX_ROUNDS: usize = 30;
 
@@ -30,6 +37,8 @@ const MAX_ROUNDS: usize = 30;
 pub enum Work {
     /// As many transfers as fit into the size of a block, whatever the gas.
     Transfers,
+    /// The same with keys of a session, of which more fit.
+    SessionPayments,
     Add,
     Mulmod,
     Divide,
@@ -60,11 +69,13 @@ pub enum Work {
     Bn254Pairing,
     Blake2,
     MlDsa,
+    AccountSignature,
 }
 
 impl Work {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::Transfers,
+        Self::SessionPayments,
         Self::Add,
         Self::Mulmod,
         Self::Divide,
@@ -95,7 +106,13 @@ impl Work {
         Self::Bn254Pairing,
         Self::Blake2,
         Self::MlDsa,
+        Self::AccountSignature,
     ];
+
+    /// Whether its size fills the block, and not its gas.
+    pub fn is_large(self) -> bool {
+        matches!(self, Self::Transfers | Self::SessionPayments)
+    }
 }
 
 /// One kind of block. Times are in milliseconds.
@@ -141,12 +158,14 @@ pub struct Blocks<S> {
     next_start: u64,
     /// The slots that were filled first and not cleared yet.
     next_clear: u64,
-    filled: Option<Address>,
+    filled: Address,
+    /// Whether the old rules are over.
+    is_ready: bool,
 }
 
 impl<S: Storage> Blocks<S> {
     pub fn new(mut store: S) -> Result<Self> {
-        let key = SecretKey::ml_dsa_44(&[7; 32]);
+        let key = SecretKey::ml_dsa_44(&KEY);
         let sender = Address::from_first_key(&key.public_key());
         let genesis = Genesis {
             chain_id: 5_474,
@@ -162,15 +181,22 @@ impl<S: Storage> Blocks<S> {
             balances: vec![(sender, "1000000".parse()?)],
             nonces: vec![],
         };
-        let upgrade = Upgrade {
-            slot: 1,
-            contracts: true,
-            ..Upgrade::default()
-        };
-        let spec = ChainSpec::new(genesis, vec![upgrade])?;
+        let upgrades = vec![
+            Upgrade {
+                slot: 1,
+                contracts: true,
+                ..Upgrade::default()
+            },
+            Upgrade {
+                slot: EXTENDED,
+                extended: true,
+                ..Upgrade::default()
+            },
+        ];
+        let spec = ChainSpec::new(genesis, upgrades)?;
         let (tip, update) = genesis_block(&spec, &store)?;
         store.append_genesis(&tip, update)?;
-        Ok(Self {
+        let mut blocks = Self {
             spec,
             store,
             tip,
@@ -179,8 +205,18 @@ impl<S: Storage> Blocks<S> {
             nonce: 0,
             next_start: STEP,
             next_clear: 0,
-            filled: None,
-        })
+            filled: Address::from_bytes([0; 20]),
+            is_ready: false,
+        };
+        blocks.fill()?;
+        ensure!(blocks.tip.slot < EXTENDED, "there were too many blocks");
+        blocks.is_ready = true;
+        Ok(blocks)
+    }
+
+    fn next_slot(&self) -> u64 {
+        let first = if self.is_ready { EXTENDED } else { 0 };
+        first.max(self.tip.slot + 1)
     }
 
     /// Runs blocks with about `gas` for `budget_ms`, but at least three. `now_ms` is
@@ -193,8 +229,8 @@ impl<S: Storage> Blocks<S> {
         now_ms: &impl Fn() -> f64,
     ) -> Result<BlockTimes> {
         let contract = match work {
-            Work::Transfers => None,
-            Work::ChangeSlot | Work::ClearSlot => Some(self.fill()?),
+            Work::Transfers | Work::SessionPayments => None,
+            Work::ChangeSlot | Work::ClearSlot => Some(self.filled),
             _ => Some(self.deploy(&code(work))?),
         };
         let input = input(work);
@@ -206,10 +242,11 @@ impl<S: Storage> Blocks<S> {
         {
             let txs = match contract {
                 Some(contract) => self.calls(contract, work, gas, &input),
+                None if work == Work::SessionPayments => self.session_payments()?,
                 None => self.transfers(),
             };
             let count = txs.len();
-            let slot = self.tip.slot + 1;
+            let slot = self.next_slot();
             let new = build_block(&self.spec, &self.tip, &self.store, slot, txs)?;
             ensure!(new.block.transactions.len() == count, "{:?}", new.rejected);
             let block = new.block;
@@ -280,7 +317,12 @@ impl<S: Storage> Blocks<S> {
     }
 
     fn sign(&self, nonce: u64, gas_limit: u64, action: Action) -> Transaction {
-        let body = TransactionBody {
+        let body = self.body(nonce, gas_limit, action);
+        Transaction::sign(body, &self.key, nonce == 0, &[0; 32])
+    }
+
+    fn body(&self, nonce: u64, gas_limit: u64, action: Action) -> TransactionBody {
+        TransactionBody {
             chain_id: self.spec.genesis().chain_id,
             nonce,
             sender: self.sender,
@@ -288,8 +330,7 @@ impl<S: Storage> Blocks<S> {
             max_fee_per_gas: Amount::from_units(1_000_000_000),
             max_tip_per_gas: Amount::ZERO,
             action,
-        };
-        Transaction::sign(body, &self.key, nonce == 0, &[0; 32])
+        }
     }
 
     fn transfers(&self) -> Vec<Transaction> {
@@ -306,9 +347,40 @@ impl<S: Storage> Blocks<S> {
         (0..38).map(one).collect()
     }
 
+    /// A new session every time, since each of its keys works only once.
+    fn session_payments(&mut self) -> Result<Vec<Transaction>> {
+        let number = self.nonce;
+        let seed = sha3_256(&[&number.to_le_bytes()]);
+        let keys = OneTimeKeys::new(seed, self.sender.as_bytes(), number);
+        let open = Action::Session(SessionAction::Open {
+            root: keys.root(),
+            expires: self.spec.genesis().slot_time(self.next_slot() + 1_000),
+            limit: Amount::ONE_KISI,
+            payments: true,
+            targets: vec![],
+        });
+        self.add(vec![self.sign(number, 2_000_000, open)])?;
+        let one = |i: u64| {
+            let action = Action::Call {
+                // Somebody who has an account already
+                to: self.spec.genesis().community_pool,
+                value: Amount::from_units(1),
+                input: vec![],
+            };
+            let body = self.body(self.nonce + i, 200_000, action);
+            Transaction::sign_in_session(body, &keys, number).context("no key is left")
+        };
+        (0..SESSION_PAYMENTS).map(one).collect()
+    }
+
     /// Calls that use `gas` together. Each starts at a place of its own.
     fn calls(&mut self, to: Address, work: Work, gas: u64, input: &[u8]) -> Vec<Transaction> {
-        let count = gas.div_ceil(MAX_CALL_GAS);
+        let (gas, count) = match work {
+            // One contract of the largest size needs more than a call may work, but most
+            // of it is for new data
+            Work::DeployLarge => (gas.max(30_000_000), 1),
+            _ => (gas, gas.div_ceil(MAX_CALL_GAS)),
+        };
         let limit = gas / count;
         (0..count)
             .map(|i| {
@@ -316,7 +388,7 @@ impl<S: Storage> Blocks<S> {
                     // Slots that are there already, and none twice
                     Work::ChangeSlot | Work::ClearSlot => {
                         let start = self.next_clear;
-                        self.next_clear += limit / 5_000 + 1;
+                        self.next_clear += limit / 9_000 + 1;
                         start % SLOTS + 1
                     }
                     _ => {
@@ -339,7 +411,7 @@ impl<S: Storage> Blocks<S> {
 
     fn add(&mut self, txs: Vec<Transaction>) -> Result<Vec<Option<Address>>> {
         let count = txs.len();
-        let slot = self.tip.slot + 1;
+        let slot = self.next_slot();
         let new = build_block(&self.spec, &self.tip, &self.store, slot, txs)?;
         ensure!(new.block.transactions.len() == count, "{:?}", new.rejected);
         let outcomes = &new.result.outcomes;
@@ -360,12 +432,9 @@ impl<S: Storage> Blocks<S> {
         self.add(vec![tx])?[0].context("no contract was created")
     }
 
-    /// A contract with many full slots, made only once. It writes the second word of
-    /// its input into one slot after the other.
-    fn fill(&mut self) -> Result<Address> {
-        if let Some(contract) = self.filled {
-            return Ok(contract);
-        }
+    /// Makes a contract with many full slots. It writes the second word of its input
+    /// into one slot after the other.
+    fn fill(&mut self) -> Result<()> {
         let contract = self.deploy(&looped(&[0x60, 0x20, 0x35, 0x81, 0x55], 1, 30_000))?;
         let per_call = 700;
         let mut first = 1;
@@ -383,8 +452,8 @@ impl<S: Storage> Blocks<S> {
             self.add(calls)?;
             first += 20 * per_call;
         }
-        self.filled = Some(contract);
-        Ok(contract)
+        self.filled = contract;
+        Ok(())
     }
 }
 
@@ -449,7 +518,7 @@ fn code(work: Work) -> Vec<u8> {
         body
     };
     match work {
-        Work::Transfers => vec![],
+        Work::Transfers | Work::SessionPayments => vec![],
         // DUP1 DUP1 ADD POP
         Work::Add => looped(&[0x80, 0x80, 0x01, 0x50], 200, 30_000),
         // MULMOD(counter, a, b)
@@ -465,12 +534,12 @@ fn code(work: Work) -> Vec<u8> {
         Work::HashShort => looped(&[0x80, 0x5f, 0x52, 0x60, 32, 0x5f, 0x20, 0x50], 100, 30_000),
         Work::HashLong => looped(&[0x61, 0x40, 0, 0x5f, 0x20, 0x50], 10, 80_000),
         // LOG0 with 8 KB
-        Work::Log => looped(&[0x61, 0x20, 0, 0x5f, 0xa0], 1, 90_000),
+        Work::Log => looped(&[0x61, 0x20, 0, 0x5f, 0xa0], 1, 900_000),
         // TSTORE(counter, counter)
         Work::TransientStore => looped(&[0x80, 0x80, 0x5d], 50, 30_000),
         Work::ReadSlot => looped(&[0x80, 0x54, 0x50], 5, 40_000),
         Work::ReadAccount => looped(&[0x80, 0x31, 0x50], 5, 40_000),
-        Work::NewSlot => looped(&[0x80, 0x80, 0x55], 1, 40_000),
+        Work::NewSlot => looped(&[0x80, 0x80, 0x55], 1, 260_000),
         // Both use the contract of `fill`
         Work::ChangeSlot | Work::ClearSlot => vec![],
         // STATICCALL of an address without code
@@ -500,18 +569,19 @@ fn code(work: Work) -> Vec<u8> {
             looped(&body, 1, 5_100_000)
         }
         // CREATE with 48 KB of init code that stops at once
-        Work::DeployInit => looped(&[0x62, 0, 0xc0, 0, 0x5f, 0x5f, 0xf0, 0x50], 1, 120_000),
+        Work::DeployInit => looped(&[0x62, 0, 0xc0, 0, 0x5f, 0x5f, 0xf0, 0x50], 1, 400_000),
         Work::Ecrecover => calls_built_in(1, len, 65_000),
-        Work::Sha256 => calls_built_in(2, len, 5_000),
-        Work::Ripemd => calls_built_in(3, len, 40_000),
+        Work::Sha256 => calls_built_in(2, len, 9_000),
+        Work::Ripemd => calls_built_in(3, len, 80_000),
         Work::Identity => calls_built_in(4, len, 2_000),
         Work::ModexpShort => calls_built_in(5, len, 5_000),
-        Work::ModexpLong => calls_built_in(5, len, 135_000),
+        Work::ModexpLong => calls_built_in(5, len, 270_000),
         Work::Bn254Add => calls_built_in(6, len, 2_000),
         Work::Bn254Multiply => calls_built_in(7, len, 31_000),
         Work::Bn254Pairing => calls_built_in(8, len, 345_000),
-        Work::Blake2 => calls_built_in(9, len, 105_000),
+        Work::Blake2 => calls_built_in(9, len, 210_000),
         Work::MlDsa => calls_built_in(0x4b01, len, 36_000),
+        Work::AccountSignature => calls_built_in(0x4b02, len, 39_000),
     }
 }
 
@@ -551,6 +621,16 @@ fn input(work: Work) -> Vec<u8> {
             let signature = MlDsa44::sign(&key, Domain::Contract, &message, &[0; 32]);
             [&message[..], &signature, &MlDsa44::public_key_bytes(&key)].concat()
         }
+        Work::AccountSignature => {
+            let (key, message) = (SecretKey::ml_dsa_44(&KEY), [7; 32]);
+            let mut input = vec![0; 12];
+            input.extend(Address::from_first_key(&key.public_key()).as_bytes());
+            input.extend(message);
+            let signature = key.sign(Domain::Contract, &message, &[0; 32]);
+            // Without the byte that names its kind
+            input.extend(&borsh::to_vec(&signature).expect("it fits into memory")[1..]);
+            input
+        }
         _ => vec![],
     }
 }
@@ -584,13 +664,19 @@ mod tests {
             assert!(times.gas > least * 1_000_000, "{times:?}");
             assert_eq!(times.rounds, MIN_ROUNDS);
             // The bytes tell whether it really did what its name says
-            let grows = matches!(work, Work::NewSlot | Work::DeployLarge | Work::DeployInit);
+            let new = [
+                Work::Transfers,
+                Work::NewSlot,
+                Work::DeployLarge,
+                Work::DeployInit,
+            ];
+            let grows = new.contains(&work);
             let shrinks = work == Work::ClearSlot;
-            assert_eq!(times.growth_bytes > 20_000, grows, "{times:?}");
+            assert_eq!(times.growth_bytes > 8_000, grows, "{times:?}");
             assert_eq!(times.growth_bytes < -20_000, shrinks, "{times:?}");
             let writes = grows || shrinks || work == Work::ChangeSlot;
-            assert_eq!(times.state_bytes > 50_000, writes, "{times:?}");
-            assert_eq!(times.result_bytes > 100_000, work == Work::Log, "{times:?}");
+            assert_eq!(times.state_bytes > 20_000, writes, "{times:?}");
+            assert_eq!(times.result_bytes > 80_000, work == Work::Log, "{times:?}");
         }
     }
 }

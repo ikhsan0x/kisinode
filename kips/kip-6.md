@@ -39,6 +39,8 @@ Gas is counted as in EIP-8037: gas for **work** and gas for **new data** are sep
 | Changing a slot | 7,900 | 2,900 |
 | Reading or changing something for the first time in a transaction | 2,100 more, as before | 2,100 |
 | A log | 375 + 3,200 per topic + 100 per byte | 375 + 375 + 8 |
+| Keccak-256 | 30 + 12 per word of 32 bytes | 30 + 6 |
+| SHA-256, RIPEMD-160, exponentiation (`0x05`) and BLAKE2 | Twice the price of Ethereum | |
 
 1. A slot that is filled and emptied in the same transaction gives its gas for new data back.
 2. If a call fails, its gas for new data is given back, since nothing is stored.
@@ -50,7 +52,8 @@ An account exists if it has a balance, a nonce or code.
 ## Decisions
 
 - **1,000 gas per byte.** Then blocks at the target add 216 MB per day at most. Whoever fills them further raises the base fee by up to 12.5% with every block, which nobody can afford for long.
-- **60 million, not 200.** At 200 million, the slowest functions take 3 seconds on a server, and a slot has 6. The goal is that phones of the middle class can follow. 100 million is possible once enough phones have been measured.
+- **60 million, and slow things cost twice as much.** So the worst block takes as long as before on every device: 0.30 s instead of 0.27 on a server. Nobody who can follow the network today loses that. Ordinary contracts and new data get the additional room.
+- **Not 200 million yet.** Then the worst block would take 1 second on a server and about 3 in a browser on a computer, and a slot has 6. 100 million is possible once enough phones have been measured.
 - **The target stays.** The base fee should rise as soon as blocks are used more than half of what a cheap server can do for a long time.
 - **Logs cost more**, because servers with the whole history keep them. With the old price, one could write 25 GB per day.
 - **Slots that are given up are not paid back later.** That invites people to store things only to sell the gas.
@@ -64,7 +67,7 @@ An account exists if it has a balance, a nonce or code.
 
 ## Security
 
-What stays possible: reading many different slots, which nodes in browsers answer from memory, and about 1 second of work per block on a computer. A validator with a tenth of a processor cannot keep up with the worst blocks, and could not before either. See the recommendation in `docs/BENCHMARK.md`.
+What stays possible: about 0.3 seconds of work per block on a server and 1 second in a browser on a computer, as before. A validator with a tenth of a processor cannot keep up with the worst blocks, and could not before either. See the recommendation in `docs/BENCHMARK.md`.
 
 ## Tests
 

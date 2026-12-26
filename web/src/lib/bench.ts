@@ -32,15 +32,16 @@ export interface BlockTimes {
 	disk_ms: number;
 }
 
-/** What a full block has today. */
-export const BLOCK_GAS = 30_000_000;
+/** Mirrors `BLOCK_GAS` in bench/src/blocks.rs. */
+export const BLOCK_GAS = 60_000_000;
 /** Checking and storing a block must not take longer, or votes would come too late. */
 export const LIMIT_MS = 2000;
 
 /** Time for a full block of this kind. */
 export function fullBlock({ work, gas, check_ms, store_ms, disk_ms }: BlockTimes): number {
-	// Transfers fill a block by their size, whatever their gas
-	const scale = work === 'transfers' ? 1 : BLOCK_GAS / gas;
+	// Payments fill a block by their size, whatever their gas
+	const isLarge = work === 'transfers' || work === 'session_payments';
+	const scale = isLarge ? 1 : BLOCK_GAS / gas;
 	return (check_ms + store_ms + disk_ms) * scale;
 }
 

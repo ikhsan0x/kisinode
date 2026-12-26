@@ -14,7 +14,7 @@ const LIMIT_MS: f64 = 2_000.0;
 #[derive(clap::Args)]
 pub struct Options {
     /// Gas of the blocks, in millions. Results are always given for full blocks.
-    #[arg(long, default_value_t = 30)]
+    #[arg(long, default_value_t = 60)]
     gas: u64,
     /// Milliseconds for every kind of block. There are always at least 3 rounds.
     #[arg(long, default_value_t = 500.0)]
@@ -63,10 +63,10 @@ fn measure(options: &Options, store: Store) -> Result<()> {
             println!("{}", serde_json::to_string(&times)?);
             continue;
         }
-        let scale = match work {
-            // Its size fills the block, not its gas
-            Work::Transfers => 1.0,
-            _ => BLOCK_GAS as f64 / times.gas as f64,
+        let scale = if work.is_large() {
+            1.0
+        } else {
+            BLOCK_GAS as f64 / times.gas as f64
         };
         let kilobytes = |bytes: i64| bytes as f64 * scale / 1_000.0;
         println!(

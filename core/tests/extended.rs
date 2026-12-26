@@ -230,6 +230,9 @@ impl Chain {
         let result = verify_block(&self.spec, &self.tip, &self.store, &block).unwrap();
         assert_eq!(result.outcomes, new.result.outcomes);
         self.known.extend(result.accounts.iter().map(|(a, _)| *a));
+        // An empty list, such as that of the sessions, must not take up room
+        let mut values = result.update.values.iter();
+        assert!(!values.any(|(_, value)| value.as_deref() == Some(&[0; 4])));
         self.store.write(result.update);
         self.tip = block.header.clone();
         let balances = self.known.iter().map(|a| self.balance(*a).units());
@@ -985,6 +988,48 @@ fn new_data_has_its_own_price() {
     let base = 21_000 + 300 * tx.encode().len() as u64;
     let gas = chain.add(tx).receipt.gas_used - base;
     assert_eq!(gas, 375 + 3_200 + 3_200 + 2 + 3 + 2 + 3);
+}
+
+/// It takes the most time for its gas, and blocks have twice as much gas now.
+#[test]
+fn hashing_costs_twice_as_much() {
+    let mut chain = Chain::new();
+    let mut used = |to, input: Vec<u8>| {
+        let action = Action::Call {
+            to,
+            value: Amount::ZERO,
+            input,
+        };
+        let tx = chain.sign(0, chain.nonce(0), action);
+        let base = 21_000 + 300 * tx.encode().len() as u64;
+        let outcome = chain.add(tx);
+        assert!(outcome.receipt.success);
+        outcome.receipt.gas_used - base
+    };
+    let built_in = |number: u8| {
+        let mut bytes = [0; Address::LEN];
+        bytes[19] = number;
+        Address::from_bytes(bytes)
+    };
+    assert_eq!(used(built_in(2), vec![1; 33]), 2 * (60 + 2 * 12));
+    assert_eq!(used(built_in(3), vec![1; 33]), 2 * (600 + 2 * 120));
+    assert_eq!(used(built_in(4), vec![1; 33]), 15 + 2 * 3);
+    let rounds = [&[0, 0, 0, 12][..], &[7; 208], &[1]].concat();
+    assert_eq!(used(built_in(9), rounds), 2 * 12);
+    let one = [word(1), word(1), word(1)].concat();
+    assert_eq!(used(built_in(5), [one, vec![3, 4, 5]].concat()), 2 * 500);
+    // KECCAK256 of 320 bytes
+    let hash = chain.deploy(&unhex("6101405f205000"));
+    let action = Action::Call {
+        to: hash,
+        value: Amount::ZERO,
+        input: vec![1],
+    };
+    let tx = chain.sign(0, chain.nonce(0), action);
+    let base = 21_000 + 300 * tx.encode().len() as u64;
+    let gas = chain.add(tx).receipt.gas_used - base;
+    let memory = 10 * 3;
+    assert_eq!(gas, 3 + 2 + 30 + 10 * 12 + memory + 2);
 }
 
 #[test]

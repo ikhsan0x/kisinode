@@ -291,10 +291,10 @@ export const en: Messages = {
 			verify_certificate: 'Check a proof of finality (22 votes)'
 		},
 		blocksTitle: 'Full blocks',
-		blocksText: 'Each of these blocks does as much of one thing as fits into it today. The slowest one decides how much a block may hold.',
+		blocksText: 'Each of these blocks does as much of one thing as fits into it under the rules of the next upgrade. The slowest one decides how much a block may hold.',
 		work: 'What the block does',
 		fullBlock: 'Check and store',
-		most: (gas) => `This device can follow blocks of up to about ${gas} million gas. Today they have 30 million.`,
+		most: (gas) => `This device can follow blocks of up to about ${gas} million gas. After the next upgrade they have 60 million.`,
 		note: 'The results stay on this page and are not sent anywhere.',
 		copy: 'Copy results',
 		cannotCopy: 'Cannot copy, select the text below'
