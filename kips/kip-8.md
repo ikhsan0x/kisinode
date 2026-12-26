@@ -30,6 +30,8 @@ viem, ethers, Foundry and Hardhat could read the chain and nothing more. Without
 
 **`kisi_getSessions`** tells number, root, end, limits, and what is left of each open session.
 
+**`eth_createAccessList`** always answers with an empty list and the gas of the call. Transactions here cannot carry such a list, and it would not save anything.
+
 **Reasons.** `eth_getProof` and `eth_sendRawTransaction` do not exist, and the error says what to use instead: the tree of the state is another one, and signatures of Ethereum do not count here.
 
 **Work.** Everything counts towards the same share of working time that every visitor has.

@@ -126,4 +126,22 @@ echo '[{"slot": 1, "contracts": true, "extended": true}]' > testnet/upgrades.jso
 kisinode run testnet --wallet mine.kisi --rpc 127.0.0.1:8545
 ```
 
+Foundry and Hardhat can test contracts on a copy of the public network, with everything that exists there. Inside of the copy, they can act as any account:
+
+```bash
+forge test --fork-url https://rpc.kevincode.space
+cast run 0x…                    # what happened inside of a transaction of the last 1,000 blocks
+```
+
+```ts
+// hardhat.config.ts
+chainDescriptors: { 5474: { name: 'Kisinode', hardforkHistory: { osaka: { blockNumber: 0 } } } },
+networks: {
+	kisinode: { type: 'http', chainId: 5474, url: 'https://rpc.kevincode.space' },
+	fork: { type: 'edr-simulated', chainId: 5474, hardfork: 'osaka', forking: { url: 'https://rpc.kevincode.space' } }
+}
+```
+
+The copy runs in their own EVM. It uses the gas prices of Ethereum, and does not know the functions `0x4b01` to `0x4b03`. Neither of them can deploy to the real network, because they sign with ECDSA. Use the wallet or `kisinode contract deploy`.
+
 Free coins for the public network come from the [faucet](https://faucet.kevincode.space). What happened to a transaction, with all inner calls, is on [KisiScan](https://kisiscan.kevincode.space).
