@@ -53,7 +53,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 # Needs wasm-bindgen-cli 0.2.130, and CHROMEDRIVER with the path of the native program
-WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=120 cargo test -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
+WASM_BINDGEN_USE_DEDICATED_WORKER=1 WASM_BINDGEN_TEST_TIMEOUT=300 cargo test -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
 cargo audit
 cd web && bun install && bun run wasm && bun run check && bun run test && bun run build
 cd sdk && bun install && bun run build && bun run check

@@ -53,18 +53,13 @@ jobs:
       - name: Test on wasm32, in Chrome
         run: |
           export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
-          set -o pipefail
-          # Now and then the runner asks for results before its page has loaded, and gives up.
-          # That says nothing about the tests, so only then they start again
-          for attempt in 1 2 3; do
-            if cargo test --locked -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown 2>&1 | tee test.log; then exit 0; fi
-            grep -q 'missing field `chunk`' test.log || exit 1
-          done
-          exit 1
+          cargo test --locked -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
         env:
-          WASM_BINDGEN_USE_BROWSER: 1
-          # Seconds for all tests of one file. The simulations take about 20
-          WASM_BINDGEN_TEST_TIMEOUT: 120
+          # Like the node of the website. In the page itself, tests that take longer than a
+          # minute would keep it from answering, and the runner gives up
+          WASM_BINDGEN_USE_DEDICATED_WORKER: 1
+          # Seconds for all tests of one file
+          WASM_BINDGEN_TEST_TIMEOUT: 300
       - run: bun install --frozen-lockfile
         working-directory: web
       - run: bun run wasm
