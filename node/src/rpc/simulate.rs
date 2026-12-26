@@ -48,7 +48,7 @@ pub fn simulate(node: &Node, params: &Params<'_>) -> Reply {
             sandbox.change(account, &change)?;
         }
         if index > 0 {
-            (height, time) = (height + 1, time + slot_seconds);
+            (height, time) = (height.saturating_add(1), time.saturating_add(slot_seconds));
         }
         let wanted = changes.block_override_in("blockOverrides")?;
         let moved = (wanted.height.unwrap_or(height), wanted.time.unwrap_or(time));

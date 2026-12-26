@@ -154,7 +154,7 @@ fn strangers_cannot_harm_the_node() {
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(message.contains("quantum"), "{message}");
     // ethers looks for these words, and then tries another way
-    let unknown = ask(url, "eth_newFilter", json!([{}]));
+    let unknown = ask(url, "eth_newThing", json!([{}]));
     assert_eq!(unknown["error"]["code"], -32_601);
     let message = unknown["error"]["message"].as_str().unwrap();
     assert!(message.contains("does not exist"));
@@ -183,6 +183,10 @@ fn strangers_cannot_harm_the_node() {
         json!({"fromBlock": "0x5", "toBlock": "0x1"}),
         json!({"fromBlock": "0x0", "toBlock": "0xffffffffffffffff", "topics": [[], null]}),
         json!({"topics": "0x"}),
+        json!({"blockStateCalls": [{"calls": [{}, {"to": alice, "value": "0x1"}]}, {}]}),
+        json!({"tracer": "callTracer", "tracerConfig": {"onlyTopCall": 5}}),
+        json!({ alice.clone(): {"code": "0x5b600056", "balance": "0x7", "state": {"0x0": "0x1"}} }),
+        json!({"number": "0xffffffffffffffff", "time": "0xffffffffffffffff"}),
     ];
     let methods = [
         "eth_getBalance",
@@ -200,6 +204,24 @@ fn strangers_cannot_harm_the_node() {
         "eth_getTransactionByBlockNumberAndIndex",
         "eth_getTransactionReceipt",
         "eth_getLogs",
+        "eth_newFilter",
+        "eth_newBlockFilter",
+        "eth_getFilterChanges",
+        "eth_getFilterLogs",
+        "eth_uninstallFilter",
+        "eth_subscribe",
+        "eth_createAccessList",
+        "eth_simulateV1",
+        "eth_getTransactionBySenderAndNonce",
+        "eth_getProof",
+        "debug_traceCall",
+        "debug_traceTransaction",
+        "debug_traceBlockByNumber",
+        "web3_sha3",
+        "txpool_status",
+        "kisi_getSessions",
+        "kisi_getRandomness",
+        "kisi_getRules",
         "kisi_prepareTransaction",
         "kisi_sendTransaction",
     ];
