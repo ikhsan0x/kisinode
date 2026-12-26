@@ -6,6 +6,7 @@
 
 mod address;
 mod claim;
+mod device;
 mod duties;
 pub mod explorer;
 pub mod genesis_file;
@@ -32,6 +33,7 @@ use kisi_core::{
 
 pub use address::{hex_address, parse_address};
 pub use claim::Duty;
+pub use device::Device;
 pub use mempool::{Pending, PoolError};
 pub use node::{Node, SubmitError};
 pub use recent::{Changes, OwnTransaction, RecentStore, mentions};

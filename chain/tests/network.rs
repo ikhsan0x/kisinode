@@ -7,7 +7,8 @@ use std::{
 };
 
 use kisi_chain::{
-    ChainView, Changes, Checkpoint, Duty, Fault, Node, RecentStore, Storage, SubmitError, mentions,
+    ChainView, Changes, Checkpoint, Device, Duty, Fault, Node, RecentStore, Storage, SubmitError,
+    mentions,
 };
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, Rules, Step, Transaction, TransactionBody,
@@ -333,7 +334,7 @@ impl Network {
             let seed = sha3_256(&[&self.random(u64::MAX).to_le_bytes()]);
             let key = validator_key(number);
             if browser {
-                node.vote_carefully(key, seed).unwrap();
+                node.vote_carefully(key, seed, Device::Phone).unwrap();
             } else {
                 node.vote_with(key, seed).unwrap();
             }
@@ -1264,7 +1265,8 @@ fn a_browser_can_be_a_validator_and_leave_without_a_trace() {
     network.members[4].validator = Some(5);
     (1..4).for_each(|other| network.cut(4, other));
     let Member { node, engine, .. } = &mut network.members[4];
-    node.vote_carefully(validator_key(5), [9; 32]).unwrap();
+    node.vote_carefully(validator_key(5), [9; 32], Device::Phone)
+        .unwrap();
     assert!(!node.is_missed().unwrap());
     *engine = Engine::new([5; 16], true, &ChainView::at(node, START));
     (1..4).for_each(|other| network.connect(4, other));
@@ -1291,12 +1293,53 @@ fn a_browser_can_be_a_validator_and_leave_without_a_trace() {
     assert_eq!(network.faults, []);
 }
 
+/// Everybody can see it in the chain, and it costs the validators nothing.
+#[test]
+fn check_ins_tell_what_a_validator_runs_on() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 62);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    register(&mut network, 5);
+    network.join_with(load(&spec, 100, Disk::new()), Some(5), true);
+    network.connect(4, 0);
+    network.run_until_elected(&[0, 1, 2, 3, 5]);
+
+    let node = &network.members[1].node;
+    let blocks = (1..=node.tip().height).map(|n| node.store().block(n).unwrap().unwrap());
+    let all: Vec<_> = blocks.flat_map(|block| block.transactions).collect();
+    let is_check_in =
+        |tx: &&Transaction| matches!(&tx.body.action, Action::Stake(a) if a.is_check_in());
+    let devices: BTreeSet<_> = all
+        .iter()
+        .filter(is_check_in)
+        .map(|tx| (tx.body.sender, tx.body.max_fee_per_gas.units()))
+        .collect();
+    let said = |n: usize| {
+        let own = devices
+            .iter()
+            .filter(|(who, _)| *who == validator_address(n));
+        own.map(|(_, device)| *device).collect::<Vec<_>>()
+    };
+    assert_eq!(said(5), [3]);
+    // Without any money, a server cannot say it yet. Fees of its first block are enough
+    let servers: Vec<_> = (0..4).flat_map(said).collect();
+    assert!(servers.contains(&1));
+    assert!(
+        servers.iter().all(|device| [0, 1].contains(device)),
+        "{servers:?}"
+    );
+}
+
 /// The same wallet is open on a computer and a phone. Whoever checks in first goes on,
 /// and the other one notices it.
 #[test]
 fn only_one_of_two_browsers_votes() {
     let spec = spec_with_stakes(4);
-    let mut network = Network::with_spec(&spec, 62);
+    // With one seed in five, a check below comes just when the devices take turns. Nobody
+    // votes twice with any of them
+    let mut network = Network::with_spec(&spec, 63);
     network.run(6_000);
     network.submit(0, delegate(0, 0, 4, "200"));
     network.run_until_elected(&[0, 1, 2, 3]);

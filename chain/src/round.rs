@@ -19,7 +19,7 @@ use kisi_core::{
 };
 use kisi_net::{ImportError, Message, NewProposal, Relevance};
 
-use crate::{Node, Storage, claim::Claim};
+use crate::{Device, Node, Storage, claim::Claim};
 
 /// The vote on the next block, as this node sees it.
 pub(crate) struct Round {
@@ -41,6 +41,7 @@ pub(crate) struct Signer {
     /// The slot in which this program started.
     pub since: Option<u64>,
     pub guard: Guard,
+    pub device: Device,
     /// Whether it does not check in anymore, see [`Node::leave`].
     pub leaving: bool,
     pub last_duty: u64,
@@ -175,7 +176,7 @@ impl<S: Storage> Node<S> {
     pub fn vote_with(&mut self, key: SecretKey, seed: [u8; 32]) -> Result<()> {
         // Not even after a restart, as long as it has never given a vote
         let listening = self.store().ballot()?.is_none();
-        self.begin_to_vote(key, seed, Guard::Listening(listening))
+        self.begin_to_vote(key, seed, Guard::Listening(listening), Device::Server)
     }
 
     pub(crate) fn begin_to_vote(
@@ -183,6 +184,7 @@ impl<S: Storage> Node<S> {
         key: SecretKey,
         seed: [u8; 32],
         guard: Guard,
+        device: Device,
     ) -> Result<()> {
         let signer = Signer {
             key,
@@ -190,6 +192,7 @@ impl<S: Storage> Node<S> {
             signed: 0,
             since: None,
             guard,
+            device,
             leaving: false,
             last_duty: 0,
         };

@@ -3,7 +3,7 @@ use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
 use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
-    ChainView, Checkpoint, Duty, Fault, Fee, Node, OwnTransaction, PoolError, Position,
+    ChainView, Checkpoint, Device, Duty, Fault, Fee, Node, OwnTransaction, PoolError, Position,
     RecentStore, Storage, SubmitError, Token, TokenTransfer, Witness,
     explorer::{BlockSummary, Explorer, gas_price, kind, paid_fee, receiver, signers},
     genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas,
@@ -560,15 +560,18 @@ impl WebNode {
     /// Makes this node a validator with the key of the wallet. From then on, no
     /// message may leave the device before the changes of the same step are on the
     /// disk. All peers have to connect again, because they only send votes to nodes
-    /// that have asked for them. Needs 48 random bytes.
+    /// that have asked for them. Needs 48 random bytes, and the number of the device from
+    /// kips/kip-9.md.
     #[wasm_bindgen(js_name = startValidator)]
     pub fn start_validator(
         &mut self,
         vault: &[u8],
         password: String,
+        device: u8,
         random: &[u8],
         unix: f64,
     ) -> Result<(), JsError> {
+        let device = Device::from_code(device).ok_or_else(|| fail("bad_input"))?;
         let (seed, id) = random.split_at_checked(32).unwrap_or_default();
         let (seed, id) = (exactly(seed)?, exactly(id)?);
         let phrase = wallet::open(vault, password)?;
@@ -576,7 +579,7 @@ impl WebNode {
         let key = ledger.public_key(self.address).map_err(storage_error)?;
         let key = self.account_with(&phrase, key.as_ref())?.into_key();
         self.node
-            .vote_carefully(key, seed)
+            .vote_carefully(key, seed, device)
             .map_err(|_| fail("damaged_votes"))?;
         self.ended = None;
         self.introduce_again(id, true, unix);

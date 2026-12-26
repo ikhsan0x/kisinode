@@ -14,7 +14,7 @@ use kisi_core::{
     crypto::{Hash, SecretKey},
 };
 
-use crate::{Fault, Node, Storage, round::Guard};
+use crate::{Device, Fault, Node, Storage, round::Guard};
 
 /// Enough for a check-in that arrives a period late.
 const MAX_SENT: usize = 4;
@@ -107,11 +107,11 @@ impl<S: Storage> Node<S> {
     /// Like [`Node::vote_with`], but safe even if other devices have the same key, or
     /// if this storage was empty a moment ago. Only votes after being elected because
     /// of a check-in from this device.
-    pub fn vote_carefully(&mut self, key: SecretKey, seed: [u8; 32]) -> Result<()> {
+    pub fn vote_carefully(&mut self, key: SecretKey, seed: [u8; 32], device: Device) -> Result<()> {
         let validator = Address::from_first_key(&key.public_key());
         self.claim.take_if(|claim| claim.validator != validator);
         self.claim.get_or_insert_with(|| Claim::new(validator));
-        self.begin_to_vote(key, seed, Guard::Claim)
+        self.begin_to_vote(key, seed, Guard::Claim, device)
     }
 
     /// Stops to check in, so that this validator is not elected again. It still has to

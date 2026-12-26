@@ -101,6 +101,11 @@ impl<S: Storage> Node<S> {
         let len = transaction_len(&action, Witness::of_account(first));
         let gas = required_gas(self.spec.rules_at(slot), &action, len);
         let chain_id = self.genesis().chain_id;
+        // Payments that are still waiting come first
+        let balance = self.account(sender)?.balance;
+        let balance = balance
+            .checked_sub(pending.reserved)
+            .unwrap_or(Amount::ZERO);
         let Some(signer) = &mut self.signer else {
             return Ok(());
         };
@@ -113,12 +118,18 @@ impl<S: Storage> Node<S> {
                 u64::from(u32::from_le_bytes([random[0], random[1], random[2], 0]))
             }
         };
+        let gas_limit = gas + slack;
+        let price = if is_check_in {
+            signer.device.as_price(gas_limit, balance)
+        } else {
+            Amount::ZERO
+        };
         let body = TransactionBody {
             chain_id,
             nonce: pending.next_nonce,
             sender,
-            gas_limit: gas + slack,
-            max_fee_per_gas: Amount::ZERO,
+            gas_limit,
+            max_fee_per_gas: price,
             max_tip_per_gas: Amount::ZERO,
             action,
         };

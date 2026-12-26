@@ -261,8 +261,10 @@ fn pays_enough_more(old: &Transaction, new: &Transaction) -> bool {
         let required = old.checked_mul(100 + MIN_FEE_BUMP);
         required.is_some_and(|required| new.checked_mul(100) >= Some(required))
     };
-    // Zero is at least 10% more than zero, but a free one must not go around forever
-    new.body.max_fee_per_gas > old.body.max_fee_per_gas
+    // Zero is at least 10% more than zero, but a free one must not go around forever. Its
+    // price only names a device
+    !new.body.action.is_free()
+        && new.body.max_fee_per_gas > old.body.max_fee_per_gas
         && enough(old.body.max_fee_per_gas, new.body.max_fee_per_gas)
         && enough(old.body.max_tip_per_gas, new.body.max_tip_per_gas)
 }

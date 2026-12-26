@@ -73,6 +73,8 @@ Validators send one transaction per period to check in, from the middle of the p
 
 Why not just record who has voted? The certificate is not a part of the block. Adding it would make every block up to 53 KB larger, and a list of names without signatures could be made up by the proposer.
 
+The highest price of a check-in names what the validator runs on: a server, a browser on a computer or a phone, or the app ([KIP-9](../kips/kip-9.md)). KisiScan and the wallet show that, and the share of hours with a check-in as the uptime.
+
 From the upgrade with [KIP-4](../kips/kip-4.md) on, a check-in also shows the last link of the secrets of that validator. They become the random numbers of the blocks that it builds later. The program does all of this by itself, and needs nothing but the wallet for it.
 
 Checking in also gives a quiet chain a few blocks per hour. So if there is no block for more than about one and a half hours, something is wrong.
