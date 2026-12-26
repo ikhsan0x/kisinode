@@ -7,7 +7,7 @@ use std::{
 };
 
 use kisi_chain::{
-    ChainView, Changes, Checkpoint, Device, Duty, Fault, Node, RecentStore, Storage, SubmitError,
+    ChainView, Checkpoint, Device, Duty, Fault, Node, RecentStore, Storage, SubmitError, Writes,
     mentions,
 };
 use kisi_core::{
@@ -173,20 +173,11 @@ fn transfer(sender: usize, nonce: u64, randomness: u8) -> Transaction {
     sender.sign(body, nonce == 0, &[randomness; 32])
 }
 
-/// Entries of a [`RecentStore`] that survive a crash.
+/// The log of a [`RecentStore`] that survives a crash.
 type Disk = BTreeMap<Vec<u8>, Vec<u8>>;
 
-fn write(disk: &mut Disk, changes: Changes) {
-    for (key, value) in changes {
-        match value {
-            Some(value) => disk.insert(key, value),
-            None => disk.remove(&key),
-        };
-    }
-}
-
 fn load(spec: &ChainSpec, max_blocks: usize, disk: Disk) -> Node<RecentStore> {
-    let store = RecentStore::load(account(1).address(), max_blocks, disk);
+    let store = RecentStore::load(account(1).address(), max_blocks, disk).unwrap();
     Node::with_store(spec.clone(), store).unwrap()
 }
 
@@ -216,7 +207,7 @@ struct Member {
 struct Batch {
     /// When it is on the disk.
     done: u64,
-    changes: Changes,
+    writes: Writes,
     output: Vec<Output>,
 }
 
@@ -373,18 +364,17 @@ impl Network {
         let delay = self.random(400);
         let member = &mut self.members[member];
         self.faults.extend(member.node.take_faults());
-        let changes = member.node.store_mut().take_changes();
-        if member.browser {
-            let last = member.unwritten.back().map_or(0, |batch| batch.done);
-            if !changes.is_empty() {
+        if let Some(writes) = member.node.store_mut().take_writes() {
+            if member.browser {
+                let last = member.unwritten.back().map_or(0, |batch| batch.done);
                 member.unwritten.push_back(Batch {
                     done: last.max(self.now + delay),
-                    changes,
+                    writes,
                     output: Vec::new(),
                 });
+            } else {
+                writes.apply(&mut member.disk);
             }
-        } else {
-            write(&mut member.disk, changes);
         }
         while !self.has_liars && member.compared < member.node.tip().height {
             member.compared += 1;
@@ -491,7 +481,7 @@ impl Network {
             && batch.done <= self.now
         {
             let batch = self.members[member].unwritten.pop_front().unwrap();
-            write(&mut self.members[member].disk, batch.changes);
+            batch.writes.apply(&mut self.members[member].disk);
             self.carry_out_now(member, batch.output);
         }
     }

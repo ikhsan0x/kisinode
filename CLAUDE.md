@@ -25,6 +25,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - A block is stored only if it is final. There are no branches, and nothing is ever undone.
 - Change rules of the public network only with an entry in `upgrades` of `web/static/network.json`, at a slot that lies far enough ahead to update every validator before.
 - The browser node writes each step to IndexedDB in one transaction and stops writing after the first failure. Never let it skip changes.
+- What it writes is a log, see `chain/src/journal.rs`. The format of its records and keys is stored in browsers. After changing it or the sweep, break each rule on purpose to see that the tests there notice, and run the `storage` part of `web/tests/browsers.js`.
 - Use Bun for everything in `web/`, never Node.js or npm. `wrangler dev` does not work in Bun, so `web/scripts/serve.ts` starts Cloudflare's runtime directly.
 - A passkey wallet is derived from the input `KISI-v1/passkey` in `web/src/lib/passkey.ts` and the tags in `core/src/wallet/passkey.rs`. Changing either one locks people out of their wallets.
 - The browser worker reports to the page only from its timer. Reporting for every message made catching up three times slower.

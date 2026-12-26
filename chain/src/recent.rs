@@ -12,10 +12,13 @@ use kisi_core::{
     state::{Entry, StateStore, StateUpdate},
 };
 
-use crate::{Storage, explorer::helpers, keeps_certificate, token::address_in};
-
-/// Entries to write, or to delete where the value is `None`.
-pub type Changes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+use crate::{
+    Storage, Writes,
+    explorer::helpers,
+    journal::{Entries, Journal},
+    keeps_certificate,
+    token::address_in,
+};
 
 /// First byte of every key. Part of the stored format.
 #[derive(Clone, Copy)]
@@ -86,12 +89,14 @@ impl Table {
 /// Keeps the current state, but only recent blocks. For browsers and phones.
 ///
 /// All data stays in memory, since a browser can only store it asynchronously.
-/// After every step, the caller writes [`RecentStore::take_changes`] to the disk
+/// After every step, the caller writes [`RecentStore::take_writes`] to the disk
 /// in a single transaction. A crash in between only loses the newest blocks. While
 /// the node votes, its messages have to wait until that is done.
 pub struct RecentStore {
-    entries: BTreeMap<Vec<u8>, Vec<u8>>,
-    changes: Changes,
+    pub(crate) entries: Entries,
+    /// Keys that were written or deleted since the last write.
+    changed: BTreeSet<Vec<u8>>,
+    pub(crate) journal: Journal,
     /// The user's address, whose transactions are kept forever.
     watched: Address,
     own_version: u64,
@@ -152,18 +157,25 @@ impl RecentStore {
     const MAX_BLOCK_BYTES: usize = 16_000_000;
 
     pub fn new(watched: Address, max_blocks: usize) -> Self {
-        Self::load(watched, max_blocks, [])
+        Self::with_entries(watched, max_blocks, (Entries::new(), Journal::default()))
     }
 
-    /// Continues from entries that were written earlier, in any order.
+    /// Continues from what was written earlier: records of the log, or entries of
+    /// an older version, in the order of their keys. Fails if they are damaged.
     pub fn load(
         watched: Address,
         max_blocks: usize,
-        entries: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>,
-    ) -> Self {
+        stored: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>,
+    ) -> Result<Self> {
+        Journal::open(stored).map(|opened| Self::with_entries(watched, max_blocks, opened))
+    }
+
+    fn with_entries(watched: Address, max_blocks: usize, opened: (Entries, Journal)) -> Self {
+        let (entries, journal) = opened;
         let mut store = Self {
-            entries: entries.into_iter().collect(),
-            changes: Changes::new(),
+            entries,
+            changed: BTreeSet::new(),
+            journal,
             watched,
             own_version: 0,
             blocks: 0,
@@ -177,9 +189,10 @@ impl RecentStore {
         store
     }
 
-    /// Everything that changed since the last call.
-    pub fn take_changes(&mut self) -> Changes {
-        std::mem::take(&mut self.changes)
+    /// What to write to the disk since the last call, if anything changed.
+    pub fn take_writes(&mut self) -> Option<Writes> {
+        let changed = std::mem::take(&mut self.changed);
+        self.journal.write(changed, &self.entries)
     }
 
     /// Grows whenever `own_transactions` or `kept_waiting` changes, which are slow
@@ -221,18 +234,23 @@ impl RecentStore {
         self.entries.range(vec![first]..vec![first + 1])
     }
 
-    fn put(&mut self, key: Vec<u8>, value: Vec<u8>) {
-        self.changes.insert(key.clone(), Some(value.clone()));
-        self.entries.insert(key, value);
+    pub(crate) fn put(&mut self, key: Vec<u8>, value: Vec<u8>) {
+        self.changed.insert(key.clone());
+        let len = key.len();
+        self.journal.live += len + value.len();
+        if let Some(old) = self.entries.insert(key, value) {
+            self.journal.live -= len + old.len();
+        }
     }
 
     /// Returns whether there was something to delete.
-    fn delete(&mut self, key: Vec<u8>) -> bool {
-        let existed = self.entries.remove(&key).is_some();
-        if existed {
-            self.changes.insert(key, None);
-        }
-        existed
+    pub(crate) fn delete(&mut self, key: Vec<u8>) -> bool {
+        let Some(old) = self.entries.remove(&key) else {
+            return false;
+        };
+        self.journal.live -= key.len() + old.len();
+        self.changed.insert(key);
+        true
     }
 
     /// Header of the block whose state this node has started from, if it has not checked

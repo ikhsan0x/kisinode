@@ -1,6 +1,6 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|validator|sessions|connect|desktop|landing]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [storage|contracts|stakes|validator|sessions|connect|desktop|landing]
 // The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -980,6 +980,125 @@ async function checkLanding(browser, site) {
 	}
 }
 
+/** Runs in a page of the site that has no node: how the chain is stored. With `change`,
+ * it first leaves the database the way an older version would have. */
+async function storedChain(change) {
+	const done = (request) =>
+		new Promise((resolve, reject) => {
+			request.onsuccess = () => resolve(request.result);
+			request.onerror = () => reject(request.error);
+		});
+	const db = await done(indexedDB.open('kisinode'));
+	const transaction = db.transaction(['chain', 'wallet'], 'readwrite');
+	const chain = transaction.objectStore('chain');
+	const wallet = transaction.objectStore('wallet');
+	const keys = (await done(chain.getAllKeys())).map((key) => new Uint8Array(key));
+	const values = await done(chain.getAll());
+	const found = {
+		old: keys.filter((key) => key[0] !== 255).length,
+		records: keys.filter((key) => key[0] === 255).length,
+		matched: (await done(wallet.get('owner'))) === (await done(wallet.get('journal')))
+	};
+	if (change) {
+		// The entries that the log adds up to, see chain/src/journal.rs
+		const entries = new Map();
+		keys.forEach((key, i) => {
+			if (key[0] !== 255) return entries.set(String(key), [key, values[i]]);
+			const record = values[i];
+			const view = new DataView(record.buffer, record.byteOffset);
+			let at = record[0] === 2 ? 17 : 1;
+			const number = () => view.getUint32((at += 4) - 4, true);
+			const bytes = () => {
+				const length = number();
+				return record.slice(at, (at += length));
+			};
+			for (let left = number(); left > 0; left--) {
+				const key = bytes();
+				if (record[at++]) entries.set(String(key), [key, bytes()]);
+				else entries.delete(String(key));
+			}
+		});
+		if (change === 'never had a log') {
+			chain.clear();
+			wallet.delete('journal');
+		} else {
+			// A record that would make the node start over, if it were still read
+			chain.put(new Uint8Array([9]), new Uint8Array([255, 255, 0, 0, 0, 0, 0, 0, 0]));
+		}
+		for (const [key, value] of entries.values()) chain.put(value, key);
+		wallet.put('an older version', 'owner');
+	}
+	await new Promise((resolve, reject) => {
+		transaction.oncomplete = resolve;
+		transaction.onabort = () => reject(transaction.error);
+	});
+	db.close();
+	return found;
+}
+
+/** The chain stays on the disk through crashes, and moves over from older versions. */
+async function checkStorage(site) {
+	cli('init', 'store', '--wallet', 'v0.kisi', '--slot-seconds', '1');
+	const genesis = JSON.parse(readFileSync(join(dir, 'store/genesis.json'), 'utf8'));
+	writeFileSync(join(dir, 'store.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const { api, url } = await startNode('store', []);
+	const network = { genesis, upgrades: [], nodes: [url], iceServers: [] };
+	const pay = (to) => cli('wallet', 'send', 'v0.kisi', to, '1', '--node', api);
+	const profile = join(dir, 'storage-profile');
+	const offline = { ...network, nodes: [] };
+	const disk = {
+		newContext: (options) =>
+			chromium.launchPersistentContext(profile, {
+				...options,
+				args: ['--disable-features=WebRtcHideLocalIpsWithMdns']
+			})
+	};
+	const reopen = async (rules) => Person.open(disk, site, 'Dewi', rules);
+	/** Looks at the database while no node has it, and may change it. */
+	const inspect = async (person, change) => {
+		await person.page.goto(`${site}/network.json`);
+		return person.page.evaluate(storedChain, change);
+	};
+
+	let dewi = await reopen(network);
+	await dewi.createWallet();
+	const { address } = dewi;
+	for (let balance = 1; balance <= 3; balance++) {
+		pay(address);
+		await dewi.balance(String(balance));
+		// The browser crashes while blocks go on arriving
+		await new Promise((resolve) => setTimeout(resolve, Math.random() * 2_000));
+		const context = dewi.page.context();
+		const closed = new Promise((resolve) => context.on('close', resolve));
+		const session = await context.newCDPSession(dewi.page);
+		session.send('Browser.crash').catch(() => {});
+		await closed;
+		dewi = await reopen(network);
+		await dewi.balance(String(balance));
+	}
+
+	let found = await inspect(dewi, 'never had a log');
+	assert.ok(found.records > 0 && found.old === 0 && found.matched, JSON.stringify(found));
+	await dewi.page.context().close();
+	// Nobody else is there, so it has to come from the disk
+	dewi = await reopen(offline);
+	await dewi.balance('3');
+	found = await inspect(dewi);
+	assert.ok(found.records > 0 && found.old === 0 && found.matched, JSON.stringify(found));
+	await dewi.page.context().close();
+	dewi = await reopen(network);
+	pay(address);
+	await dewi.balance('4');
+
+	await inspect(dewi, 'took over');
+	await dewi.page.context().close();
+	dewi = await reopen(offline);
+	await dewi.balance('4');
+	found = await inspect(dewi);
+	assert.ok(found.records > 0 && found.old === 0 && found.matched, JSON.stringify(found));
+	await dewi.page.context().close();
+}
+
 /** A validator that lives in a browser. Every block here needs its vote, so the chain
  * itself proves that it works. */
 async function checkValidator(browser, site) {
@@ -1632,6 +1751,7 @@ async function main() {
 	// Browsers hide local addresses behind names that need multicast to resolve
 	const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 	try {
+		if (process.argv[4] === 'storage') return await checkStorage(site);
 		if (process.argv[4] === 'contracts') return await checkContracts(browser, site);
 		if (process.argv[4] === 'stakes') return await checkStakes(browser, site);
 		if (process.argv[4] === 'validator') return await checkValidator(browser, site);
@@ -1718,6 +1838,8 @@ async function main() {
 		await second.getByRole('button', { name: 'Use this tab' }).click();
 		await second.getByTestId('balance').getByText('74.9987').waitFor();
 		await page.getByText('Kisinode is open in another tab').waitFor();
+		const stored = await second.evaluate(storedChain);
+		assert.ok(stored.records > 0 && stored.old === 0 && stored.matched, JSON.stringify(stored));
 		log('a second tab takes over properly');
 
 		await checkContracts(browser, site);
@@ -1739,6 +1861,9 @@ async function main() {
 
 		await checkSnapshot(browser);
 		log('devices that lack too much start with a snapshot');
+
+		await checkStorage(site);
+		log('the chain survives crashes and moves over from older versions');
 
 		await checkUpgrade(browser, site, genesis);
 		log('a page that missed an upgrade asks to be loaded again');

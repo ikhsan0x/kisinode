@@ -18,7 +18,7 @@ import init, {
 	signWish,
 	suggestWords
 } from '../wasm/kisi';
-import { Storage, type Entry, type StoredSession, type StoredWallet } from './storage';
+import { Storage, type StoredSession, type StoredWallet, type Writes } from './storage';
 import type {
 	Call,
 	Key,
@@ -91,12 +91,12 @@ function save(): Promise<void> {
 async function write(): Promise<void> {
 	try {
 		while (node && writable) {
-			const changes = node.takeChanges() as Entry[];
+			const writes = node.takeWrites() as Writes | undefined;
 			const output = held;
 			held = [];
-			if (changes.length > 0) await storage.writeChain(changes, careful);
+			if (writes) await storage.writeChain(writes, careful);
 			carryOut(output);
-			if (changes.length === 0) return;
+			if (!writes) return;
 		}
 	} catch (error) {
 		// Later changes would not fit to what is on the disk, so stop for good.

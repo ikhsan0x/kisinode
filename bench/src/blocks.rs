@@ -161,6 +161,8 @@ pub struct Blocks<S> {
     filled: Address,
     /// Whether the old rules are over.
     is_ready: bool,
+    /// Called after every measured block, for a caller that keeps the data elsewhere.
+    pub after_round: Box<dyn FnMut(&mut S)>,
 }
 
 impl<S: Storage> Blocks<S> {
@@ -207,11 +209,16 @@ impl<S: Storage> Blocks<S> {
             next_clear: 0,
             filled: Address::from_bytes([0; 20]),
             is_ready: false,
+            after_round: Box::new(|_| ()),
         };
         blocks.fill()?;
         ensure!(blocks.tip.slot < EXTENDED, "there were too many blocks");
         blocks.is_ready = true;
         Ok(blocks)
+    }
+
+    pub fn store_mut(&mut self) -> &mut S {
+        &mut self.store
     }
 
     fn next_slot(&self) -> u64 {
@@ -292,6 +299,7 @@ impl<S: Storage> Blocks<S> {
             self.nonce += count as u64;
             // Old states would pile up, which no real node does
             self.store.prune_state(self.tip.height)?;
+            (self.after_round)(&mut self.store);
 
             checks.push(check_ms);
             if best.as_ref().is_none_or(|best| check_ms < best.check_ms) {

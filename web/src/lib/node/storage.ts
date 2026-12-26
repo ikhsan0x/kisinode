@@ -2,17 +2,31 @@
 
 const NAME = 'kisinode';
 const VERSION = 1;
-/** Blocks and state, exactly as `RecentStore` in chain/src/recent.rs wants them. */
+/** Blocks and state, as a log in the format of chain/src/journal.rs. Older versions
+ * kept one record per entry there. */
 const CHAIN = 'chain';
 const WALLET = 'wallet';
 const WALLET_KEY = 'main';
 /** Names whoever may write the chain. */
 const OWNER_KEY = 'owner';
+/** The same, but written only by versions that keep the chain as a log. So it shows
+ * whether an older one had the chain in between. */
+const JOURNAL_KEY = 'journal';
+/** First byte of the keys of the log. */
+const RECORDS = IDBKeyRange.lowerBound(new Uint8Array([0xff]));
 const SESSIONS_KEY = 'sessions';
 /** Encrypts the seeds of sessions. Scripts can use it, but not read it. */
 const SEALING_KEY = 'session-key';
 
-export type Entry = [key: Uint8Array<ArrayBuffer>, value: Uint8Array<ArrayBuffer> | undefined];
+export type Entry = [key: Uint8Array<ArrayBuffer>, value: Uint8Array<ArrayBuffer>];
+
+/** What `takeWrites` of the node returns. Everything before the second key goes. */
+export type Writes = [records: Entry[], forgetBefore: Uint8Array<ArrayBuffer> | undefined];
+
+export function putWrites(store: IDBObjectStore, [records, forgetBefore]: Writes): void {
+	if (forgetBefore) store.delete(IDBKeyRange.upperBound(forgetBefore, true));
+	for (const [key, value] of records) store.put(value, key);
+}
 
 export interface StoredWallet {
 	address: string;
@@ -123,23 +137,34 @@ export class Storage {
 		return key;
 	}
 
-	/** Reads the chain and takes it over. Whoever had it before cannot write from then
-	 * on. So a tab that was asleep cannot vote anymore, see `writeChain`. */
+	/** Reads the chain, in the order of the keys, and takes it over. Whoever had it
+	 * before cannot write from then on. So a tab that was asleep cannot vote anymore,
+	 * see `writeChain`. */
 	async chain(): Promise<Entry[]> {
 		const transaction = this.db.transaction([CHAIN, WALLET], 'readwrite');
-		transaction.objectStore(WALLET).put(this.owner, OWNER_KEY);
+		const wallet = transaction.objectStore(WALLET);
 		const store = transaction.objectStore(CHAIN);
-		const [keys, values] = await Promise.all([
-			result(store.getAllKeys() as IDBRequest<ArrayBuffer[]>),
-			result(store.getAll() as IDBRequest<Uint8Array<ArrayBuffer>[]>),
-			done(transaction)
-		]);
-		return keys.map((key, i) => [new Uint8Array(key), values[i]]);
+		const owner = wallet.get(OWNER_KEY);
+		const journal = wallet.get(JOURNAL_KEY);
+		let keys: IDBRequest<IDBValidKey[]>;
+		let values: IDBRequest<Uint8Array<ArrayBuffer>[]>;
+		// Requests succeed in the order in which they were made
+		journal.onsuccess = () => {
+			// An older version had the chain and does not know the log, which is
+			// outdated now. Voting by an old ballot could cost the stake
+			if (owner.result !== journal.result) store.delete(RECORDS);
+			wallet.put(this.owner, OWNER_KEY);
+			wallet.put(this.owner, JOURNAL_KEY);
+			keys = store.getAllKeys();
+			values = store.getAll();
+		};
+		await done(transaction);
+		return (keys!.result as ArrayBuffer[]).map((key, i) => [new Uint8Array(key), values.result[i]]);
 	}
 
-	/** Writes all changes or none, so a crash never leaves half a block. `safely` waits
-	 * until they are really on the disk. */
-	async writeChain(changes: Entry[], safely: boolean): Promise<void> {
+	/** Writes all of one step or none, so a crash never leaves half a block. `safely`
+	 * waits until it is really on the disk. */
+	async writeChain(writes: Writes, safely: boolean): Promise<void> {
 		const transaction = this.db.transaction([CHAIN, WALLET], 'readwrite', {
 			durability: safely ? 'strict' : 'relaxed'
 		});
@@ -147,11 +172,7 @@ export class Storage {
 		owner.onsuccess = () => {
 			if (owner.result !== this.owner) transaction.abort();
 		};
-		const store = transaction.objectStore(CHAIN);
-		for (const [key, value] of changes) {
-			if (value) store.put(value, key);
-			else store.delete(key);
-		}
+		putWrites(transaction.objectStore(CHAIN), writes);
 		await done(transaction);
 	}
 

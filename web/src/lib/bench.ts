@@ -28,8 +28,12 @@ export interface BlockTimes {
 	growth_bytes: number;
 	result_bytes: number;
 	rounds: number;
-	/** Writing as many records of that size into IndexedDB. */
+	/** Writing what the node writes after such a block into IndexedDB, the median of
+	 * all rounds. */
 	disk_ms: number;
+	/** The most records and bytes that one round wrote. */
+	disk_records: number;
+	disk_bytes: number;
 }
 
 /** Mirrors `BLOCK_GAS` in bench/src/blocks.rs. */

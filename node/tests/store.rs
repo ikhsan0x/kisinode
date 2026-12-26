@@ -1,7 +1,7 @@
 //! Both storages have to keep exactly those parts of old states that somebody still
 //! needs. Compares them with a model that keeps everything.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kisi_chain::{ChainView, Node, RecentStore, Storage};
 use kisi_core::{
@@ -222,14 +222,25 @@ fn browsers_keep_what_snapshots_need() {
         // Counts what is on the disk, which has to agree with the memory
         let count = |store: &mut RecentStore| {
             let mut disk = disk.borrow_mut();
-            for (key, value) in store.take_changes() {
-                match value {
-                    Some(value) => disk.insert(key, value),
-                    None => disk.remove(&key),
-                };
+            if let Some(writes) = store.take_writes() {
+                writes.apply(&mut disk);
             }
             const VALUES: u8 = 3;
-            disk.keys().filter(|key| key[0] == VALUES).count()
+            let mut values = BTreeSet::new();
+            for record in disk.values() {
+                let changes: BTreeMap<Vec<u8>, Option<Vec<u8>>> =
+                    borsh::from_slice(&record[1..]).unwrap();
+                for (key, value) in changes {
+                    if key[0] != VALUES {
+                        continue;
+                    }
+                    match value {
+                        Some(_) => values.insert(key),
+                        None => values.remove(&key),
+                    };
+                }
+            }
+            values.len()
         };
         check(&mut store, count, seed);
     }

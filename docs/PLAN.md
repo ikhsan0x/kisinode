@@ -73,7 +73,7 @@ Notes:
 - The API of `webrtc` is not stable, so only the code for connections may use it. The protocol (`net/`) does not know how messages are sent: browsers use `RTCPeerConnection`, servers use WebSockets, and Android uses this crate.
 - `webrtc` limits messages to 64 KB by default. Both sides set 256 KB, and the crate `rtc` is pinned to the same version.
 - `revm` is used **without any features** on every target, so that native and WASM run the same code.
-- IndexedDB is asynchronous, but `core/` is not. Nodes in browsers work in memory, and write the changes of every step in one transaction. If the browser refuses to write, the node stops storing until it is opened again, so that the disk never holds half a step.
+- IndexedDB is asynchronous, but `core/` is not. Nodes in browsers work in memory, and write the changes of every step in one transaction, packed into one record of a log (`chain/src/journal.rs`). Opening the page applies the records in order. Once the log is more than twice as large as the store, every step also copies a part of it to the end, until everything older can go. If the browser refuses to write, the node stops storing until it is opened again, so that the disk never holds half a step.
 
 ### Why ML-DSA-44
 

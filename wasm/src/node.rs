@@ -27,7 +27,7 @@ use wasm_bindgen::prelude::*;
 
 mod sessions;
 
-use crate::{exactly, fail, wallet};
+use crate::{exactly, fail, wallet, writes_to_js};
 use sessions::SessionKeys;
 pub(crate) use sessions::{Permissions, read_calls as action_of_calls};
 
@@ -51,7 +51,7 @@ const MAX_ROTATIONS: u32 = 32;
 /// A node with its own copy of the state, which checks every block itself.
 ///
 /// The page owns the connections and the disk. After each step it sends the
-/// returned messages and stores [`WebNode::take_changes`] in one transaction.
+/// returned messages and stores [`WebNode::take_writes`] in one transaction.
 /// Times are in milliseconds: `now` from a clock that never jumps, `unix` since
 /// 1970.
 #[wasm_bindgen]
@@ -484,8 +484,9 @@ struct Place<'a> {
 
 #[wasm_bindgen]
 impl WebNode {
-    /// Continues from stored entries, given as an array of `[key, value]`. Fails
-    /// with `damaged` if they are unusable, and the page has to start over.
+    /// Continues from what is on the disk, given as an array of `[key, value]` in
+    /// the order of the keys, see [`RecentStore::load`]. Fails with `damaged` if it
+    /// is unusable, and the page has to start over.
     /// `genesis` and `upgrades` are the parts of `network.json` with these names.
     /// Needs 16 random bytes.
     #[wasm_bindgen(constructor)]
@@ -493,7 +494,7 @@ impl WebNode {
         genesis: &str,
         upgrades: &str,
         address: &str,
-        entries: Vec<Array>,
+        stored: Vec<Array>,
         random: &[u8],
     ) -> Result<Self, JsError> {
         let spec = genesis_file::parse(genesis)
@@ -506,10 +507,12 @@ impl WebNode {
             .map_err(|_| fail("bad_genesis"))?;
         let address = wallet::parse_address(address)?;
         let bytes = |value: JsValue| Uint8Array::from(value).to_vec();
-        let entries = entries
+        // Copied one by one, so that a large log is not in memory twice
+        let stored = stored
             .into_iter()
             .map(|entry| (bytes(entry.get(0)), bytes(entry.get(1))));
-        let store = RecentStore::load(address, RecentStore::MAX_BLOCKS, entries);
+        let store = RecentStore::load(address, RecentStore::MAX_BLOCKS, stored)
+            .map_err(|_| fail("damaged"))?;
         let mut node = Node::with_store(spec, store).map_err(|_| fail("damaged"))?;
         send_again(&mut node)?;
         let base = base_of(&node).map_err(storage_error)?;
@@ -609,16 +612,11 @@ impl WebNode {
         Ok(self.node.duty().map_err(storage_error)?.is_some())
     }
 
-    /// Everything to write since the last call, as an array of `[key, value]`. A
-    /// missing value deletes the key.
-    #[wasm_bindgen(js_name = takeChanges)]
-    pub fn take_changes(&mut self) -> Array {
-        let changes = self.node.store_mut().take_changes();
-        let entries = changes.into_iter().map(|(key, value)| {
-            let value = value.map_or(JsValue::UNDEFINED, |value| bytes_to_js(&value));
-            Array::of2(&bytes_to_js(&key), &value)
-        });
-        entries.collect()
+    /// Everything to write since the last call, as `[records, forgetBefore]`, or
+    /// nothing if nothing has changed.
+    #[wasm_bindgen(js_name = takeWrites)]
+    pub fn take_writes(&mut self) -> Option<Array> {
+        self.node.store_mut().take_writes().map(writes_to_js)
     }
 
     /// The following four return what to do as an array of `[peer, message]`. If

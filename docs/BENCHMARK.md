@@ -172,7 +172,7 @@ December 25, 2026. `kisinode speed` and the page `/bench` run the same 31 kinds 
 
 - Server: Intel Xeon 2.30 GHz with SHA extensions, SQLite. The slow ones got a fixed share of its time (`cpu.cfs_quota_us`). Chromium 159 ran on the same machine.
 - **The validator at Northflank** has 0.1 vCPU. Two of these blocks were tried there through `eth_call`: Keccak-256 takes 2.8 seconds and BLAKE2 3.2. So it already votes too late for the worst blocks of today. The other three validators go on without it.
-- **In a browser, the disk is the slowest part.** Every changed slot rewrites about four records in IndexedDB. Writing one record per block instead would make this 10 to 50 times faster. That is an idea for later.
+- **In a browser, the disk is the slowest part.** Every changed slot rewrites about four records in IndexedDB. Writing one record per block instead would make this 10 to 50 times faster. The node does this now, see [One record per step](#one-record-per-step). The times here are from before.
 - Time grows evenly with the gas.
 
 ### What really limits the network: data that everybody keeps
@@ -250,6 +250,24 @@ The same blocks after 110 blocks with 15 million gas each, when the database hol
 - A quiet network does not notice: 38 transfers take 22 ms in an almost empty database.
 - The disk of this server confirms writes faster than a phone does, so the times for votes only compare the three ways. Safari and Firefox were not measured.
 - One record per block needs a cleanup from time to time, which writes everything once more. That took 460 ms for 126 MB in IndexedDB.
+
+### One record per step
+
+December 26, 2026, same server and browser. The node now writes each step as one record of a log (`chain/src/journal.rs`). Measured with the recorded blocks from above and the Rust store in WASM, from packing the changes until the transaction is done. The database holds 1 million entries, 127 MB as records. 4 cores, other programs were running.
+
+| | One record per entry, before | One record per step |
+|---|---|---|
+| Block with 60 million gas, median (slowest) | 2,670 ms | **35 ms** (44) |
+| The same, safely on the disk | | 37 ms (41) |
+| Block with 15 million gas | 1,510 ms | 18 ms (23) |
+| 38 transfers, plus what is deleted | 890 ms | 9 ms (14) |
+| Opening, until the Rust store is ready | more than 6,300 ms | **0.7 s**, 0.9 s with a swept log |
+| A step of a sweep, slowest | | 64 ms |
+
+- A sweep over the whole store took 19 steps with blocks of 60 million gas and 126 with transfers. It goes on after the page is loaded again.
+- Opening such a database needed 184 MB of WASM memory, and the whole tab 470 MB at most.
+- Moving over from the old format happens once. With 1 million entries it took 9 s to read and 11 s to write, and the tab needed 2 GB. The chain of the test network is far smaller. The first opening after it took 2.7 s, because the database had just deleted a million entries.
+- `/bench` now writes what the node writes after each block, with its deletions and sweeps, so its `disk_ms` is not comparable with the tables above. Phones have not been measured again.
 
 ## Conclusions so far
 

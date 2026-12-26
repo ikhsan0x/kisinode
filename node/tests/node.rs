@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
-use kisi_chain::{Changes, PoolError, RecentStore, Storage, SubmitError, genesis_file};
+use kisi_chain::{PoolError, RecentStore, Storage, SubmitError, genesis_file};
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, Rules, Transaction, TransactionBody,
     TransactionError, Upgrade,
@@ -205,14 +205,19 @@ fn an_older_database_learns_to_store_results() {
     assert_eq!(follower.tip(), node.tip());
 }
 
-/// Applies changes the way a browser does, to a disk that outlives the node.
-fn save(disk: &mut BTreeMap<Vec<u8>, Vec<u8>>, changes: Changes) {
-    for (key, value) in changes {
-        match value {
-            Some(value) => disk.insert(key, value),
-            None => disk.remove(&key),
-        };
+/// The entries that the records of a browser's log add up to.
+fn replay(disk: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    let mut entries = BTreeMap::new();
+    for record in disk.values() {
+        let changes: BTreeMap<Vec<u8>, Option<Vec<u8>>> = borsh::from_slice(&record[1..]).unwrap();
+        for (key, value) in changes {
+            match value {
+                Some(value) => entries.insert(key, value),
+                None => entries.remove(&key),
+            };
+        }
     }
+    entries
 }
 
 #[test]
@@ -224,16 +229,16 @@ fn a_browser_continues_from_what_it_has_saved() {
     let mut disk = BTreeMap::new();
     for height in 1..=40 {
         // Closes the tab after every single block
-        let store = RecentStore::load(me, KEPT, disk.clone());
+        let store = RecentStore::load(me, KEPT, disk.clone()).unwrap();
         let mut browser = kisi_chain::Node::with_store(spec(), store).unwrap();
         assert_eq!(browser.tip().height, height - 1);
         let block = server.store().block(height).unwrap().unwrap();
         browser.import(&block, None).unwrap();
         browser.store_mut().prune_state(height).unwrap();
-        save(&mut disk, browser.store_mut().take_changes());
-        assert_eq!(browser.store_mut().take_changes(), Changes::new());
+        browser.store_mut().take_writes().unwrap().apply(&mut disk);
+        assert_eq!(browser.store_mut().take_writes(), None);
     }
-    let store = RecentStore::load(me, KEPT, disk.clone());
+    let store = RecentStore::load(me, KEPT, disk.clone()).unwrap();
     let browser = kisi_chain::Node::with_store(spec(), store).unwrap();
     assert_eq!(browser.tip(), server.tip());
     assert_eq!(browser.store().first_block().unwrap(), 33);
@@ -243,16 +248,17 @@ fn a_browser_continues_from_what_it_has_saved() {
     let heights: Vec<u64> = own.iter().map(|tx| tx.height).collect();
     assert_eq!(heights, (1..=40).rev().collect::<Vec<_>>());
     // Blocks, transactions and the tree nodes and values of a single version
-    assert!(disk.len() < 80, "{} entries", disk.len());
+    let mut entries = replay(&disk);
+    assert!(entries.len() < 80, "{} entries", entries.len());
 
     // Another network or damaged data must not go unnoticed
     let mut other = genesis();
     other.start_time += 1;
     let other = ChainSpec::new(other, vec![]).unwrap();
-    let load = |disk| RecentStore::load(me, KEPT, disk);
-    assert!(kisi_chain::Node::with_store(other, load(disk.clone())).is_err());
-    disk.retain(|key, _| key[0] != 2);
-    assert!(kisi_chain::Node::with_store(spec(), load(disk)).is_err());
+    let load = |disk| RecentStore::load(me, KEPT, disk).unwrap();
+    assert!(kisi_chain::Node::with_store(other, load(disk)).is_err());
+    entries.retain(|key, _| key[0] != 2);
+    assert!(kisi_chain::Node::with_store(spec(), load(entries)).is_err());
 }
 
 #[test]

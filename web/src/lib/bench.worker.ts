@@ -1,4 +1,5 @@
 import type { BenchEvent, BenchRequest, BlockTimes } from './bench';
+import { putWrites, type Writes } from './node/storage';
 import init, { BlockBench, benchCaseCount, runBenchCase } from './wasm/kisi';
 
 /** Less than a full block, so that slow phones are done in a few minutes. The time grows
@@ -21,10 +22,16 @@ addEventListener('message', async ({ data }: MessageEvent<BenchRequest>) => {
 		const blocks = new BlockBench();
 		const disk = await openDisk();
 		try {
+			// The chain of the setup, so that the database is not empty
+			await disk.writeAll(blocks);
 			for (let index = 0; index < total - cases; index++) {
 				send({ type: 'running', index: cases + index, total });
 				const block = JSON.parse(blocks.run(index, GAS, data.budgetMs / 4)) as BlockTimes;
-				block.disk_ms = await disk.write(block.state_entries, block.state_bytes);
+				const rounds = await disk.writeAll(blocks);
+				const times = rounds.map((round) => round.ms).sort((a, b) => a - b);
+				block.disk_ms = times[times.length >> 1];
+				block.disk_records = Math.max(...rounds.map((round) => round.records));
+				block.disk_bytes = Math.max(...rounds.map((round) => round.bytes));
 				send({ type: 'block', block });
 			}
 		} finally {
@@ -38,31 +45,36 @@ addEventListener('message', async ({ data }: MessageEvent<BenchRequest>) => {
 
 /** A database of its own, which has nothing to do with the one of the node. */
 async function openDisk() {
+	// A run that was cut off may have left its data behind
+	indexedDB.deleteDatabase(DATABASE);
 	const opening = indexedDB.open(DATABASE, 1);
-	opening.onupgradeneeded = () => opening.result.createObjectStore('entries');
+	opening.onupgradeneeded = () => opening.result.createObjectStore('chain');
 	const database = await new Promise<IDBDatabase>((resolve, reject) => {
 		opening.onsuccess = () => resolve(opening.result);
 		opening.onerror = () => reject(opening.error);
 	});
-	let next = 0;
 	return {
-		/** Milliseconds until so many records are on the disk, in one transaction. */
-		async write(entries: number, bytes: number): Promise<number> {
-			const value = new Uint8Array(Math.max(1, Math.round(bytes / entries) - 32));
-			const before = performance.now();
-			const transaction = database.transaction('entries', 'readwrite', { durability: 'relaxed' });
-			const store = transaction.objectStore('entries');
-			for (let i = 0; i < entries; i++) {
-				// Keys in no order, like the hashes of a real node
-				const key = crypto.getRandomValues(new Uint8Array(32));
-				new DataView(key.buffer).setUint32(28, next++);
-				store.put(value, key);
+		/** Writes what the node would have written, each step in a transaction of its own,
+		 * and says how long each one took. */
+		async writeAll(blocks: BlockBench) {
+			const rounds: { ms: number; records: number; bytes: number }[] = [];
+			for (;;) {
+				const before = performance.now();
+				const taken = blocks.takeWrites() as [...Writes, packingMs: number] | undefined;
+				if (!taken) return rounds;
+				const [records, forgetBefore, packingMs] = taken;
+				const transaction = database.transaction('chain', 'readwrite', { durability: 'relaxed' });
+				putWrites(transaction.objectStore('chain'), [records, forgetBefore]);
+				await new Promise<void>((resolve, reject) => {
+					transaction.oncomplete = () => resolve();
+					transaction.onabort = () => reject(transaction.error);
+				});
+				rounds.push({
+					ms: performance.now() - before + packingMs,
+					records: records.length,
+					bytes: records.reduce((sum, [, value]) => sum + value.length, 0)
+				});
 			}
-			await new Promise<void>((resolve, reject) => {
-				transaction.oncomplete = () => resolve();
-				transaction.onabort = () => reject(transaction.error);
-			});
-			return performance.now() - before;
 		},
 		close() {
 			database.close();
