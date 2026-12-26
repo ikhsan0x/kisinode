@@ -23,18 +23,16 @@ const TRANSFER: [u8; 4] = [0xa9, 0x05, 0x9c, 0xbb];
 const TRANSFER_FROM: [u8; 4] = [0x23, 0xb8, 0x72, 0xdd];
 const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
 const INCREASE_ALLOWANCE: [u8; 4] = [0x39, 0x50, 0x93, 0x51];
-const SET_APPROVAL_FOR_ALL: [u8; 4] = [0xa2, 0x2c, 0xb4, 0x65];
 
 /// A contract that a session may call.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct Target {
     pub contract: Address,
-    /// The first four bytes of the input. All functions if there are none, except for
-    /// those that let others move tokens.
+    /// What it may call, by the first four bytes of the input. Nobody could list all
+    /// functions that are dangerous, so there is no way to allow the rest.
     pub functions: Vec<[u8; 4]>,
     /// Most tokens that the session can send or allow others to take, in their
-    /// smallest unit and as a big-endian number. Without it, functions that do so have
-    /// to be named above.
+    /// smallest unit and as a big-endian number. No limit without it.
     pub tokens: Option<Hash>,
 }
 
@@ -210,34 +208,26 @@ impl Session {
         if step.input.is_empty() && self.payments {
             return Ok(());
         }
-        let function = step.input.first_chunk::<4>();
-        let named = |target: &Target| function.is_some_and(|f| target.functions.contains(f));
+        let function = step.input.first_chunk().ok_or(SessionError::NotAllowed)?;
         let mut targets = self.targets.iter_mut();
-        let target = targets.find(|target| {
-            target.contract == step.to && (target.functions.is_empty() || named(target))
-        });
+        let target = targets
+            .find(|target| target.contract == step.to && target.functions.contains(function));
         let target = target.ok_or(SessionError::NotAllowed)?;
 
         // Which argument says how many tokens
-        let place = match function {
-            Some(&TRANSFER | &APPROVE | &INCREASE_ALLOWANCE) => 1,
-            Some(&TRANSFER_FROM) => 2,
-            Some(&SET_APPROVAL_FOR_ALL) if !named(target) => return Err(SessionError::NotAllowed),
+        let place = match *function {
+            TRANSFER | APPROVE | INCREASE_ALLOWANCE => 1,
+            TRANSFER_FROM => 2,
             _ => return Ok(()),
         };
-        let is_named = named(target);
-        match &mut target.tokens {
-            Some(tokens) => {
-                let from = 4 + 32 * place;
-                let amount = step.input.get(from..from + 32);
-                let amount = U256::from_be_slice(amount.ok_or(SessionError::NotAllowed)?);
-                let left = U256::from_be_bytes(*tokens).checked_sub(amount);
-                *tokens = left.ok_or(SessionError::LimitReached)?.to_be_bytes();
-                Ok(())
-            }
-            None if is_named => Ok(()),
-            None => Err(SessionError::NotAllowed),
+        if let Some(tokens) = &mut target.tokens {
+            let from = 4 + 32 * place;
+            let amount = step.input.get(from..from + 32);
+            let amount = U256::from_be_slice(amount.ok_or(SessionError::NotAllowed)?);
+            let left = U256::from_be_bytes(*tokens).checked_sub(amount);
+            *tokens = left.ok_or(SessionError::LimitReached)?.to_be_bytes();
         }
+        Ok(())
     }
 }
 
@@ -345,11 +335,18 @@ mod tests {
         let zero = Amount::ZERO;
         let refused = Err(SessionError::NotAllowed);
         let play = [1, 2, 3, 4];
-        let mut any = session(false, vec![target(&[], None)]);
-        assert_eq!(any.spend(zero, &[step(TOKEN, Some(play), &[])]), Ok(()));
-        assert_eq!(any.spend(zero, &[step(TOKEN, None, &[])]), Ok(()));
-        assert_eq!(any.spend(zero, &[step(OTHER, Some(play), &[])]), refused);
-        assert_eq!(any.spend(zero, &[step(OTHER, None, &[])]), refused);
+        // A contract without functions allows nothing
+        let mut none = session(false, vec![target(&[], Some(9))]);
+        for function in [play, TRANSFER] {
+            let call = step(TOKEN, Some(function), &[9, 5]);
+            assert_eq!(none.spend(zero, &[call]), refused);
+        }
+        assert_eq!(none.spend(zero, &[step(TOKEN, None, &[])]), refused);
+
+        let mut quiet = session(false, vec![target(&[play], None)]);
+        assert_eq!(quiet.spend(zero, &[step(TOKEN, Some(play), &[])]), Ok(()));
+        assert_eq!(quiet.spend(zero, &[step(OTHER, Some(play), &[])]), refused);
+        assert_eq!(quiet.spend(zero, &[step(TOKEN, None, &[])]), refused);
 
         let mut one = session(true, vec![target(&[play], None)]);
         assert_eq!(one.spend(zero, &[step(TOKEN, Some(play), &[])]), Ok(()));
@@ -367,33 +364,27 @@ mod tests {
     }
 
     #[test]
-    fn tokens_move_only_with_a_limit_or_by_name() {
+    fn tokens_count_against_their_limit() {
         let zero = Amount::ZERO;
-        let refused = Err(SessionError::NotAllowed);
         let moves = [
             step(TOKEN, Some(TRANSFER), &[9, 5]),
             step(TOKEN, Some(APPROVE), &[9, 5]),
             step(TOKEN, Some(INCREASE_ALLOWANCE), &[9, 5]),
             step(TOKEN, Some(TRANSFER_FROM), &[9, 9, 5]),
         ];
-        let all = step(TOKEN, Some(SET_APPROVAL_FOR_ALL), &[9, 1]);
-        for step in moves.iter().chain([&all]) {
-            let mut any = session(true, vec![target(&[], None)]);
-            assert_eq!(any.spend(zero, std::slice::from_ref(step)), refused);
-            let function = *step.input.first_chunk().unwrap();
-            let mut named = session(true, vec![target(&[function], None)]);
-            assert_eq!(named.spend(zero, std::slice::from_ref(step)), Ok(()));
-        }
-        let mut limited = session(true, vec![target(&[], Some(19))]);
+        let names = [TRANSFER, APPROVE, INCREASE_ALLOWANCE, TRANSFER_FROM];
+        let mut free = session(true, vec![target(&names, None)]);
+        assert_eq!(free.spend(zero, &moves), Ok(()));
+        let mut limited = session(true, vec![target(&names, Some(19))]);
         for step in &moves[..3] {
             assert_eq!(limited.spend(zero, std::slice::from_ref(step)), Ok(()));
         }
         let reached = Err(SessionError::LimitReached);
         assert_eq!(limited.spend(zero, &moves[3..]), reached);
-        assert_eq!(limited.spend(zero, &[all]), refused);
         // Without an amount, nobody knows how much it is
         let mut cut = moves[0].clone();
         cut.input.truncate(67);
+        let refused = Err(SessionError::NotAllowed);
         assert_eq!(limited.spend(zero, &[cut]), refused);
     }
 
