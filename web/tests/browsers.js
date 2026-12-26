@@ -1,6 +1,6 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|validator|landing]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|validator|sessions|landing]
 // The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -1105,6 +1105,97 @@ async function checkValidator(browser, site) {
 	await page.context().close();
 }
 
+/** Signs once, and then pays without the password as long as the limits allow it. */
+async function checkSessions(browser, site) {
+	cli('init', 'small', '--wallet', 'v0.kisi', '--slot-seconds', '2');
+	const genesis = JSON.parse(readFileSync(join(dir, 'small/genesis.json'), 'utf8'));
+	const rules = { ...genesis.rules, gas_limit: 60_000_000 };
+	const upgrades = [{ slot: 1, contracts: true, extended: true, rules }];
+	writeFileSync(join(dir, 'small/upgrades.json'), JSON.stringify(upgrades));
+	writeFileSync(join(dir, 'small.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const { api, url } = await startNode('small', []);
+	const network = { genesis, upgrades, nodes: [url], iceServers: [] };
+	const joko = await Person.open(browser, site, 'Joko', network);
+	await joko.createWallet();
+	const pay = (to, amount) => cli('wallet', 'send', 'v0.kisi', to, amount, '--node', api);
+	pay(joko.address, '100');
+	await joko.balance('100');
+	const { page } = joko;
+	const main = page.locator('main');
+	const dialog = page.getByRole('dialog');
+	const unlock = async (submit) => {
+		await dialog.getByLabel('Password').fill(PASSWORD);
+		await dialog.getByRole('button', { name: submit }).click();
+		await dialog.waitFor({ state: 'detached' });
+	};
+
+	await joko.open('settings/sessions');
+	await page.getByText('There is no open session.').waitFor();
+	await joko.button('Start a session').click();
+	await joko.picture('sessions-new');
+	await joko.button('Review').click();
+	await dialog.getByText('Anybody').waitFor();
+	await joko.picture('sessions-review');
+	await unlock('Start now');
+	await main.getByText('Your session').waitFor();
+	await main.getByText('10 KISI').waitFor();
+	await joko.picture('sessions');
+
+	// Somebody who has an account already, or the first payment would cost more
+	const receiver = /kisi\w{33}/.exec(cli('wallet', 'show', 'v0.kisi', '--node', api))[0];
+	const send = async (amount, to) => {
+		await joko.open('send');
+		await page.getByLabel('To', { exact: true }).fill(to);
+		for (const key of amount) await joko.button(key).click();
+		await joko.button('Review').click();
+		await joko.button('Send now').waitFor();
+	};
+	for (const amount of ['1', '2']) {
+		await send(amount, receiver);
+		assert.equal(await dialog.getByLabel('Password').count(), 0);
+		await dialog.getByText('No password needed.').waitFor();
+		await joko.picture('sessions-send');
+		await joko.button('Send now').click();
+		await joko.included();
+	}
+	await page.getByText('One-time key of a session').waitFor();
+	await joko.picture('sessions-transaction');
+	const facts = await main.innerText();
+	const [, used] = /Gas used\s+([\d,.]+) of/.exec(facts);
+	assert.equal(used.replace(/\D/g, ''), '186600');
+
+	// More than the session may spend
+	await send('9', receiver);
+	assert.equal(await dialog.getByLabel('Password').count(), 1);
+	// A key that has signed something else already must not sign again
+	await page.evaluate(async () => {
+		const done = (request) =>
+			new Promise((resolve, reject) => {
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
+			});
+		const db = await done(indexedDB.open('kisinode'));
+		const store = db.transaction('wallet', 'readwrite').objectStore('wallet');
+		const [session] = await done(store.get('sessions'));
+		if (Object.keys(session.used).join() !== '0,1') throw new Error(JSON.stringify(session.used));
+		session.used[2] = 'another transaction';
+		await done(store.put([session], 'sessions'));
+		db.close();
+	});
+	await send('1', receiver);
+	assert.equal(await dialog.getByLabel('Password').count(), 1);
+
+	await joko.open('settings/sessions');
+	await main.getByText('2 of 256').waitFor();
+	await joko.button('End the session').click();
+	await unlock('End the session');
+	await page.getByText('There is no open session.').waitFor();
+	await joko.open('history');
+	await main.getByText('End a session').waitFor();
+	await joko.checkLayout(['settings/sessions'], 'sessions');
+	await page.context().close();
+}
+
 /** Every page of the app, with things that exist. */
 const PAGES = [
 	'', 'send', 'receive', 'history', 'transaction?id=ID', 'map', 'node', 'explore', 'block?n=2',
@@ -1197,6 +1288,7 @@ async function main() {
 		if (process.argv[4] === 'contracts') return await checkContracts(browser, site);
 		if (process.argv[4] === 'stakes') return await checkStakes(browser, site);
 		if (process.argv[4] === 'validator') return await checkValidator(browser, site);
+		if (process.argv[4] === 'sessions') return await checkSessions(browser, site);
 		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
 		if (process.argv[4] === 'snapshot') return await checkSnapshot(browser);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
@@ -1287,6 +1379,9 @@ async function main() {
 
 		await checkValidator(browser, site);
 		log('a browser is a validator, and leaves without a trace');
+
+		await checkSessions(browser, site);
+		log('people sign once, and then pay without a password');
 
 		await checkLanding(browser, site);
 		log('the landing page explains itself in both languages');
