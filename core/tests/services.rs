@@ -1058,6 +1058,87 @@ fn a_builder_without_a_link_does_not_count() {
     assert_eq!(logs_of(&result, KISI_VRF, FULFILLED).len(), 1);
 }
 
+/// The example for others, with the real prices. Its first round is the most expensive one,
+/// because it fills slots that were never used.
+#[test]
+fn the_lottery_of_the_guide_pays_out_in_every_round() {
+    let mut chain = Chain::elected();
+    let built = include_str!("../../contracts/build/VrfLottery.json");
+    let built: serde_json::Value = serde_json::from_str(built).unwrap();
+    let init_code = unhex(built["bytecode"].as_str().unwrap().trim_start_matches("0x"));
+    let create = Action::Create {
+        value: Amount::ZERO,
+        init_code,
+    };
+    let tx = chain.sign(USER, chain.nonce(USER), 10_000_000, create);
+    let lottery = chain.add(vec![tx]).1.outcomes[0].created.unwrap();
+    let price = kisi("0.1").units();
+    for _ in 0..2 {
+        for player in USER..USER + 3 {
+            chain.ok(player, lottery, price, call("join()", &[]));
+        }
+        let paid = chain.base_fee() * 4_000_000;
+        chain.ok(USER, lottery, paid, call("draw()", &[]));
+        let mut answers = Vec::new();
+        for builder in 0..3 {
+            let (_, result) = chain.add_by(builder, vec![]);
+            let logs = logs_of(&result, KISI_VRF, FULFILLED);
+            answers.extend(logs.iter().map(|log| number(&log.data[64..96])));
+        }
+        assert_eq!(answers, [1], "the callback failed");
+    }
+    // Whoever has won, all the money is still there
+    assert_eq!(chain.balance(lottery), 6 * price);
+}
+
+/// Whoever tries out a call must see the prices that the real one will have to pay. Else a
+/// wallet would send a transaction that fails.
+#[test]
+fn prices_are_right_while_a_call_is_only_tried_out() {
+    let mut chain = Chain::new();
+    // Far above the lowest base fee
+    for _ in 0..3 {
+        let burn = chain.deploy(BURN);
+        let txs = (USER..USER + 3).map(|user| {
+            let action = Action::Call {
+                to: burn,
+                value: Amount::ZERO,
+                input: Vec::new(),
+            };
+            chain.sign(user, chain.nonce(user), 16_000_000, action)
+        });
+        let txs = txs.collect();
+        chain.add(txs);
+    }
+    let slot = chain.tip.slot + 1;
+    let base_fee = next_base_fee(&chain.spec, &chain.tip, slot).units();
+    assert!(base_fee > chain.spec.genesis().rules.min_base_fee.units());
+    let mut sandbox = Sandbox::new(&chain.spec, &chain.tip, &chain.store, slot).unwrap();
+    assert_eq!(sandbox.base_fee().units(), base_fee);
+    let mut try_out = |to: Address, value: u128, input: Vec<u8>| {
+        let call = Simulation {
+            sender: address(USER),
+            to: Some(to),
+            value: Amount::from_units(value),
+            input,
+            steps: Vec::new(),
+            gas_limit: 5_000_000,
+            encoded_len: 0,
+        };
+        sandbox.run(&call, None).unwrap()
+    };
+    let words = [word(1), word(500_000)];
+    let price = try_out(KISI_VRF, 0, call("requestPrice(uint32,uint32)", &words));
+    assert_eq!(number(&price.output), 1_301_000 * base_fee);
+    // One unit too little, and then just enough
+    let job = Job::once(address(USER), chain.now() + 60);
+    let gas = u128::from(job.gas);
+    let needed = (gas + gas / 63 + 2_000_000 + 400 * job.data.len() as u128) * base_fee;
+    let mut works = |value| try_out(KISI_SCHEDULER, value, job.input()).receipt.success;
+    assert!(!works(needed - 1));
+    assert!(works(needed));
+}
+
 /// Without elected validators one builder is enough, and the next block answers.
 #[test]
 fn without_elected_validators_the_next_block_answers() {
@@ -1713,6 +1794,35 @@ fn names_are_rented_and_pay_the_community_pool() {
     assert_eq!(chain.read(KISI_NAMES, available), word(1));
 }
 
+/// The wallet checks names with the same rules, see web/src/lib/names.test.ts.
+#[test]
+fn names_have_the_form_that_wallets_expect() {
+    let chain = Chain::new();
+    let takes = |text: &str| {
+        let simulation = Simulation {
+            sender: address(USER),
+            to: Some(KISI_NAMES),
+            value: Amount::ZERO,
+            input: call("price(bytes32,uint8)", &[name(text), word(1)]),
+            steps: vec![],
+            gas_limit: 16_000_000,
+            encoded_len: 0,
+        };
+        let slot = chain.tip.slot + 1;
+        let outcome = simulation.run(&chain.spec, &chain.tip, &chain.store, slot);
+        outcome.unwrap().receipt.success
+    };
+    for good in ["abc", "abcd", "budiman", "a1-b", "007", &"x".repeat(32)] {
+        assert!(takes(good), "{good}");
+    }
+    // A word cannot hold more than 32 characters, so the wallet alone refuses those
+    for bad in [
+        "", "ab", "-abc", "abc-", "ab--c", "ab c", "büdi", "budi.eth", "ab_c", "Abc",
+    ] {
+        assert!(!takes(bad), "{bad}");
+    }
+}
+
 #[test]
 fn multisend_pays_all_or_nobody() {
     let mut chain = Chain::new();
@@ -1782,6 +1892,55 @@ fn multisend_pays_all_or_nobody() {
     let balance = |owner| chain.read(token, call("balanceOf(address)", &[address_word(owner)]));
     assert_eq!(balance(new[2]), word(30));
     assert_eq!(balance(MULTI_SEND), word(0));
+}
+
+/// The wallet pays up to 300 addresses with one transaction, and refuses one that would
+/// take more than three quarters of a block, because automatic calls may take the rest.
+/// Addresses that are new, or new to a token, cost much more.
+#[test]
+fn multisend_pays_hundreds_in_one_block_of_the_smallest_size() {
+    let mut chain = Chain::start(30_000_000, false);
+    let room = 30_000_000 * 3 / 4;
+    let address_of = |i: u32| {
+        let mut bytes = [0x77; 20];
+        bytes[..4].copy_from_slice(&i.to_be_bytes());
+        Address::from_bytes(bytes)
+    };
+    let lists = |head: &[Hash], recipients: &[Address]| {
+        let count = recipients.len() as u128;
+        let first = 32 * (head.len() as u128 + 2);
+        let mut words = head.to_vec();
+        words.extend([word(first), word(first + 32 * (count + 1)), word(count)]);
+        words.extend(recipients.iter().map(|to| address_word(*to)));
+        words.push(word(count));
+        words.extend((0..count).map(|_| word(1)));
+        words
+    };
+    let ether = |recipients: &[Address]| {
+        call(
+            "disperseEther(address[],uint256[])",
+            &lists(&[], recipients),
+        )
+    };
+    let pay = |chain: &mut Chain, input: Vec<u8>, to: Address, value: u128| {
+        let action = Action::Call {
+            to,
+            value: Amount::from_units(value),
+            input,
+        };
+        let tx = chain.sign(USER, chain.nonce(USER), 29_000_000, action);
+        let outcome = chain.add(vec![tx]).1.outcomes.pop().unwrap();
+        assert!(outcome.receipt.success);
+        outcome.receipt.gas_used
+    };
+    let old: Vec<Address> = (0..300).map(address_of).collect();
+    // Gets them an account
+    for part in old.chunks(75) {
+        pay(&mut chain, ether(part), MULTI_SEND, part.len() as u128);
+    }
+    assert!(pay(&mut chain, ether(&old), MULTI_SEND, 300) < room * 2 / 3);
+    let new: Vec<Address> = (1_000..1_050).map(address_of).collect();
+    assert!(pay(&mut chain, ether(&new), MULTI_SEND, 50) < room * 2 / 3);
 }
 
 fn unhex(text: &str) -> Vec<u8> {

@@ -57,6 +57,7 @@ A contract cannot do anything by itself. On other chains, somebody runs a server
 | `kisi_getAutomaticCalls(block)` | The receipt, and for every call the contract, success, gas, what it paid to the fees, and who else has `received` KISI. `null` if a block made none |
 | `kisi_getBlock` | The same as `automatic` |
 | `kisi_getRules` | `services`, and the same in every entry of `upgrades` |
+| `eth_call`, `eth_estimateGas`, `eth_createAccessList`, `eth_simulateV1`, `debug_traceCall` | Contracts see the base fee of the next block. It was zero before, so the prices of the two contracts would have been zero as well. The gas price of such a call stays zero |
 
 A payment of KISI by an automatic call belongs to no transaction, and leaves no log unless a contract emits one. So nodes keep who had more KISI after each call, for wallets and explorers. That list is not part of the block. Everybody who runs the block gets the same one.
 

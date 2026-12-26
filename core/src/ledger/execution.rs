@@ -586,7 +586,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             intrinsic_gas: gas,
             intrinsic_state_gas: state_gas,
             work_limit: MAX_CALL_GAS,
-            system: false,
+            unpaid: false,
         };
         let mut tracer = self.tracer.take();
         let ran = evm::run(self, &self.environment(), &call, tracer.as_mut());
@@ -624,6 +624,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             limit,
             base,
             price,
+            unpaid: false,
         };
         let mut tracer = self.tracer.take();
         let ran = run_steps(self, &self.environment(), &batch, tracer.as_mut());
@@ -818,6 +819,8 @@ pub(super) struct Steps<'a> {
     /// Gas that it uses before the first step, as [`required_gas`] tells.
     pub base: u64,
     pub price: Amount,
+    /// See [`Call::unpaid`].
+    pub unpaid: bool,
 }
 
 /// Runs the steps of a batch one after the other. Leaves out the fee and the nonce.
@@ -833,6 +836,7 @@ pub(super) fn run_steps(
         limit,
         base,
         price,
+        unpaid,
     } = *batch;
     let storage = |error: anyhow::Error| CallError::Storage(error);
     let steps_gas = STEP_GAS * steps.len() as u64;
@@ -878,7 +882,7 @@ pub(super) fn run_steps(
             intrinsic_gas: STEP_GAS,
             intrinsic_state_gas: state_gas,
             work_limit: work_left,
-            system: false,
+            unpaid,
         };
         let Ran {
             outcome: ran,

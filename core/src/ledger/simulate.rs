@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::{
-    BlockError, Execution, Reveal, SYSTEM_SENDER,
+    BlockError, Execution, Reveal,
     execution::{Overlay, Steps, new_account_gas_of, run_steps},
     fees::STEP_GAS,
     required_gas_for, validators_after,
@@ -14,8 +14,8 @@ use crate::{
     block::{Block, Header},
     crypto::Hash,
     evm::{
-        self, Call, CallError, Changes, Code, Environment, MAX_CALL_GAS, Outcome, Trace, Tracer,
-        World,
+        self, Call, CallError, Changes, Code, Environment, MAX_CALL_GAS, MAX_INIT_CODE_LEN,
+        Outcome, Trace, Tracer, World,
     },
     state::StateStore,
 };
@@ -88,9 +88,7 @@ impl<'a, S: StateStore> Sandbox<'a, S> {
         let validators = validators_after(spec, parent, store).map_err(CallError::Storage)?;
         let execution = Execution::new(spec, parent, store, slot, validators, Reveal::Unknown)
             .map_err(|error| CallError::Storage(error.into()))?;
-        let mut environment = execution.environment();
-        // Nobody pays for it
-        environment.base_fee = Amount::ZERO;
+        let environment = execution.environment();
         Ok(Self {
             execution,
             environment,
@@ -141,6 +139,11 @@ impl<'a, S: StateStore> Sandbox<'a, S> {
         (self.environment.height, self.environment.time)
     }
 
+    /// What contracts see as the base fee. The calls themselves cost nothing.
+    pub fn base_fee(&self) -> Amount {
+        self.environment.base_fee
+    }
+
     /// Runs a call. The next one sees what it has done.
     pub fn run(
         &mut self,
@@ -172,6 +175,9 @@ impl<'a, S: StateStore> Sandbox<'a, S> {
         if intrinsic_gas > call.gas_limit {
             return Err(CallError::Rejected("the gas limit is too low".into()));
         }
+        if init_code_len.is_some_and(|len| len > MAX_INIT_CODE_LEN) {
+            return Err(CallError::Rejected("the code is too long".into()));
+        }
         let world = self.world();
         if !call.steps.is_empty() {
             let batch = Steps {
@@ -180,6 +186,7 @@ impl<'a, S: StateStore> Sandbox<'a, S> {
                 limit: call.gas_limit,
                 base: intrinsic_gas + STEP_GAS * call.steps.len() as u64,
                 price: Amount::ZERO,
+                unpaid: true,
             };
             return run_steps(&world, &self.environment, &batch, tracer);
         }
@@ -199,8 +206,7 @@ impl<'a, S: StateStore> Sandbox<'a, S> {
             intrinsic_gas,
             intrinsic_state_gas: new_account.map_err(CallError::Storage)?,
             work_limit: MAX_CALL_GAS,
-            // Tries out what an automatic call does, at any base fee
-            system: call.sender == SYSTEM_SENDER,
+            unpaid: true,
         };
         let ran = evm::run(&world, &self.environment, &call, tracer)?;
         Ok((ran.outcome, ran.changes))

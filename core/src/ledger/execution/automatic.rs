@@ -144,7 +144,7 @@ impl<S: StateStore> Execution<'_, S> {
             // No gas that is only for new data, or `gasleft()` would not tell how much
             // is left
             work_limit: gas_limit,
-            system: true,
+            unpaid: true,
         };
         let environment = self.environment();
         let ran = evm::run(self, &environment, &call, None).map_err(|error| match error {

@@ -8,8 +8,10 @@ import {KisiVrfConsumer} from "./KisiVrfConsumer.sol";
 contract VrfLottery is KisiVrfConsumer {
     uint256 public constant PRICE = 0.1 ether;
     uint256 public constant SEATS = 3;
-    /// Enough for a new slot for the prize and for clearing the seats.
-    uint32 public constant CALLBACK_GAS = 500_000;
+    /// Enough for two new slots, which cost 230,000 each here (the prize, and the number of
+    /// the round after the first one), and for clearing the seats. Measure this for your own
+    /// contract: a callback that runs out of gas is not made again.
+    uint32 public constant CALLBACK_GAS = 700_000;
     /// Blocks after which a request has ended without an answer.
     uint256 private constant PATIENCE = 255;
 

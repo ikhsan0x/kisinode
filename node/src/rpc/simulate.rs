@@ -12,7 +12,7 @@ use super::{
     INVALID_PARAMS, REVERTED, RpcError,
     methods::{Reply, sandbox},
     params::{Params, read_simulation},
-    views::{self, address, bytes, quantity},
+    views::{self, address, bytes, quantity, units},
 };
 use crate::Node;
 use kisi_chain::revert_reason;
@@ -114,7 +114,7 @@ pub fn simulate(node: &Node, params: &Params<'_>) -> Reply {
             "timestamp": quantity(time),
             "gasLimit": quantity(node.spec().rules_at(node.next_slot()).gas_limit),
             "gasUsed": quantity(gas_used),
-            "baseFeePerGas": "0x0",
+            "baseFeePerGas": units(sandbox.base_fee()),
             "miner": address(header.proposer),
             "stateRoot": bytes(&header.state_root),
             "transactionsRoot": bytes(&Hash::default()),

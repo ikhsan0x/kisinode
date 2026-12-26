@@ -168,8 +168,9 @@ pub(crate) struct Call<'a> {
     /// Most gas for anything but new data. What the limit has above that is only for
     /// new data.
     pub work_limit: u64,
-    /// One of the calls that a block makes by itself: nobody signs it or pays for it.
-    pub system: bool,
+    /// Nobody pays for the gas: a call that a block makes by itself, or one that is only
+    /// tried out. Its gas price is zero, although contracts see the base fee of the block.
+    pub unpaid: bool,
 }
 
 /// What a call did.
@@ -261,14 +262,14 @@ pub(crate) fn run(
     let (result, state): (Ended, EvmState) = match tracer {
         None => {
             let mut evm: Evm<_, (), _, _, EthFrame> = Evm::new(context, instructions, built_in);
-            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas, call.system);
+            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas, call.unpaid);
             let result = handler.run(&mut evm);
             (result, evm.ctx.journal_mut().finalize())
         }
         Some(tracer) => {
             let mut evm: Evm<_, _, _, _, EthFrame> =
                 Evm::new_with_inspector(context, tracer, instructions, built_in);
-            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas, call.system);
+            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas, call.unpaid);
             let result = handler.inspect_run(&mut evm);
             (result, evm.ctx.journal_mut().finalize())
         }
@@ -479,16 +480,16 @@ impl<W: World> Database for Reader<'_, W> {
 struct KisiHandler<EVM, ERROR, FRAME> {
     intrinsic_gas: u64,
     intrinsic_state_gas: u64,
-    system: bool,
+    unpaid: bool,
     types: PhantomData<(EVM, ERROR, FRAME)>,
 }
 
 impl<EVM, ERROR, FRAME> KisiHandler<EVM, ERROR, FRAME> {
-    fn new(intrinsic_gas: u64, intrinsic_state_gas: u64, system: bool) -> Self {
+    fn new(intrinsic_gas: u64, intrinsic_state_gas: u64, unpaid: bool) -> Self {
         Self {
             intrinsic_gas,
             intrinsic_state_gas,
-            system,
+            unpaid,
             types: PhantomData,
         }
     }
@@ -516,10 +517,10 @@ where
     type Error = ERROR;
     type HaltReason = HaltReason;
 
-    /// An automatic call has a gas price of zero, although contracts see the base fee
-    /// of the block.
+    /// Everything that this checks besides the price is right for an unpaid call, because
+    /// the callers make sure of it.
     fn validate_env(&self, evm: &mut EVM) -> Result<(), ERROR> {
-        if self.system {
+        if self.unpaid {
             return Ok(());
         }
         validation::validate_env(evm.ctx())

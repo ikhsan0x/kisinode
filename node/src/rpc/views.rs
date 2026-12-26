@@ -34,7 +34,7 @@ pub fn address(address: Address) -> Value {
     bytes(address.as_bytes())
 }
 
-fn units(amount: Amount) -> Value {
+pub fn units(amount: Amount) -> Value {
     quantity(amount.units())
 }
 
