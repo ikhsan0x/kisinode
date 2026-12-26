@@ -37,9 +37,9 @@ export interface StoredSession {
 	name?: string;
 	/** Unix time in seconds. */
 	expires: number;
-	/** Encrypted. */
-	seed: Uint8Array;
-	iv: Uint8Array<ArrayBuffer>;
+	/** Encrypted. Missing if a website has the keys. */
+	seed?: Uint8Array;
+	iv?: Uint8Array<ArrayBuffer>;
 	/** Id of the transaction that each key has signed. A key that signs a second one
 	 * gives itself away, so this is written before anything is sent. */
 	used: Record<number, string>;
@@ -90,11 +90,24 @@ export class Storage {
 		return (await result(store.get(SESSIONS_KEY) as IDBRequest<StoredSession[] | undefined>)) ?? [];
 	}
 
-	/** Resolves once they are really on the disk. */
-	async saveSessions(sessions: StoredSession[]): Promise<void> {
+	/** Reads and writes them in one step, because another tab may do the same. Nothing
+	 * changes if `change` fails. Resolves once they are really on the disk. */
+	async changeSessions(change: (sessions: StoredSession[]) => StoredSession[]): Promise<void> {
 		const transaction = this.db.transaction(WALLET, 'readwrite', { durability: 'strict' });
-		transaction.objectStore(WALLET).put(sessions, SESSIONS_KEY);
-		await done(transaction);
+		const store = transaction.objectStore(WALLET);
+		const request = store.get(SESSIONS_KEY) as IDBRequest<StoredSession[] | undefined>;
+		let failure: unknown;
+		request.onsuccess = () => {
+			try {
+				store.put(change(request.result ?? []), SESSIONS_KEY);
+			} catch (error) {
+				failure = error;
+				transaction.abort();
+			}
+		};
+		await done(transaction).catch((error) => {
+			throw failure ?? error;
+		});
 	}
 
 	/** Made when it is needed for the first time. */

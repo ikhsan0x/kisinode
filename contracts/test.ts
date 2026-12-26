@@ -19,6 +19,7 @@ import {
 	webSocket
 } from 'viem';
 import type { Abi, Address, Hash } from 'viem';
+import draw from './build/Lottery.json';
 import probe from './build/Probe.json';
 
 const program = resolve(process.argv[2] ?? '../target/release/kisinode');
@@ -137,6 +138,26 @@ try {
 	const wrapped = { address: '0x4b49534900000000000000000000000000000001', abi: erc20Abi } as const;
 	same(await viem.readContract({ ...wrapped, functionName: 'symbol' }), 'WKISI');
 
+	// --- A lottery with random numbers. The same person takes all seats
+	const lottery = after(
+		run('contract', 'deploy', 'a.kisi', join(import.meta.dir, 'build/Lottery.json'), ...api),
+		'Contract:'
+	);
+	const game = { address: lottery, abi: draw.abi as Abi } as const;
+	const play = (what: string, ...more: string[]) => run('contract', 'call', 'a.kisi', lottery, what, ...more, ...api);
+	for (let seat = 0; seat < 3; seat++) play('join()', '--value', '0.1');
+	const decidedBy = (await viem.readContract({ ...game, functionName: 'decidedBy' })) as bigint;
+	same(decidedBy, (await viem.getBlockNumber({ cacheTime: 0 })) + 1n);
+	// This transaction is in the deciding block, and must not see its number
+	play('finish()');
+	same(await viem.readContract({ ...game, functionName: 'round' }), 0n);
+	play('finish()');
+	same(await viem.readContract({ ...game, functionName: 'round' }), 1n);
+	const [won] = await viem.getContractEvents({ ...game, eventName: 'Won', fromBlock: 0n });
+	same((won as any).args.prize, 3n * 10n ** 17n);
+	play('claim()');
+	same(await viem.getBalance({ address: lottery }), 0n);
+
 	// --- Trying things out
 	const rich = `0x${'ab'.repeat(20)}` as const;
 	const transferCall = { ...erc20, functionName: 'transfer', args: [bob, 1n] } as const;
@@ -223,7 +244,7 @@ try {
 	// The same over a WebSocket, which tells by itself
 	const address = urls.RPC.replace('http', 'ws');
 	const live = createPublicClient({ chain, transport: webSocket(address) });
-	same(await live.getBlockNumber(), await viem.getBlockNumber());
+	same(await live.getBlockNumber(), await viem.getBlockNumber({ cacheTime: 0 }));
 	const socket = new WebSocketProvider(address);
 	const told = Promise.all([
 		new Promise((resolve) => live.watchBlockNumber({ onBlockNumber: resolve })),
@@ -235,7 +256,7 @@ try {
 	run('contract', 'call', 'a.kisi', token, 'transfer(address,uint256)', bob, '5', ...api);
 	const late = Bun.sleep(20_000).then(() => 'too late');
 	same(await Promise.race([seen, late]), [5n, 5n]);
-	const height = await viem.getBlockNumber();
+	const height = await viem.getBlockNumber({ cacheTime: 0 });
 	same(await Promise.race([told, late]), [height, 5n, 66, Number(height)]);
 	await socket.destroy();
 	await contract.removeAllListeners();

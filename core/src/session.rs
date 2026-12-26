@@ -190,7 +190,8 @@ impl Session {
         time < self.expires && nonce.saturating_sub(self.number) <= SESSION_KEYS as u64
     }
 
-    pub(crate) fn root(&self) -> &Root {
+    /// Stands for its keys.
+    pub fn root(&self) -> &Root {
         &self.root
     }
 

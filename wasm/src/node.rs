@@ -28,7 +28,8 @@ use wasm_bindgen::prelude::*;
 mod sessions;
 
 use crate::{exactly, fail, wallet};
-use sessions::{Permissions, SessionKeys};
+use sessions::SessionKeys;
+pub(crate) use sessions::{Permissions, read_calls as action_of_calls};
 
 /// A validator that neither built nor signed any of this many blocks is probably
 /// offline. One of four that works misses them all in one of 300 cases, even if

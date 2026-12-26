@@ -392,10 +392,37 @@ export type StakeRequest =
 	| { register: [commission: number, amount: string] }
 	| 'withdraw';
 
+/** What a website wants, see kips/kip-7.md. */
+export type Wish =
+	| { calls: Call[] }
+	/** Opens a session with keys of the website. */
+	| { open: { root: string; permissions: Permissions } }
+	| { close: number };
+
+/** What a node says about the next transaction. Prices are in the smallest unit. */
+export interface Prepared {
+	chainId: number;
+	nonce: number;
+	needsPublicKey: boolean;
+	gas: number;
+	maxFeePerGas: string;
+	maxPriorityFeePerGas: string;
+}
+
 /** What the page can ask the worker to do. Every call may fail with a code. */
 export interface NodeApi {
 	/** Opens the storage. Resolves to the wallet, if there is one. */
 	open(genesis: string, upgrades: string): WalletInfo | null;
+	/** Only opens the wallet, and never starts a node. The next four work without one. */
+	openWallet(): WalletInfo | null;
+	/** Returns a signed transaction in hexadecimal. */
+	signWish(key: Key, prepared: Prepared, wish: Wish): string;
+	/** The same wish in the encoding of the network. */
+	encodeWish(wish: Wish): string;
+	/** Signs 32 bytes for contracts and websites. The public key follows if `withKey`. */
+	signHash(key: Key, hash: string, withKey: boolean): string;
+	/** Remembers which website has the keys of a session. */
+	noteSession(number: number, name: string, expires: number): Promise<void>;
 	/** Names a block that belongs to the chain for sure, see `Checkpoint`. */
 	trust(checkpoint: string, seen: number, mostMissing?: number): Promise<void>;
 	newPhrase(): string;

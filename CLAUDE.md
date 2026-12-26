@@ -36,6 +36,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - The four validators run one pinned commit each and keep their wallets and blocks in volumes at `/data`. Never run two validators with the same wallet, and never delete a volume. Update one at a time, because the chain stops while two are down.
 - Every change of the rules of the chain, of RPC or of how websites talk to the wallet needs a KIP in `kips/`, see `kips/kip-1.md`.
 - Links to the source code go through `web/src/lib/source.ts`, because the license asks for the exact version. `main` may be behind.
+- `sdk/` is for websites of others, so it must stay compatible. Its result in `web/static/sdk/<version>/` is committed. After changing `sdk/`, run `bun run build` there, and raise the version before breaking anything. See `kips/kip-7.md`.
+- The window at `/connect` never starts a node and only trusts the origin that the browser reports.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.
 - Never set `panic = "abort"`. UniFFI needs unwinding.
 
@@ -51,6 +53,7 @@ cargo test --workspace
 WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=120 cargo test -p kisi-core -p kisi-chain -p kisi-spike-state-evm --target wasm32-unknown-unknown
 cargo audit
 cd web && bun install && bun run wasm && bun run check && bun run build
+cd sdk && bun install && bun run build && bun run check
 cd contracts && bun install && bun run check && bun test.ts ../target/release/kisinode
 bun web/tests/browsers.js target/release/kisinode   # needs the web build, a release build of the node, and playwright
 ```

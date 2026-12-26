@@ -319,6 +319,7 @@ fn target(target: &Target) -> Value {
 pub fn session(session: &Session) -> Value {
     json!({
         "number": quantity(session.number),
+        "root": bytes(session.root()),
         "expires": quantity(session.expires),
         "left": units(session.left),
         "payments": session.payments,

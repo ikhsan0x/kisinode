@@ -15,6 +15,7 @@ import type {
 	WorkerEvent
 } from './node/types';
 import type { Passkey } from './passkey';
+import { rpc } from './rpc';
 import { settings } from './settings.svelte';
 
 export type Phase =
@@ -73,6 +74,26 @@ class App {
 		void this.open(false);
 	}
 
+	/** Only opens the wallet, for a window that another website has asked for. The node may
+	 * run in another tab meanwhile. Resolves to whether there is a wallet. */
+	async openWallet(): Promise<boolean> {
+		this.started = true;
+		setInterval(() => (this.now = Date.now() / 1000), 1000);
+		this.config = await loadConfig();
+		kisiscan.site = this.config.explorer;
+		rpc.url = this.config.rpc;
+		this.startWorker();
+		const wallet = await this.call('openWallet');
+		if (wallet) this.enter(wallet);
+		return wallet !== null;
+	}
+
+	private startWorker(): void {
+		this.worker = new Worker(new URL('./node/worker.ts', import.meta.url), { type: 'module' });
+		this.worker.onmessage = ({ data }: MessageEvent<WorkerEvent>) => this.heard(data);
+		this.worker.onerror = () => this.crash();
+	}
+
 	/** Takes the node over from another tab. */
 	takeOver(): void {
 		void this.open(true);
@@ -92,9 +113,7 @@ class App {
 				this.phase = 'other-tab';
 				return;
 			}
-			this.worker = new Worker(new URL('./node/worker.ts', import.meta.url), { type: 'module' });
-			this.worker.onmessage = ({ data }: MessageEvent<WorkerEvent>) => this.heard(data);
-			this.worker.onerror = () => this.crash();
+			this.startWorker();
 			const { genesis, upgrades } = this.config;
 			const wallet = await this.call('open', JSON.stringify(genesis), JSON.stringify(upgrades));
 			await settings.renewAddresses(async (text) => (await this.call('readAddress', text)).address);

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["core", "consensus", "net", "chain", "node", "bench", "wasm", "spikes/state-evm", "spikes/webrtc"]
+members = ["core", "consensus", "net", "chain", "node", "bench", "wasm", "sdk/wasm", "spikes/state-evm", "spikes/webrtc"]
 # Spikes pull in large dependency trees, so plain cargo commands skip them
-default-members = ["core", "consensus", "net", "chain", "node", "bench", "wasm"]
+default-members = ["core", "consensus", "net", "chain", "node", "bench", "wasm", "sdk/wasm"]
 
 [workspace.package]
 version = "0.0.0"

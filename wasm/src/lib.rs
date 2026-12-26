@@ -6,6 +6,7 @@
 
 mod bench;
 mod node;
+mod signer;
 mod wallet;
 
 use std::fmt::Display;

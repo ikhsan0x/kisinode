@@ -12,6 +12,7 @@ Kisinode (KISI) is a post-quantum blockchain for education, with nodes that run 
 - [How validators agree on blocks](docs/CONSENSUS.md)
 - [Staking, rewards and penalties](docs/STAKING.md)
 - [Smart contracts and RPC](docs/CONTRACTS.md)
+- [Building apps that use the wallet](docs/DAPPS.md)
 - [Proposals for changes (KIPs)](kips/README.md)
 - [Benchmarks](docs/BENCHMARK.md), which you can repeat at [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
 - [Early tests of the largest risks](docs/PHASE-0B.md)
@@ -66,7 +67,7 @@ kisinode contract deploy mine.kisi Token.json "Kopi Susu" KOPI "1000000 ether"
 kisinode contract read kisi... "name() returns (string)"
 ```
 
-`viem`, `ethers` and other Ethereum tools can read the chain at `https://rpc.kevincode.space` (network number 5474). MetaMask cannot send, because its signatures are not post-quantum. More in [CONTRACTS.md](docs/CONTRACTS.md).
+`viem`, `ethers` and other Ethereum tools can read the chain at `https://rpc.kevincode.space` (network number 5474). MetaMask cannot send, because its signatures are not post-quantum. Websites use the Kisinode wallet instead, see [DAPPS.md](docs/DAPPS.md). More about contracts in [CONTRACTS.md](docs/CONTRACTS.md).
 
 On a network of your own, activate contracts first with a file `upgrades.json` next to `genesis.json`: `[{"slot": 1, "contracts": true}]`.
 

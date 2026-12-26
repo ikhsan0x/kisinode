@@ -73,6 +73,7 @@
 	},
 	"faucet": "https://faucet.kevincode.space",
 	"explorer": "https://kisiscan.kevincode.space",
+	"rpc": "https://rpc.kevincode.space",
 	"iceServers": [
 		{
 			"urls": "stun:stun.cloudflare.com:3478"

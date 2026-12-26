@@ -1,6 +1,6 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|validator|sessions|landing]
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [contracts|stakes|validator|sessions|connect|landing]
 // The last word runs only that part.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -402,8 +402,9 @@ class Person {
 
 /** Starts a server in this folder, whose wallet has the same name. */
 async function startNode(name, peers) {
-	const [api, p2p] = [await freePort(), await freePort()];
+	const [api, p2p, rpc] = [await freePort(), await freePort(), await freePort()];
 	const addresses = ['--listen', `127.0.0.1:${api}`, '--p2p', `127.0.0.1:${p2p}`];
+	addresses.push('--rpc', `127.0.0.1:${rpc}`);
 	const args = ['run', name, '--wallet', `${name}.kisi`, ...addresses];
 	peers.forEach((peer) => args.push('--peer', peer));
 	const child = await start(kisinode, args, /P2P: /, { cwd: dir });
@@ -411,7 +412,8 @@ async function startNode(name, peers) {
 		child.removeAllListeners('exit');
 		process.kill(-child.pid);
 	};
-	return { api: `http://127.0.0.1:${api}`, url: `ws://127.0.0.1:${p2p}`, stop };
+	const http = (port) => `http://127.0.0.1:${port}`;
+	return { api: http(api), rpc: http(rpc), url: `ws://127.0.0.1:${p2p}`, stop };
 }
 
 /** The server knows about new rules, and the browser does not. */
@@ -1196,6 +1198,176 @@ async function checkSessions(browser, site) {
 	await page.context().close();
 }
 
+/** A website of somebody else, which uses the library and never sees a key. */
+async function checkConnect(browser, site) {
+	cli('init', 'dapp', '--wallet', 'v0.kisi', '--slot-seconds', '2');
+	const genesis = JSON.parse(readFileSync(join(dir, 'dapp/genesis.json'), 'utf8'));
+	const rules = { ...genesis.rules, gas_limit: 60_000_000 };
+	const upgrades = [{ slot: 1, contracts: true, extended: true, rules }];
+	writeFileSync(join(dir, 'dapp/upgrades.json'), JSON.stringify(upgrades));
+	writeFileSync(join(dir, 'dapp.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const { api, url, rpc } = await startNode('dapp', []);
+	const network = { genesis, upgrades, nodes: [url], iceServers: [], rpc: 'https://rpc.kevincode.space' };
+	const kiki = await Person.open(browser, site, 'Kiki', network);
+	await kiki.createWallet();
+	cli('wallet', 'send', 'v0.kisi', kiki.address, '20', '--node', api);
+	await kiki.balance('20');
+	const compiled = join(import.meta.dirname, '../../contracts/build/Lottery.json');
+	const deployed = cli('contract', 'deploy', 'v0.kisi', compiled, '--node', api);
+	const contract = /0x\w{40}\b/.exec(deployed)[0];
+
+	const context = kiki.page.context();
+	await context.route('**/network.json', (route) => route.fulfill({ json: network }));
+	await context.route('https://rpc.kevincode.space/**', async (route) => {
+		const body = route.request().postData();
+		const answer = await fetch(rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+		await route.fulfill({ json: await answer.json(), headers: { 'access-control-allow-origin': '*' } });
+	});
+	const files = { '/': '../../sdk/example/index.html', '/kisinode.js': '../static/sdk/0.1/kisinode.js' };
+	const bundle = await Bun.build({ entrypoints: [join(import.meta.dirname, 'viem.ts')], target: 'browser' });
+	assert.ok(bundle.success);
+	const other = Bun.serve({
+		port: 0,
+		fetch: (request) => {
+			const { pathname } = new URL(request.url);
+			const html = { headers: { 'content-type': 'text/html' } };
+			if (pathname === '/viem') return new Response('<script type="module" src="/viem.js"></script>', html);
+			if (pathname === '/viem.js') return new Response(bundle.outputs[0]);
+			const path = files[pathname];
+			return path ? new Response(Bun.file(join(import.meta.dirname, path))) : new Response('', { status: 404 });
+		}
+	});
+	const query = new URLSearchParams({ sdk: '/kisinode.js', wallet: site, rpc, contract });
+	const page = await context.newPage();
+	page.setDefaultTimeout(20_000);
+	page.on('pageerror', (error) => errors.push(`website: ${error}`));
+	await page.goto(`http://127.0.0.1:${other.port}/?${query}`);
+	const says = (text) => page.locator('#log').getByText(text).waitFor();
+	/** Clicks on the website, and does something in the window that opens. */
+	const ask = async (button, picture, act) => {
+		const [popup] = await Promise.all([
+			page.waitForEvent('popup'),
+			page.getByRole('button', { name: button }).click()
+		]);
+		popup.setDefaultTimeout(20_000);
+		popup.on('pageerror', (error) => errors.push(`window: ${error}`));
+		await popup.getByText(`127.0.0.1:${other.port}`, { exact: true }).waitFor();
+		const closed = popup.waitForEvent('close');
+		await act(popup, async () => {
+			if (picture && screenshots) await popup.screenshot({ path: join(screenshots, `${picture}.png`) });
+		});
+		await closed;
+	};
+	const sign = async (popup, picture) => {
+		await popup.getByLabel('Password').waitFor();
+		await picture();
+		await popup.getByLabel('Password').fill(PASSWORD);
+		await popup.getByRole('button', { name: 'Approve and sign' }).click();
+	};
+
+	await ask('Connect wallet', '', (popup) => popup.getByRole('button', { name: 'Reject' }).click());
+	await says('the user has said no');
+	await ask('Connect wallet', 'connect', async (popup, picture) => {
+		await popup.getByText('It will know your address and balance').waitFor();
+		await picture();
+		await popup.getByRole('button', { name: 'Connect', exact: true }).click();
+	});
+	await says('Hello 0x');
+	await ask('Sign in', 'connect-message', async (popup, picture) => {
+		await popup.getByText('Sign in to 127.0.0.1').waitFor();
+		await sign(popup, picture);
+	});
+	await says('You are signed in');
+	await ask('Take a seat', 'connect-send', async (popup, picture) => {
+		await popup.getByText('0.1 KISI').first().waitFor();
+		await sign(popup, picture);
+	});
+	await says('You have a seat');
+	await ask('Play for an hour', '', async (popup) => {
+		await popup.getByText('This website will send transactions without asking you').waitFor();
+		await popup.getByRole('button', { name: 'Reject' }).click();
+	});
+	await says('the user has said no');
+	await ask('Play for an hour', 'connect-session', sign);
+	await says('The session is open');
+
+	// From here on, no window opens. The keys survive a reload
+	const windows = context.pages().length;
+	await page.reload();
+	await page.getByRole('button', { name: 'Take all free seats' }).click();
+	await page.getByText('3 of 3 seats are taken').waitFor();
+	await page.getByRole('button', { name: 'Draw the winner' }).click();
+	await says('One more block is needed');
+	await page.getByRole('button', { name: 'Draw the winner' }).click();
+	await says('There is a winner');
+	await page.getByRole('button', { name: 'Take a seat' }).click();
+	await page.getByText('Round 2: 1 of 3 seats are taken').waitFor();
+	assert.equal(context.pages().length, windows);
+
+	// The wallet knows about all this, and its node has never stopped
+	await kiki.page.getByText('1 connected').waitFor();
+	await kiki.open('settings/sessions');
+	await kiki.page.getByText(`127.0.0.1:${other.port}`).waitFor();
+	await kiki.page.getByText('4 of 256').waitFor();
+	await ask('Ask me again', 'connect-close', sign);
+	await says('Every transaction needs your approval again');
+	await kiki.page.getByText('There is no open session.').waitFor();
+
+	// Another library instead of ours, and more than one call at a time
+	const viem = await context.newPage();
+	viem.setDefaultTimeout(20_000);
+	viem.on('pageerror', (error) => errors.push(`viem: ${error}`));
+	await viem.goto(`http://localhost:${other.port}/viem?${query}`);
+	const receiver = `0x${'33'.repeat(20)}`;
+	const step = async (name, act) => {
+		const [popup, result] = await Promise.all([
+			viem.waitForEvent('popup').then(async (popup) => {
+				popup.setDefaultTimeout(20_000);
+				await act(popup);
+			}),
+			viem.evaluate(([name, receiver]) => window.steps[name](receiver), [name, receiver])
+		]);
+		return result;
+	};
+	const approve = (popup) => sign(popup, () => {});
+	await step('connect', (popup) => popup.getByRole('button', { name: 'Connect', exact: true }).click());
+	assert.match(await step('pay', approve), /^0x\w{64}$/);
+	assert.equal(await step('typed', approve), '[true,false]');
+	const pictured = async (popup) => {
+		await popup.getByText('2 steps with one signature').waitFor();
+		await sign(popup, async () => {
+			if (screenshots) await popup.screenshot({ path: join(screenshots, 'connect-steps.png'), fullPage: true });
+		});
+	};
+	assert.equal(await step('calls', pictured), 'success 1');
+	const paid = await fetch(rpc, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getBalance', params: [receiver, 'latest'] })
+	});
+	assert.equal(BigInt((await paid.json()).result), 325n * 10n ** 16n);
+	await viem.close();
+	log('viem can use the wallet of another website');
+
+	await kiki.open('settings/sites');
+	await kiki.page.getByText(`localhost:${other.port}`).waitFor();
+	await kiki.button('Disconnect').first().click();
+	await kiki.picture('sites');
+	await kiki.button('Disconnect').click();
+	await kiki.page.getByText('No website is connected.').waitFor();
+	const [refused] = await Promise.all([
+		page.waitForEvent('popup'),
+		page.getByRole('button', { name: 'Sign in' }).click()
+	]);
+	await says('this account is not connected to this website');
+	assert.ok(refused.isClosed());
+	await page.getByRole('button', { name: 'Connect wallet' }).waitFor();
+	await kiki.checkLayout(['settings/sites'], 'sites');
+	other.stop(true);
+	await context.close();
+	log('another website can connect, sign in, and play in a session');
+}
+
 /** Every page of the app, with things that exist. */
 const PAGES = [
 	'', 'send', 'receive', 'history', 'transaction?id=ID', 'map', 'node', 'explore', 'block?n=2',
@@ -1289,6 +1461,7 @@ async function main() {
 		if (process.argv[4] === 'stakes') return await checkStakes(browser, site);
 		if (process.argv[4] === 'validator') return await checkValidator(browser, site);
 		if (process.argv[4] === 'sessions') return await checkSessions(browser, site);
+		if (process.argv[4] === 'connect') return await checkConnect(browser, site);
 		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
 		if (process.argv[4] === 'snapshot') return await checkSnapshot(browser);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
@@ -1381,7 +1554,8 @@ async function main() {
 		log('a browser is a validator, and leaves without a trace');
 
 		await checkSessions(browser, site);
-		log('people sign once, and then pay without a password');
+		log('sessions pay without a password, and only within their limits');
+		await checkConnect(browser, site);
 
 		await checkLanding(browser, site);
 		log('the landing page explains itself in both languages');

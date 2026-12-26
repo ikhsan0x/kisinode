@@ -23,7 +23,7 @@ struct CallRequest {
 /// What a new session may do.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Permissions {
+pub(crate) struct Permissions {
     /// Unix time in seconds.
     expires: u64,
     /// Most KISI that can be spent, fees included.
@@ -34,7 +34,7 @@ pub(super) struct Permissions {
 }
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct TargetView {
+pub(crate) struct TargetView {
     contract: String,
     /// The first four bytes of their input, in hexadecimal.
     functions: Vec<String>,
@@ -280,7 +280,7 @@ impl Permissions {
         }
     }
 
-    fn open(&self, root: [u8; 16]) -> Result<Action, JsError> {
+    pub(crate) fn open(&self, root: [u8; 16]) -> Result<Action, JsError> {
         let targets = self.targets.iter().map(TargetView::read);
         Ok(Action::Session(SessionAction::Open {
             root,
@@ -329,7 +329,7 @@ fn read_permissions(request: &str) -> Result<Permissions, JsError> {
 }
 
 /// One call stays what it always was. Several of them need the upgrade.
-fn read_calls(calls: &str) -> Result<Action, JsError> {
+pub(crate) fn read_calls(calls: &str) -> Result<Action, JsError> {
     let calls: Vec<CallRequest> = serde_json::from_str(calls).map_err(|_| fail("bad_input"))?;
     if !(1..=MAX_STEPS).contains(&calls.len()) {
         return Err(fail("bad_input"));

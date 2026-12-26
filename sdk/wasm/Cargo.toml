@@ -1,0 +1,21 @@
+[package]
+name = "kisi-sdk"
+description = "One-time keys of sessions for the JavaScript library in sdk/"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Its author also gives the parts of kisi-core that end up in here under this license
+license = "MIT"
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+borsh.workspace = true
+kisi-core.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

@@ -362,6 +362,7 @@ Decided for step 8 (December 25, 2026):
 - AGPL-3.0 for the node and the website, so that changed versions stay open. MIT for `sdk/` and `contracts/`, so that anybody can build on them. Versions before this one named MIT or Apache-2.0
 - Every change of the rules needs a [KIP](../kips/README.md)
 - The gas limit may only rise as far as a phone of the middle class still follows the chain in its browser
+- Other websites reach the wallet through a window of its own ([KIP-7](../kips/kip-7.md)), with the library in `sdk/`
 - Two websites at one address: `/app` for phones, `/desktop` for computers. They share the wallet and the node
 
 To be decided before the wallet is released to the public: the final domain (section 15).

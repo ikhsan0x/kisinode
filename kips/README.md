@@ -10,5 +10,7 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | [4](kip-4.md) | Random numbers | Chain | Last Call |
 | [5](kip-5.md) | Contracts and functions that are always there | Chain | Last Call |
 | [6](kip-6.md) | A price for new data, and larger blocks | Chain | Last Call |
+| [7](kip-7.md) | How websites talk to a wallet | Interface | Last Call |
+| [8](kip-8.md) | RPC methods for developers | Interface | Last Call |
 
 KIP-2 to KIP-6 start together at slot 35400 (December 27, 2026, 08:20 UTC), with one entry in `upgrades` of `web/static/network.json`.

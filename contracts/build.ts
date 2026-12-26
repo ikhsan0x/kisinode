@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import solc from 'solc';
 
 const root = import.meta.dir;
-const names = ['Probe', 'Token', 'WrappedKisi'];
+const names = ['Lottery', 'Probe', 'Token', 'WrappedKisi'];
+/** Only used by others. */
+const libraries = ['KisiRandom'];
 /** Part of every network from the beginning, so `core` holds its final code. */
 const builtIn = { WrappedKisi: join(root, '../core/src/system/wrapped_kisi.hex') };
 const read = (path: string) => readFileSync(path, 'utf8');
@@ -15,7 +17,7 @@ const read = (path: string) => readFileSync(path, 'utf8');
 const input = {
 	language: 'Solidity',
 	sources: Object.fromEntries(
-		names.map((name) => [`${name}.sol`, { content: read(join(root, 'src', `${name}.sol`)) }])
+		[...names, ...libraries].map((name) => [`${name}.sol`, { content: read(join(root, 'src', `${name}.sol`)) }])
 	),
 	settings: {
 		// The rules that `core/src/evm.rs` applies

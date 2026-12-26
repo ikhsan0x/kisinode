@@ -14,6 +14,15 @@ export interface SavedContract {
 	abi: Abi;
 }
 
+/** A website that knows the address of the user, and may ask for transactions. */
+export interface Site {
+	origin: string;
+	/** The account that it knows. */
+	address: string;
+	/** Unix time in seconds. */
+	since: number;
+}
+
 export type SettingsLanguage = 'en' | 'id';
 
 interface Stored {
@@ -32,6 +41,7 @@ interface Stored {
 	wordsSeen: boolean;
 	contacts: Contact[];
 	contracts: SavedContract[];
+	sites: Site[];
 }
 
 const KEY = 'kisinode-settings';
@@ -48,7 +58,8 @@ const DEFAULTS: Stored = {
 	notifyIncluded: false,
 	wordsSeen: false,
 	contacts: [],
-	contracts: []
+	contracts: [],
+	sites: []
 };
 
 /** Until December 2026, every browser stored Indonesian even if nobody had chosen it. So
@@ -71,6 +82,17 @@ function load(): Stored {
 
 class Settings {
 	stored = $state(browser ? load() : { ...DEFAULTS });
+
+	constructor() {
+		// Another tab or the window for websites, or this tab would undo their changes
+		if (browser) {
+			addEventListener('storage', ({ key }) => {
+				if (key !== KEY) return;
+				Object.assign(this.stored, load());
+				this.applyTheme();
+			});
+		}
+	}
 
 	get language(): 'id' | 'en' {
 		const { language } = this.stored;

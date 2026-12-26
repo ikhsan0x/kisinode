@@ -1,0 +1,19 @@
+{
+	"name": "kisinode",
+	"version": "0.1.0",
+	"description": "Connects websites with Kisinode wallets, and signs in sessions",
+	"license": "MIT",
+	"type": "module",
+	"packageManager": "bun@1.5.0",
+	"repository": { "type": "git", "url": "https://github.com/ikhsan0x/kisinode", "directory": "sdk" },
+	"exports": { "types": "./dist/index.d.ts", "default": "./dist/kisinode.js" },
+	"files": ["dist"],
+	"scripts": {
+		"build": "bun build.ts",
+		"check": "tsc --noEmit"
+	},
+	"devDependencies": {
+		"@types/bun": "^1.3.0",
+		"typescript": "^6.0.3"
+	}
+}

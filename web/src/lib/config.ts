@@ -18,6 +18,8 @@ export interface NetworkConfig {
 	faucet?: string;
 	/** KisiScan, which knows the names of verified contracts. */
 	explorer?: string;
+	/** JSON-RPC of a node, for the window in which other websites ask for something. */
+	rpc?: string;
 	/** Tell a browser its public address, so that others can reach it. */
 	iceServers: RTCIceServer[];
 }

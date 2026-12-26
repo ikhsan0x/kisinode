@@ -73,9 +73,12 @@ await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'tota
 | State | `eth_getBalance`, `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_call` |
 | Blocks | `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getBlockTransactionCountBy…` |
 | Transactions | `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getTransactionByBlock…AndIndex` |
-| Events | `eth_getLogs`, at most 10,000 blocks per request |
+| Events | `eth_getLogs`, at most 10,000 blocks per request, filters, and `eth_subscribe` over WebSocket |
+| Trying out | `eth_simulateV1`, `eth_createAccessList`, `debug_traceTransaction`, `debug_traceCall`, `debug_traceBlockBy…` |
+| Others | `web3_sha3`, `txpool_status`, `eth_getTransactionBySenderAndNonce` |
 | Kisinode | `kisi_prepareTransaction` (nonce, gas and price), `kisi_sendTransaction` (a transaction in `borsh` as hex), `kisi_getRules` (gas limit, prices and upgrades), `kisi_getSessions`, `kisi_getRandomness`, and those for [stakes](STAKING.md#rpc) |
 
+- Limits and reasons are in [KIP-8](../kips/kip-8.md). Websites that also want to send use [the library](DAPPS.md).
 - The state is only there for the last 1,000 blocks.
 - `latest`, `safe` and `finalized` mean the same, because every block is final at once.
 - `r`, `s` and `v` are always zero. ML-DSA signatures do not fit into that format.

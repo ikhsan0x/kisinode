@@ -1,0 +1,179 @@
+/** What other websites can ask this wallet for, in a window of its own. The other side is
+ * in `sdk/src/popup.ts`, and the rules are in kips/kip-7.md. */
+import { hashMessage, hashTypedData, hexToString, isHex, type Hex } from 'viem';
+import { app } from './app.svelte';
+import { fromUnits } from './format';
+import type { Call, Key, Permissions, Prepared, Wish } from './node/types';
+import { rpc } from './rpc';
+import { settings } from './settings.svelte';
+
+/** Codes of EIP-1193. */
+export const REJECTED = 4001;
+const UNAUTHORIZED = 4100;
+const UNSUPPORTED = 4200;
+const INVALID = -32602;
+const TRY_AGAIN = -32000;
+
+export class RequestError extends Error {
+	constructor(
+		readonly code: number,
+		message: string
+	) {
+		super(message);
+	}
+}
+
+export type Asked =
+	| { kind: 'connect' }
+	| { kind: 'send'; calls: Call[] }
+	| { kind: 'message'; text: string; hash: Hex }
+	/** `fields` are shown as they are. */
+	| { kind: 'typed'; name: string; contract?: string; fields: string; hash: Hex }
+	| { kind: 'open'; number: number; root: string; permissions: Permissions }
+	| { kind: 'close'; number: number };
+
+/** Whether a website may ask at all. Without encryption, anybody in between could. */
+export function isTrustworthy(origin: string): boolean {
+	// Files on the disk and sandboxes have no origin
+	if (!URL.canParse(origin)) return false;
+	const { protocol, hostname } = new URL(origin);
+	return protocol === 'https:' || (protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(hostname));
+}
+
+export const isConnected = (origin: string) =>
+	settings.stored.sites.some((site) => site.origin === origin && site.address === app.address);
+
+export function connect(origin: string): void {
+	const others = settings.stored.sites.filter((site) => site.origin !== origin);
+	const site = { origin, address: app.address, since: Math.floor(Date.now() / 1000) };
+	settings.set({ sites: [site, ...others] });
+}
+
+const inKisi = (units: unknown) => fromUnits(BigInt((units as string | undefined) ?? 0));
+const toKisi = async (address: string) => (await app.call('readAddress', address)).address;
+
+/** Reads a request of a website. Fails with a `RequestError` for its developer. */
+export async function read(origin: string, method: string, params: any): Promise<Asked> {
+	if (method === 'connect') return { kind: 'connect' };
+	const { hex } = await app.call('readAddress', app.address);
+	if (!isConnected(origin) || String(params?.from).toLowerCase() !== hex.toLowerCase()) {
+		throw new RequestError(UNAUTHORIZED, 'this account is not connected to this website');
+	}
+	try {
+		switch (method) {
+			case 'send': {
+				const calls = (params.calls as any[]).map(async ({ to, value, data }) => ({
+					to: await toKisi(to),
+					value: inKisi(value),
+					input: data === undefined || isHex(data, { strict: true }) ? (data ?? '0x') : fail()
+				}));
+				return { kind: 'send', calls: await Promise.all(calls) };
+			}
+			case 'signMessage': {
+				const raw = params.message as string;
+				const message = isHex(raw) ? { raw } : raw;
+				return { kind: 'message', text: readable(raw), hash: hashMessage(message) };
+			}
+			case 'signTypedData': {
+				const typed = JSON.parse(params.data);
+				const { name = '', verifyingContract, chainId } = typed.domain ?? {};
+				// A permission for another chain would be of no use to anybody honest
+				if (chainId !== undefined && Number(chainId) !== 5474) fail();
+				return {
+					kind: 'typed',
+					name: String(name),
+					contract: verifyingContract && (await toKisi(verifyingContract)),
+					fields: JSON.stringify(typed.message, null, 2),
+					hash: hashTypedData(typed)
+				};
+			}
+			case 'openSession': {
+				const targets = (params.targets as any[]).map(async ({ contract, functions, tokens }) => ({
+					contract: await toKisi(contract),
+					functions: (functions as string[]).map((name) => name.replace(/^0x/, '')),
+					tokens: tokens as string | null
+				}));
+				return {
+					kind: 'open',
+					number: Number(params.number),
+					root: String(params.root),
+					permissions: {
+						expires: Number(params.expires),
+						limit: inKisi(params.limit),
+						payments: params.payments === true,
+						targets: await Promise.all(targets)
+					}
+				};
+			}
+			case 'closeSession':
+				return { kind: 'close', number: Number(params.number) };
+		}
+	} catch (error) {
+		console.error(error);
+		throw new RequestError(INVALID, `the parameters of ${method} cannot be read`);
+	}
+	throw new RequestError(UNSUPPORTED, `${method} is not supported`);
+}
+
+function fail(): never {
+	throw new Error('invalid');
+}
+
+function readable(message: string): string {
+	if (!isHex(message)) return message;
+	const text = hexToString(message);
+	// Bytes that are no text would only look like nonsense
+	return /[\0-\x08\x0e-\x1f\ufffd]/.test(text) ? message : text;
+}
+
+export function wishOf(asked: Asked): Wish | undefined {
+	switch (asked.kind) {
+		case 'send':
+			return { calls: asked.calls };
+		case 'open':
+			return { open: { root: asked.root, permissions: asked.permissions } };
+		case 'close':
+			return { close: asked.number };
+	}
+}
+
+/** Asks the network for the number and the price of a transaction. Fails with an
+ * `RpcError` if a contract would refuse it. */
+export async function prepare(wish: Wish): Promise<Prepared> {
+	const { hex: from } = await app.call('readAddress', app.address);
+	const action = await app.call('encodeWish', wish);
+	const answer = await rpc.ask<Record<string, any>>('kisi_prepareTransaction', { from, action });
+	return {
+		chainId: Number(answer.chainId),
+		nonce: Number(answer.nonce),
+		needsPublicKey: answer.needsPublicKey,
+		gas: Number(answer.gas),
+		maxFeePerGas: BigInt(answer.maxFeePerGas).toString(),
+		maxPriorityFeePerGas: BigInt(answer.maxPriorityFeePerGas).toString()
+	};
+}
+
+/** Most KISI that the network can take for it. */
+export const highestFee = ({ gas, maxFeePerGas }: Prepared) =>
+	fromUnits(BigInt(gas) * BigInt(maxFeePerGas));
+
+/** Does what the user has agreed to. Resolves to the answer for the website. */
+export async function carryOut(asked: Asked, origin: string, key: Key, prepared?: Prepared): Promise<unknown> {
+	if (asked.kind === 'message' || asked.kind === 'typed') {
+		const { hex } = await app.call('readAddress', app.address);
+		// The network learns the key of an account from its first transaction
+		const sent = await rpc.ask<Hex>('eth_getTransactionCount', hex, 'latest');
+		return app.call('signHash', key, asked.hash, Number(sent) === 0);
+	}
+	const wish = wishOf(asked);
+	if (!wish || !prepared) throw new Error('unexpected');
+	if (asked.kind === 'open' && prepared.nonce !== asked.number) {
+		throw new RequestError(TRY_AGAIN, 'another transaction came first, ask again');
+	}
+	const transaction = await app.call('signWish', key, prepared, wish);
+	if (asked.kind === 'open') {
+		await app.call('noteSession', asked.number, new URL(origin).host, asked.permissions.expires);
+	}
+	const hash = await rpc.ask<Hex>('kisi_sendTransaction', transaction);
+	return asked.kind === 'open' ? { hash, number: asked.number } : hash;
+}

@@ -106,6 +106,8 @@ jobs:
         with:
           bun-version-file: web/package.json
       - run: cargo build --locked --release -p kisinode
+      - run: bun install --frozen-lockfile && bun run build && bun run check
+        working-directory: sdk
       - run: bun install --frozen-lockfile && bun run wasm && bun run build
         working-directory: web
       - run: bun install --no-save playwright@1.63.0 && bun --bun x playwright install --with-deps chromium

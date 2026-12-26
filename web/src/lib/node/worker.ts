@@ -5,6 +5,7 @@
 import init, {
 	WebNode,
 	checkPhrase,
+	encodeWish,
 	newPhrase,
 	openPhrase,
 	passkeyPassword,
@@ -13,6 +14,8 @@ import init, {
 	readAddress,
 	sealForPasskey,
 	sealPhrase,
+	signHash,
+	signWish,
 	suggestWords
 } from '../wasm/kisi';
 import { Storage, type Entry, type StoredSession, type StoredWallet } from './storage';
@@ -244,9 +247,17 @@ async function seal(seed: Uint8Array<ArrayBuffer>): Promise<Pick<StoredSession, 
 	return { seed: new Uint8Array(sealed), iv };
 }
 
+/** Adds a session, and forgets those that are over. */
+const remember = (session: StoredSession) =>
+	storage.changeSessions((sessions) => {
+		const now = Date.now() / 1000;
+		const others = sessions.filter(({ number, expires }) => number !== session.number && expires > now);
+		return [...others, session];
+	});
+
 async function unseal({ seed, iv }: StoredSession): Promise<Uint8Array> {
 	const key = await storage.sealingKey();
-	const algorithm = { name: 'AES-GCM', iv };
+	const algorithm = { name: 'AES-GCM', iv: iv! };
 	return new Uint8Array(await crypto.subtle.decrypt(algorithm, key, seed as BufferSource));
 }
 
@@ -256,7 +267,7 @@ async function offerFor(calls: Call[]): Promise<SessionOffer | undefined> {
 	const next = node.nextNonce();
 	// A key whose transaction got lost cannot sign another one. The password can
 	const free = (await storage.sessions()).filter(
-		({ number, used }) => !(next - number - 1 in used)
+		({ number, used, seed }) => seed && !(next - number - 1 in used)
 	);
 	if (free.length === 0) return undefined;
 	const numbers = Float64Array.from(free, ({ number }) => number);
@@ -266,6 +277,10 @@ async function offerFor(calls: Call[]): Promise<SessionOffer | undefined> {
 	return { ...offer, expires: session.expires, name: session.name };
 }
 
+const toHex = (bytes: Uint8Array) =>
+	`0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+const fromHex = (hex: string) =>
+	Uint8Array.from(plain(hex).match(/../g) ?? [], (pair) => parseInt(pair, 16));
 const plain = (hex: string) => hex.replace(/^0x/, '');
 
 type Handlers = {
@@ -285,6 +300,20 @@ const handlers: Handlers = {
 		if (wallet) await start(wallet.address);
 		return wallet ? infoOf(wallet) : null;
 	},
+
+	async openWallet() {
+		await init();
+		storage = await Storage.open();
+		wallet = await storage.wallet();
+		if (wallet) [wallet.address] = readAddress(wallet.address);
+		return wallet ? infoOf(wallet) : null;
+	},
+	signWish: (key, prepared, wish) =>
+		toHex(signWish(vault(), passwordOf(key), JSON.stringify(prepared), JSON.stringify(wish), random(32))),
+	encodeWish: (wish) => toHex(encodeWish(JSON.stringify(wish))),
+	signHash: (key, hash, withKey) =>
+		toHex(signHash(vault(), passwordOf(key), fromHex(hash), withKey, random(32))),
+	noteSession: (number, name, expires) => remember({ number, name, expires, used: {} }),
 
 	async trust(...checkpoint) {
 		const [block, seen, most] = checkpoint;
@@ -341,24 +370,26 @@ const handlers: Handlers = {
 	send: (key, calls) =>
 		sent(running().send(vault(), passwordOf(key), JSON.stringify(calls), random(32))),
 	async sendInSession(number, calls) {
-		const all = await storage.sessions();
-		const session = all.find((session) => session.number === number);
-		if (!session) throw new Error('session_over');
+		const session = (await storage.sessions()).find((session) => session.number === number);
+		if (!session?.seed) throw new Error('session_over');
 		const seed = await unseal(session);
 		const signed = running().signInSession(number, seed, JSON.stringify(calls));
 		const [key, id, transaction] = signed as [number, string, Uint8Array];
-		if ((session.used[key] ?? id) !== id) throw new Error('session_busy');
-		session.used[key] = id;
 		// Before anybody can see the signature, or a crash could make the key sign again
-		await storage.saveSessions(all);
+		await storage.changeSessions((sessions) => {
+			const session = sessions.find((session) => session.number === number);
+			if (!session || (session.used[key] ?? id) !== id) throw new Error('session_busy');
+			session.used[key] = id;
+			return sessions;
+		});
 		return sent(running().submit(transaction));
 	},
 	async sessions() {
 		const open = JSON.parse(running().sessions()) as SessionView[];
 		const own = await storage.sessions();
 		return open.map((session) => {
-			const here = own.find(({ number }) => number === session.number);
-			return { ...session, here: here !== undefined, name: here?.name };
+			const known = own.find(({ number }) => number === session.number);
+			return { ...session, here: known?.seed !== undefined, name: known?.name };
 		});
 	},
 	async openSession(key, permissions, name) {
@@ -371,12 +402,8 @@ const handlers: Handlers = {
 			used: {},
 			...(await seal(seed))
 		};
-		const now = Date.now() / 1000;
-		const others = (await storage.sessions()).filter(
-			({ number, expires }) => number !== session.number && expires > now
-		);
 		// First, because a session without its keys would be of no use
-		await storage.saveSessions([...others, session]);
+		await remember(session);
 		const request = JSON.stringify(permissions);
 		const password = passwordOf(key);
 		return sent(node.openSession(vault(), password, request, session.number, seed, random(32)));

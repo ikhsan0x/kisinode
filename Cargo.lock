@@ -2595,6 +2595,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kisi-sdk"
+version = "0.0.0"
+dependencies = [
+ "borsh",
+ "kisi-core",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "kisi-spike-state-evm"
 version = "0.0.0"
 dependencies = [

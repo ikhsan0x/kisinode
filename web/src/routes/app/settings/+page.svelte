@@ -26,6 +26,12 @@
 			<Row icon="clock" label={t().sessions.title} href={resolve('/app/settings/sessions')} />
 		{/if}
 		<Row
+			icon="globe"
+			label={t().connect.sites}
+			value={String(stored.sites.length)}
+			href={resolve('/app/settings/sites')}
+		/>
+		<Row
 			icon="people"
 			label={t().settings.contacts}
 			value={String(stored.contacts.length)}

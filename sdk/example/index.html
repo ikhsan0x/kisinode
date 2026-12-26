@@ -1,0 +1,142 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!--
+	A lottery for three people, in one file. See docs/DAPPS.md.
+
+	Deploy contracts/build/Lottery.json, then open this page from a web server with
+	?contract=0x… On localhost it can also use another wallet, node and library.
+-->
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Lottery on Kisinode</title>
+		<style>
+			:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+			body { max-width: 420px; margin: 0 auto; padding: 24px 16px; }
+			button { min-height: 44px; padding: 0 16px; font: inherit; }
+			main { display: grid; gap: 12px; }
+			output { overflow-wrap: anywhere; }
+		</style>
+	</head>
+	<body>
+		<main>
+			<h1>Lottery</h1>
+			<p>Three seats for 0.1 KISI each. One of them gets everything.</p>
+			<output id="state">Loading…</output>
+			<button id="connect">Connect wallet</button>
+			<button id="login" hidden>Sign in</button>
+			<button id="join" hidden>Take a seat</button>
+			<button id="rest" hidden>Take all free seats</button>
+			<button id="session" hidden>Play for an hour without asking me</button>
+			<button id="close" hidden>Ask me again</button>
+			<button id="finish" hidden>Draw the winner</button>
+			<output id="log" role="status"></output>
+		</main>
+
+		<script type="module">
+			const query = new URLSearchParams(location.search);
+			const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+			const option = (name, usual) => (local && query.get(name)) || usual;
+			const library = option('sdk', 'https://kisinode.kevincode.space/sdk/0.1/kisinode.js');
+			const { KisinodeProvider, Session, announce, verifyMessage } = await import(library);
+
+			const contract = query.get('contract');
+			const rpc = option('rpc', undefined);
+			const provider = new KisinodeProvider({ wallet: option('wallet', undefined), rpc });
+			announce(provider);
+
+			// The first 4 bytes of the hash of each function
+			const JOIN = '0xb688a363';
+			const FINISH = '0xd56b2889';
+			const DECIDED_BY = '0xa1d120dc';
+			const ROUND = '0x146ca531';
+			const PLAYERS = '0xdc0b3564';
+			const seat = { to: contract, value: 10n ** 17n, data: JOIN };
+
+			const $ = (id) => document.getElementById(id);
+			const say = (text) => ($('log').textContent = text);
+			const read = async (data) => BigInt(await provider.ask('eth_call', { to: contract, data }, 'latest'));
+			let session = await Session.restore(provider);
+			let free = 3;
+
+			async function show() {
+				const players = await provider.ask('eth_call', { to: contract, data: PLAYERS }, 'latest');
+				const [round, decidedBy] = await Promise.all([read(ROUND), read(DECIDED_BY)]);
+				const seats = Number(BigInt('0x' + players.slice(66, 130)));
+				free = 3 - seats;
+				$('state').textContent = `Round ${round + 1n}: ${seats} of 3 seats are taken`;
+				const { account } = provider;
+				$('connect').hidden = Boolean(account);
+				$('login').hidden = !account;
+				$('join').hidden = $('rest').hidden = !account || decidedBy !== 0n;
+				$('close').hidden = !session;
+				$('session').hidden = !account || Boolean(session);
+				$('finish').hidden = !account || decidedBy === 0n;
+			}
+
+			/** Uses the session if there is one, or asks the user. */
+			async function send(...calls) {
+				const from = provider.account;
+				const hash = session
+					? await session.send(calls)
+					: (await provider.request({ method: 'wallet_sendCalls', params: [{ from, calls }] })).id;
+				say('Waiting for the block…');
+				while (!(await provider.ask('eth_getTransactionReceipt', hash))) {
+					await new Promise((resolve) => setTimeout(resolve, 1000));
+				}
+			}
+
+			const actions = {
+				connect: async () => {
+					await provider.request({ method: 'eth_requestAccounts' });
+					say(`Hello ${provider.account}`);
+				},
+				// A real website lets its server choose the text and check the signature
+				login: async () => {
+					const message = `Sign in to ${location.host}\nNumber: ${crypto.randomUUID()}`;
+					const address = provider.account;
+					const signature = await provider.request({ method: 'personal_sign', params: [message, address] });
+					say((await verifyMessage({ address, message, signature }, rpc)) ? 'You are signed in' : 'Wrong signature');
+				},
+				join: async () => {
+					await send(seat);
+					say('You have a seat');
+				},
+				// Either all of them, or none
+				rest: async () => {
+					await send(...Array(free).fill(seat));
+					say('You have all the seats that were left');
+				},
+				close: async () => {
+					await session.close();
+					session = null;
+					say('Every transaction needs your approval again');
+				},
+				session: async () => {
+					const contracts = [{ address: contract, functions: ['join()', 'finish()'] }];
+					session = await Session.open(provider, { duration: 3600, limit: 10n ** 18n, contracts });
+					say('The session is open');
+				},
+				finish: async () => {
+					const round = await read(ROUND);
+					await send({ to: contract, data: FINISH });
+					say((await read(ROUND)) > round ? 'There is a winner' : 'One more block is needed, draw again');
+				}
+			};
+			for (const [id, action] of Object.entries(actions)) {
+				$(id).onclick = async () => {
+					$(id).disabled = true;
+					try {
+						await action();
+					} catch (error) {
+						say(error.message);
+					}
+					$(id).disabled = false;
+					await show();
+				};
+			}
+			await show();
+		</script>
+	</body>
+</html>
