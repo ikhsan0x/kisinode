@@ -4,15 +4,15 @@ use std::{
 };
 
 use kisi_chain::{
-    Checkpoint, Fee, Storage, SubmitError, explorer::signers, revert_reason, suggested_fee,
-    unhex_vec,
+    Checkpoint, Fee, Storage, SubmitError, Witness, explorer::signers, revert_reason,
+    suggested_fee, unhex_vec,
 };
 use kisi_core::{
-    Action, Address, Amount, Genesis, Transaction,
+    Action, Address, Amount, Genesis, MAX_STEPS, Step, Transaction,
     block::{Block, Header},
     crypto::Hash,
     evm::{CallError, Log, MAX_CALL_GAS, Outcome},
-    ledger::{InvalidTransaction, Ledger, Simulation},
+    ledger::{InvalidTransaction, Ledger, Simulation, most_gas},
     state::Account,
 };
 use serde_json::{Value, json};
@@ -121,8 +121,9 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
         "eth_estimateGas" => {
             params.no_overrides(2)?;
             let (sender, action) = params.action(0)?;
-            let first = node.pending(sender)?.key.is_none();
-            let gas = node.gas_for(sender, &action, first).map_err(call_error)?;
+            let witness = params.witness(0, node.pending(sender)?.key.is_none());
+            let gas = node.gas_for(sender, &action, witness);
+            let gas = gas.map_err(call_error)?;
             gas.map(quantity).map_err(|outcome| reverted(&outcome))
         }
         "kisi_prepareTransaction" => prepare(node, params),
@@ -130,6 +131,28 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             let stakes = node.stakes()?;
             Ok(stakes.map(|stakes| views::stakes(&stakes, node)).into())
         }
+        "kisi_getSessions" => {
+            let (address, header) = (params.address(0)?, params.state(node, 1)?);
+            let sessions = Ledger::at(&header, node.store()).sessions(address)?;
+            let nonce = Ledger::at(&header, node.store()).account(address)?.nonce;
+            let now = node.genesis().slot_time(node.next_slot());
+            let open = sessions.iter().filter(|s| s.is_open(nonce, now));
+            Ok(open.map(views::session).collect::<Vec<_>>().into())
+        }
+        "kisi_getRandomness" => {
+            let Some(header) = params.block(node, 0)? else {
+                return Ok(Value::Null);
+            };
+            Ok(json!({
+                "height": quantity(header.height),
+                "random": bytes(&views::random_of(&header)),
+                // Before the upgrade, anybody could know it in advance
+                "isRandom": header.has_random(),
+                "reveal": header.has_random().then(|| bytes(&header.random.reveal)),
+                "revealedBy": views::address(header.proposer),
+            }))
+        }
+        "kisi_getRules" => Ok(views::rules(node)),
         "kisi_getStaker" => {
             let own = node.stakes_of(params.address(0)?)?;
             Ok(views::own_stakes(&own, node.genesis()))
@@ -246,7 +269,7 @@ fn prepare(node: &Node, params: &Params<'_>) -> Reply {
     let (sender, action) = params.action(0)?;
     let pending = node.pending(sender)?;
     let first = pending.key.is_none();
-    let gas = node.gas_limit_for(sender, &action, first);
+    let gas = node.gas_limit_for(sender, &action, params.witness(0, first));
     let gas = gas.map_err(call_error)?;
     let gas = gas.map_err(|outcome| reverted(&outcome))?;
     let fee = fee(node)?;
@@ -593,6 +616,7 @@ impl Params<'_> {
     fn action(&self, index: usize) -> Result<(Address, Action), RpcError> {
         let request = &self.0[index];
         let optional = |name: &str| Some(&request[name]).filter(|value| !value.is_null());
+        let sponsor = optional("sponsor");
         let from = match optional("from") {
             Some(from) => parse_address(from).ok_or_else(|| self.wrong(index, "a sender"))?,
             None => Address::from_bytes([0; Address::LEN]),
@@ -602,6 +626,20 @@ impl Params<'_> {
         if let Some(action) = optional("action") {
             let action = parse_bytes(action).and_then(|bytes| borsh::from_slice(&bytes).ok());
             return Ok((from, action.ok_or_else(|| self.wrong(index, "an action"))?));
+        }
+        if let Some(calls) = optional("calls") {
+            let calls = calls.as_array().filter(|calls| calls.len() <= MAX_STEPS);
+            let steps = calls.and_then(|calls| calls.iter().map(parse_step).collect());
+            let steps = steps.ok_or_else(|| self.wrong(index, "1 to 16 calls"))?;
+            let action = match sponsor {
+                Some(sponsor) => Action::Sponsored {
+                    sponsor: parse_address(sponsor)
+                        .ok_or_else(|| self.wrong(index, "a sponsor"))?,
+                    steps,
+                },
+                None => Action::Batch { steps },
+            };
+            return Ok((from, action));
         }
         let value = match optional("value") {
             Some(value) => parse_amount(value).ok_or_else(|| self.wrong(index, "a value"))?,
@@ -624,26 +662,53 @@ impl Params<'_> {
         Ok((from, action))
     }
 
+    /// How the sender would sign. `session: true` in the request means with a key of a
+    /// session.
+    fn witness(&self, index: usize, first: bool) -> Witness {
+        match self.0[index]["session"].as_bool() {
+            Some(true) => Witness::Session,
+            _ => Witness::of_account(first),
+        }
+    }
+
     fn simulation(&self, node: &Node, index: usize) -> Result<Simulation, RpcError> {
         let (sender, action) = self.action(index)?;
         let gas = parse_quantity(&self.0[index]["gas"]);
+        let mut steps = Vec::new();
         let (to, value, input) = match action {
             Action::Create { value, init_code } => (None, value, init_code),
             Action::Call { to, value, input } => (Some(to), value, input),
-            Action::RotateKey { .. } | Action::Stake(_) => {
+            Action::Batch { steps: all } | Action::Sponsored { steps: all, .. } => {
+                steps = all;
+                (Some(sender), Amount::ZERO, Vec::new())
+            }
+            Action::RotateKey { .. } | Action::Stake(_) | Action::Session(_) => {
                 return Err(self.wrong(index, "a call"));
             }
         };
-        let limit = MAX_CALL_GAS.min(node.spec().rules_at(node.next_slot()).gas_limit);
+        let limit = most_gas(node.spec(), node.next_slot());
         Ok(Simulation {
             sender,
             to,
             value,
             input,
+            steps,
             gas_limit: gas.unwrap_or(limit).min(limit),
             encoded_len: 0,
         })
     }
+}
+
+/// One of several calls, with the names that wallets use for them (EIP-5792).
+fn parse_step(call: &Value) -> Option<Step> {
+    let optional = |name: &str| Some(&call[name]).filter(|value| !value.is_null());
+    Some(Step {
+        to: parse_address(optional("to")?)?,
+        value: optional("value").map_or(Some(Amount::ZERO), parse_amount)?,
+        input: optional("data")
+            .or(optional("input"))
+            .map_or(Some(Vec::new()), parse_bytes)?,
+    })
 }
 
 /// A number, a name like `latest`, a hash, or an object with a number or a hash.

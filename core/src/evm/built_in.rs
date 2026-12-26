@@ -21,16 +21,17 @@ use revm::{
     interpreter::{CallInputs, InterpreterResult},
     precompile::{
         EthPrecompileOutput, EthPrecompileResult, Precompile, PrecompileHalt, PrecompileId,
-        Precompiles, blake2, bn254, call_eth_precompile, hash, identity, modexp, secp256k1,
-        u64_to_address,
+        PrecompileOutput, Precompiles, blake2, bn254, call_eth_precompile, hash, identity, modexp,
+        secp256k1, u64_to_address,
     },
     primitives::{Address as EvmAddress, AddressSet, Bytes},
 };
 
-use super::to_evm;
+use super::{World, from_evm, to_evm};
 use crate::{
     Address,
-    crypto::{Domain, MlDsa44, SignatureScheme},
+    crypto::{Domain, MlDsa44, Signature, SignatureScheme},
+    system::{self, KISI_RANDOM},
 };
 
 /// Checks an ML-DSA-44 signature with the context `KISI-v1/contract`. The input is
@@ -43,6 +44,20 @@ pub const ML_DSA_44: Address = {
 };
 pub const ML_DSA_44_GAS: u64 = 35_000;
 
+/// Checks that an account of this network has signed, with whatever key it has now. The
+/// input is the address in 32 bytes, the 32-byte message and the ML-DSA-44 signature,
+/// with the same context as above. Returns 1 or 0 as 32 bytes. Exists from the upgrade
+/// with sessions on, like [`KISI_RANDOM`].
+pub const ACCOUNT_SIGNATURE: Address = {
+    let mut bytes = [0; Address::LEN];
+    (bytes[18], bytes[19]) = (0x4b, 0x02);
+    Address::from_bytes(bytes)
+};
+/// The account has to be found first.
+const ACCOUNT_SIGNATURE_GAS: u64 = ML_DSA_44_GAS + 2_600;
+/// As much as reading a slot of a contract.
+const RANDOM_GAS: u64 = 2_100;
+
 // Next to the prices of Ethereum: 3,000, 150, 6,000, 45,000 and 34,000
 const RECOVER_GAS: u64 = 60_000;
 const ADD_GAS: u64 = 1_000;
@@ -51,8 +66,35 @@ const PAIRING_GAS: u64 = 200_000;
 const PAIRING_POINT_GAS: u64 = 140_000;
 
 /// Whether calling this address runs built-in code.
-pub(crate) fn is_built_in(address: Address) -> bool {
-    all().contains(&to_evm(address))
+pub(crate) fn is_built_in(address: Address, is_extended: bool) -> bool {
+    functions(is_extended).contains(&to_evm(address))
+}
+
+fn functions(is_extended: bool) -> &'static Precompiles {
+    static EXTENDED: OnceLock<Precompiles> = OnceLock::new();
+    if !is_extended {
+        return all();
+    }
+    EXTENDED.get_or_init(|| {
+        let mut extended = all().clone();
+        // Only their addresses count here. `BuiltIn` answers itself, since they need
+        // the ledger
+        let elsewhere = |name, address| {
+            Precompile::new(
+                PrecompileId::custom(name),
+                to_evm(address),
+                |_, gas, reservoir| {
+                    let nothing = |_: &[u8], _| Err(PrecompileHalt::OutOfGas);
+                    Ok(call_eth_precompile(nothing, &[], gas, reservoir))
+                },
+            )
+        };
+        extended.extend([
+            elsewhere("ACCOUNT_SIGNATURE", ACCOUNT_SIGNATURE),
+            elsewhere("KISI_RANDOM", KISI_RANDOM),
+        ]);
+        extended
+    })
 }
 
 fn all() -> &'static Precompiles {
@@ -138,9 +180,75 @@ fn verify_ml_dsa_44(input: &[u8], gas_limit: u64) -> EthPrecompileResult {
 }
 
 /// Like the provider of `revm`, but only with the functions above.
-pub(super) struct BuiltIn;
+pub(super) struct BuiltIn<'a, W> {
+    pub world: &'a W,
+    /// Of the block that is being built.
+    pub height: u64,
+    pub is_extended: bool,
+}
 
-impl<CTX: ContextTr> PrecompileProvider<CTX> for BuiltIn {
+impl<W: World> BuiltIn<'_, W> {
+    /// Runs a function that needs the ledger. `None` for any other one.
+    /// Fails only if the storage does.
+    fn ask(
+        &self,
+        address: Address,
+        input: &[u8],
+        gas: u64,
+    ) -> anyhow::Result<Option<EthPrecompileResult>> {
+        let price = match address {
+            ACCOUNT_SIGNATURE => ACCOUNT_SIGNATURE_GAS,
+            KISI_RANDOM => RANDOM_GAS,
+            _ => return Ok(None),
+        };
+        if gas < price {
+            return Ok(Some(Err(PrecompileHalt::OutOfGas)));
+        }
+        let answer = match address {
+            ACCOUNT_SIGNATURE => self.check(input)?,
+            _ => self.random(input)?,
+        };
+        let answer = Bytes::copy_from_slice(&answer);
+        Ok(Some(Ok(EthPrecompileOutput::new(price, answer))))
+    }
+
+    fn check(&self, input: &[u8]) -> anyhow::Result<[u8; 32]> {
+        const LEN: usize = 2 * 32 + MlDsa44::SIGNATURE_LEN;
+        let mut answer = [0; 32];
+        if input.len() != LEN || input[..12] != [0; 12] {
+            return Ok(answer);
+        }
+        let (words, signature) = input.split_at(2 * 32);
+        let address = words[12..32].try_into().expect("20 bytes");
+        let Some(key) = self.world.key(Address::from_bytes(address))? else {
+            return Ok(answer);
+        };
+        let signature = Box::<[u8]>::from(signature).try_into();
+        let signature = Signature::MlDsa44(signature.expect("the length was checked"));
+        let valid = key.verify(Domain::Contract, &words[32..], &signature);
+        answer[31] = u8::from(valid.is_ok());
+        Ok(answer)
+    }
+
+    /// The random number of the block with the height in the input. Zero if it is
+    /// older than 256 blocks, or does not exist yet.
+    fn random(&self, input: &[u8]) -> anyhow::Result<[u8; 32]> {
+        let height = match input.split_at_checked(24) {
+            Some((high, low)) if low.len() == 8 && high == [0; 24] => {
+                u64::from_be_bytes(low.try_into().expect("8 bytes"))
+            }
+            _ => return Ok([0; 32]),
+        };
+        match self.height.checked_sub(height) {
+            Some(age) if age < system::RECENT => {
+                self.world.storage(KISI_RANDOM, system::random_slot(height))
+            }
+            _ => Ok([0; 32]),
+        }
+    }
+}
+
+impl<CTX: ContextTr, W: World> PrecompileProvider<CTX> for BuiltIn<'_, W> {
     type Output = InterpreterResult;
 
     fn set_spec(&mut self, _spec: <CTX::Cfg as Cfg>::Spec) -> bool {
@@ -152,12 +260,23 @@ impl<CTX: ContextTr> PrecompileProvider<CTX> for BuiltIn {
         context: &mut CTX,
         inputs: &CallInputs,
     ) -> Result<Option<InterpreterResult>, String> {
-        let Some(function) = all().get(&inputs.bytecode_address) else {
+        let address = &inputs.bytecode_address;
+        let Some(function) = functions(self.is_extended).get(address) else {
             return Ok(None);
         };
         let output = {
             let input = inputs.input.as_bytes(context);
-            function.execute(&input, inputs.gas_limit, inputs.reservoir)
+            let (gas, reservoir) = (inputs.gas_limit, inputs.reservoir);
+            let own = self.ask(from_evm(*address), &input, gas);
+            match own.map_err(|error| format!("{error:#}"))? {
+                Some(Ok(output)) => Ok(PrecompileOutput::new(
+                    output.gas_used,
+                    output.bytes,
+                    reservoir,
+                )),
+                Some(Err(halt)) => Ok(PrecompileOutput::halt(halt, reservoir)),
+                None => function.execute(&input, gas, reservoir),
+            }
         };
         let output = output.map_err(|error| error.to_string())?;
         let reason = output.halt_reason().filter(|reason| !reason.is_oog());
@@ -172,10 +291,10 @@ impl<CTX: ContextTr> PrecompileProvider<CTX> for BuiltIn {
     }
 
     fn warm_addresses(&self) -> &AddressSet {
-        all().addresses_set()
+        functions(self.is_extended).addresses_set()
     }
 
     fn contains(&self, address: &EvmAddress) -> bool {
-        all().contains(address)
+        functions(self.is_extended).contains(address)
     }
 }

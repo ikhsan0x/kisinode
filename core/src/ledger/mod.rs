@@ -16,15 +16,16 @@ use crate::{
     block::{Block, Header, transactions_root, witness_root},
     crypto::{Hash, PublicKey},
     evm::Outcome,
+    randomness::Random,
     staking::StakeAction,
     state::{Account, State, StateKey, StateStore, StateUpdate, commit_genesis},
 };
-use execution::Execution;
+use execution::{Execution, Reveal};
 use fees::required_gas_for;
 
 pub use execution::{ApplyError, InvalidTransaction, Ledger};
 pub use fees::{intrinsic_gas, next_base_fee, required_gas, split_fees};
-pub use simulate::Simulation;
+pub use simulate::{Simulation, most_gas};
 
 /// [`Header::results_root`] as long as there are no contracts.
 const NO_RESULTS: Hash = [0; 32];
@@ -43,6 +44,8 @@ pub enum BlockError {
     WrongProposer,
     #[error("the base fee is wrong")]
     WrongBaseFee,
+    #[error("the builder has to show the next link of its secrets")]
+    WrongLink,
     #[error("the header does not match the transactions")]
     WrongRoot,
     #[error("executing the transactions gives another result than the header")]
@@ -90,6 +93,7 @@ pub fn genesis_block(
         proposer: validators.proposer_address(0),
         gas_used: 0,
         base_fee: genesis.rules.min_base_fee,
+        random: Random::default(),
     };
     Ok((header, update))
 }
@@ -122,7 +126,8 @@ pub struct NewBlock {
     pub rejected: Vec<(Hash, InvalidTransaction)>,
 }
 
-/// Builds the block for `slot` from the candidates, in the given order.
+/// Builds the block for `slot` from the candidates, in the given order. Fails if the
+/// builder has to show a link of its secrets, see [`build_block_with`].
 pub fn build_block<S: StateStore>(
     spec: &ChainSpec,
     parent: &Header,
@@ -130,8 +135,22 @@ pub fn build_block<S: StateStore>(
     slot: u64,
     candidates: impl IntoIterator<Item = Transaction>,
 ) -> Result<NewBlock, BlockError> {
+    build_block_with(spec, parent, store, slot, None, candidates)
+}
+
+/// Like [`build_block`], for a builder that shows this link of its secrets. It has to
+/// exactly if [`Ledger::links`] has some for it.
+pub fn build_block_with<S: StateStore>(
+    spec: &ChainSpec,
+    parent: &Header,
+    store: &S,
+    slot: u64,
+    link: Option<Hash>,
+    candidates: impl IntoIterator<Item = Transaction>,
+) -> Result<NewBlock, BlockError> {
     let validators = validators_after(spec, parent, store)?;
-    let mut execution = Execution::new(spec, parent, store, slot, validators)?;
+    let reveal = Reveal::Link(link.unwrap_or_default());
+    let mut execution = Execution::new(spec, parent, store, slot, validators, reveal)?;
     let mut transactions = Vec::new();
     let mut rejected = Vec::new();
     // Senders with a transaction that did not fit. What they sent after it has to
@@ -218,7 +237,7 @@ pub fn check_stake<S: StateStore>(
     action: &StakeAction,
 ) -> Result<(), ApplyError> {
     let validators = validators_after(spec, parent, store)?;
-    let execution = Execution::new(spec, parent, store, slot, validators)
+    let execution = Execution::new(spec, parent, store, slot, validators, Reveal::Unknown)
         .map_err(|error| ApplyError::Storage(error.into()))?;
     execution.try_stake(sender, key, action).map(|_| ())
 }
@@ -237,7 +256,8 @@ pub fn verify_block<S: StateStore>(
     if !header.commits_to(&block.transactions) {
         return Err(BlockError::WrongRoot);
     }
-    let mut execution = Execution::new(spec, parent, store, header.slot, validators)?;
+    let reveal = Reveal::Link(header.random.reveal);
+    let mut execution = Execution::new(spec, parent, store, header.slot, validators, reveal)?;
     for (index, tx) in block.transactions.iter().enumerate() {
         execution.apply(tx).map_err(|error| match error {
             ApplyError::Invalid(reason) => BlockError::Transaction { index, reason },

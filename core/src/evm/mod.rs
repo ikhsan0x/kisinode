@@ -16,6 +16,7 @@ use revm::{
     Context, MainContext,
     bytecode::Bytecode,
     context::{ContextTr, Evm, JournalTr, TxEnv, result::ExecutionResult, result::HaltReason},
+    context_interface::cfg::gas_params::GasId,
     context_interface::result::{EVMError, InvalidTransaction as RevmInvalid},
     database_interface::{DBErrorMarker, Database},
     handler::{
@@ -28,19 +29,34 @@ use revm::{
 
 use crate::{
     Address, Amount,
-    crypto::{Hash, tagged_hash},
+    crypto::{Hash, PublicKey, tagged_hash},
     state::Account,
+    system,
 };
 use built_in::BuiltIn;
 
 pub(crate) use built_in::is_built_in;
-pub use built_in::{ML_DSA_44, ML_DSA_44_GAS};
+pub use built_in::{ACCOUNT_SIGNATURE, ML_DSA_44, ML_DSA_44_GAS};
 
 /// Never taken from a default, since a new version of `revm` may change that.
 const SPEC: SpecId = SpecId::OSAKA;
 
 /// Most gas that one contract call can use (EIP-7825).
 pub const MAX_CALL_GAS: u64 = 1 << 24;
+/// Gas for every byte that all nodes have to keep for good, from the upgrade with
+/// sessions on. See kips/kip-6.md for how these prices were found.
+pub const STATE_BYTE_GAS: u64 = 1_000;
+/// A new slot of a contract takes about 220 bytes, tree included.
+const NEW_SLOT_GAS: u64 = 220 * STATE_BYTE_GAS;
+/// A new account takes about 250.
+pub const NEW_ACCOUNT_GAS: u64 = 250 * STATE_BYTE_GAS;
+/// Changing a slot rewrites a part of the tree, which costs browsers the most time.
+/// 2,900 on Ethereum.
+const CHANGE_SLOT_GAS: u64 = 7_900;
+/// For every byte and topic of an event, which servers keep. 8 and 375 on Ethereum.
+const LOG_BYTE_GAS: u64 = 100;
+const LOG_TOPIC_GAS: u64 = 32 * LOG_BYTE_GAS;
+
 /// Largest code that creates a contract (EIP-3860).
 pub const MAX_INIT_CODE_LEN: usize = 49_152;
 
@@ -109,6 +125,8 @@ pub(crate) trait World {
     fn account(&self, address: Address) -> anyhow::Result<Account>;
     fn code(&self, address: Address) -> anyhow::Result<Option<Arc<Code>>>;
     fn storage(&self, address: Address, slot: Hash) -> anyhow::Result<Hash>;
+    /// Current key of an account, or `None` if it has never sent a transaction.
+    fn key(&self, address: Address) -> anyhow::Result<Option<PublicKey>>;
 }
 
 /// The block that a call is part of.
@@ -121,6 +139,9 @@ pub(crate) struct Environment {
     pub gas_limit: u64,
     pub base_fee: Amount,
     pub parent: Hash,
+    /// The random number of this block, from the upgrade on that brought them. New
+    /// data has its own price from then on.
+    pub random: Option<Hash>,
 }
 
 pub(crate) struct Call<'a> {
@@ -135,6 +156,19 @@ pub(crate) struct Call<'a> {
     pub gas_price: Amount,
     /// Gas that is used before the contract starts.
     pub intrinsic_gas: u64,
+    /// The same for data that all nodes have to keep.
+    pub intrinsic_state_gas: u64,
+    /// Most gas for anything but new data. What the limit has above that is only for
+    /// new data.
+    pub work_limit: u64,
+}
+
+/// What a call did.
+pub(crate) struct Ran {
+    pub outcome: Outcome,
+    pub changes: Changes,
+    /// The part of the gas that was not for new data, before refunds.
+    pub work: u64,
 }
 
 /// New state after a call. The gas is already paid, but nobody has received it.
@@ -159,7 +193,7 @@ pub(crate) fn run(
     world: &impl World,
     environment: &Environment,
     call: &Call<'_>,
-) -> Result<(Outcome, Changes), CallError> {
+) -> Result<Ran, CallError> {
     let tx = TxEnv {
         caller: to_evm(call.sender),
         kind: call
@@ -184,6 +218,12 @@ pub(crate) fn run(
         .modify_cfg_chained(|cfg| {
             cfg.set_spec_and_mainnet_gas_params(SPEC);
             cfg.chain_id = environment.chain_id;
+            cfg.tx_gas_limit_cap = Some(call.work_limit);
+            if environment.random.is_some() {
+                // The way to count it is EIP-8037, but the prices are our own
+                cfg.enable_amsterdam_eip8037 = true;
+                cfg.gas_params.override_gas(own_prices());
+            }
         })
         .modify_block_chained(|block| {
             block.number = U256::from(environment.height);
@@ -193,28 +233,38 @@ pub(crate) fn run(
             // Only informs contracts, because `gas_price` was checked before. A
             // price that does not fit is one that nobody could pay
             block.basefee = environment.base_fee.units().try_into().unwrap_or(u64::MAX);
-            // Known in advance, so it is not random. The documentation warns
-            block.prevrandao = Some(B256::from(environment.parent));
+            // Without real ones, it is known in advance. The documentation warns
+            let random = environment.random.unwrap_or(environment.parent);
+            block.prevrandao = Some(B256::from(random));
         })
         .with_tx(tx);
     // Not with `build_mainnet`, which would take the built-in functions of Ethereum
     let instructions = EthInstructions::new_mainnet_with_spec(SPEC);
-    let mut evm: Evm<_, (), _, _, EthFrame> = Evm::new(context, instructions, BuiltIn);
+    let built_in = BuiltIn {
+        world,
+        height: environment.height,
+        is_extended: environment.random.is_some(),
+    };
+    let mut evm: Evm<_, (), _, _, EthFrame> = Evm::new(context, instructions, built_in);
 
     let mut handler = KisiHandler {
         intrinsic_gas: call.intrinsic_gas,
+        intrinsic_state_gas: call.intrinsic_state_gas,
         types: PhantomData,
     };
     let result: Result<ExecutionResult, EVMError<StorageError, RevmInvalid>> =
         handler.run(&mut evm);
     let result = result.map_err(|error| match error {
         EVMError::Database(StorageError(error)) => CallError::Storage(error),
+        // Only a built-in function that could not read the ledger
+        EVMError::Custom(error) => CallError::Storage(anyhow::anyhow!(error)),
         // Not a problem of this node: every other one gets the same error
         error => CallError::Rejected(error.to_string()),
     })?;
     let changes = changes_of(evm.ctx.journal_mut().finalize()).map_err(CallError::Storage)?;
 
     let gas_used = result.tx_gas_used();
+    let work = result.gas().block_regular_gas_used();
     let created = result.created_address().map(from_evm);
     let outcome = match result {
         ExecutionResult::Success { logs, output, .. } => Outcome {
@@ -232,10 +282,38 @@ pub(crate) fn run(
         ExecutionResult::Revert { output, .. } => failure(gas_used, output.to_vec()),
         ExecutionResult::Halt { .. } => failure(gas_used, Vec::new()),
     };
-    Ok((outcome, changes))
+    Ok(Ran {
+        outcome,
+        changes,
+        work,
+    })
 }
 
-fn failure(gas_used: u64, output: Vec<u8>) -> Outcome {
+/// Everything else costs the same as on Ethereum.
+fn own_prices() -> [(GasId, u64); 13] {
+    /// Every access already pays this much.
+    const ACCESS: u64 = 100;
+    let change = CHANGE_SLOT_GAS - ACCESS;
+    [
+        (GasId::sstore_set_without_load_cost(), change),
+        (GasId::sstore_reset_without_cold_load_cost(), change),
+        // For slots that get their old value back in the same transaction
+        (GasId::sstore_set_refund(), change),
+        (GasId::sstore_reset_refund(), change),
+        (GasId::sstore_set_state_gas(), NEW_SLOT_GAS),
+        (GasId::new_account_cost(), 0),
+        (GasId::new_account_cost_for_selfdestruct(), 0),
+        (GasId::new_account_state_gas(), NEW_ACCOUNT_GAS),
+        (GasId::create_state_gas(), NEW_ACCOUNT_GAS),
+        (GasId::code_deposit_cost(), 0),
+        (GasId::code_deposit_state_gas(), STATE_BYTE_GAS),
+        (GasId::logdata(), LOG_BYTE_GAS),
+        (GasId::logtopic(), LOG_TOPIC_GAS),
+    ]
+}
+
+/// The outcome of a transaction that had no effect except for its fee.
+pub(crate) fn failure(gas_used: u64, output: Vec<u8>) -> Outcome {
     Outcome {
         receipt: Receipt {
             success: false,
@@ -360,10 +438,17 @@ impl<W: World> Database for Reader<'_, W> {
     }
 
     fn block_hash(&mut self, number: u64) -> Result<B256, StorageError> {
-        // Nodes in browsers forget old blocks, so all others look unknown
-        let is_parent = number.checked_add(1) == Some(self.environment.height);
-        Ok(if is_parent {
-            B256::from(self.environment.parent)
+        let Environment { height, parent, .. } = *self.environment;
+        if number.checked_add(1) == Some(height) {
+            return Ok(B256::from(parent));
+        }
+        let age = height.checked_sub(number);
+        let known = self.environment.random.is_some()
+            && age.is_some_and(|age| (1..=system::RECENT).contains(&age));
+        // Nodes in browsers forget old blocks, but not the state
+        Ok(if known {
+            let slot = system::history_slot(number);
+            B256::from(self.world.storage(system::HISTORY, slot)?)
         } else {
             B256::ZERO
         })
@@ -373,6 +458,7 @@ impl<W: World> Database for Reader<'_, W> {
 /// The steps of a transaction, as on Ethereum except for gas and fees.
 struct KisiHandler<EVM, ERROR, FRAME> {
     intrinsic_gas: u64,
+    intrinsic_state_gas: u64,
     types: PhantomData<(EVM, ERROR, FRAME)>,
 }
 
@@ -387,7 +473,11 @@ where
     type HaltReason = HaltReason;
 
     fn validate_initial_tx_gas(&self, _evm: &mut EVM) -> Result<InitialAndFloorGas, ERROR> {
-        Ok(InitialAndFloorGas::new(self.intrinsic_gas, 0))
+        Ok(InitialAndFloorGas::new_with_state_gas(
+            self.intrinsic_gas,
+            self.intrinsic_state_gas,
+            0,
+        ))
     }
 
     fn reward_beneficiary(&self, _evm: &mut EVM, _result: &mut FrameResult) -> Result<(), ERROR> {

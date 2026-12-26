@@ -40,7 +40,8 @@ pub use snapshot::{Checkpoint, trusted_slots};
 pub use stakes::{OwnStakes, OwnUnbonding, StakedValidator, Stakes};
 pub use token::{Token, TokenTransfer};
 pub use transfer::{
-    Fee, Position, revert_reason, sign, suggested_fee, transaction_len, transfer, transfer_gas,
+    Fee, Position, Witness, revert_reason, sign, suggested_fee, transaction_len, transfer,
+    transfer_gas,
 };
 pub use view::ChainView;
 

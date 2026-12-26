@@ -11,15 +11,21 @@ pub enum Domain {
     Precommit,
     /// Checked by smart contracts through the ML-DSA precompile.
     Contract,
+    /// Agrees to pay the fee of somebody else's transaction.
+    Sponsor,
+    /// Never leaves the validator, who only derives secrets from it.
+    Random,
 }
 
 impl Domain {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Transaction,
         Self::BlockProposal,
         Self::Prevote,
         Self::Precommit,
         Self::Contract,
+        Self::Sponsor,
+        Self::Random,
     ];
 
     /// Context bytes passed to ML-DSA. Changing any of these is a hard fork.
@@ -30,6 +36,8 @@ impl Domain {
             Self::Prevote => b"KISI-v1/prevote",
             Self::Precommit => b"KISI-v1/precommit",
             Self::Contract => b"KISI-v1/contract",
+            Self::Sponsor => b"KISI-v1/sponsor",
+            Self::Random => b"KISI-v1/random",
         }
     }
 }

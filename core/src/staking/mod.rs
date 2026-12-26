@@ -94,6 +94,14 @@ pub enum StakeAction {
     CheckIn = 4,
     /// Proves that a validator cheated.
     Report(Box<DoubleVote>) = 5,
+    /// The same as [`Self::CheckIn`], and shows the last link of its secrets, see
+    /// [`crate::randomness`]. Exists from a certain upgrade on.
+    CheckInWithLink {
+        /// The period that the secrets belong to. If the block comes in another one, only
+        /// the check-in counts.
+        period: u64,
+        link: Hash,
+    } = 6,
 }
 
 impl StakeAction {
@@ -107,16 +115,27 @@ impl StakeAction {
         match self {
             Self::Register { amount, .. } => sum(&mut [*amount, REGISTRATION_FEE].into_iter()),
             Self::Delegate { targets } => sum(&mut targets.iter().map(|(_, amount)| *amount)),
-            Self::Undelegate { .. } | Self::Withdraw | Self::CheckIn | Self::Report(_) => {
-                Amount::ZERO
-            }
+            Self::Undelegate { .. }
+            | Self::Withdraw
+            | Self::CheckIn
+            | Self::CheckInWithLink { .. }
+            | Self::Report(_) => Amount::ZERO,
         }
     }
 
     /// Whether this costs no fee. Validators may have no balance at all, and the
     /// network needs them to do this. Nobody can do it often.
     pub fn is_free(&self) -> bool {
-        matches!(self, Self::CheckIn | Self::Report(_))
+        self.is_check_in() || matches!(self, Self::Report(_))
+    }
+
+    pub fn is_check_in(&self) -> bool {
+        matches!(self, Self::CheckIn | Self::CheckInWithLink { .. })
+    }
+
+    /// Whether this only exists from the upgrade with random numbers on.
+    pub fn is_extended(&self) -> bool {
+        matches!(self, Self::CheckInWithLink { .. })
     }
 }
 

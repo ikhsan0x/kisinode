@@ -1,13 +1,19 @@
 use crate::{
     Action, Amount,
     block::Header,
+    evm::STATE_BYTE_GAS,
     genesis::{ChainSpec, Rules},
+    session::SessionAction,
 };
 
 /// Gas of the cheapest possible transaction, apart from its bytes.
 const BASE_GAS: u64 = 21_000;
 const CREATE_GAS: u64 = 32_000;
 const INIT_CODE_WORD_GAS: u64 = 2;
+/// Every step of a batch. As much as sending KISI from one contract to another.
+pub(super) const STEP_GAS: u64 = 9_000;
+/// Room that a session takes in the state besides its targets.
+const SESSION_LEN: usize = 220;
 
 /// The base fee changes by at most 1/8 per slot, as in EIP-1559.
 const MAX_CHANGE: u128 = 8;
@@ -23,9 +29,17 @@ pub fn intrinsic_gas(rules: &Rules, encoded_len: usize) -> u64 {
 pub fn required_gas(rules: &Rules, action: &Action, encoded_len: usize) -> u64 {
     let init_code_len = match action {
         Action::Create { init_code, .. } => Some(init_code.len()),
-        Action::Call { .. } | Action::RotateKey { .. } | Action::Stake(_) => None,
+        _ => None,
     };
-    required_gas_for(rules, init_code_len, encoded_len)
+    let gas = required_gas_for(rules, init_code_len, encoded_len);
+    gas.saturating_add(match action {
+        Action::Batch { steps } | Action::Sponsored { steps, .. } => STEP_GAS * steps.len() as u64,
+        Action::Session(SessionAction::Open { targets, .. }) => {
+            let len = borsh::object_length(targets).unwrap_or(usize::MAX);
+            STATE_BYTE_GAS.saturating_mul((SESSION_LEN + len) as u64)
+        }
+        _ => 0,
+    })
 }
 
 /// The same for a transaction that does not exist yet. The length of the code is

@@ -12,7 +12,6 @@ use kisi_core::{
     Action, Address, ValidatorSet,
     block::Block,
     crypto::{Hash, SecretKey},
-    staking::StakeAction,
 };
 
 use crate::{Fault, Node, Storage, round::Guard};
@@ -101,7 +100,7 @@ impl Duty {
 }
 
 fn is_check_in(action: &Action) -> bool {
-    matches!(action, Action::Stake(StakeAction::CheckIn))
+    matches!(action, Action::Stake(action) if action.is_check_in())
 }
 
 impl<S: Storage> Node<S> {
@@ -138,9 +137,7 @@ impl<S: Storage> Node<S> {
             return Ok(None);
         };
         let me = Address::from_first_key(&signer.key.public_key());
-        let waiting = self
-            .mempool
-            .contains(me, &Action::Stake(StakeAction::CheckIn));
+        let waiting = self.mempool.checks_in(me);
         let present = self.is_present(me)?;
         let period = self.ledger().staking()?.map(|overview| overview.period);
         let own = self.claim.as_ref().and_then(|claim| claim.accepted);

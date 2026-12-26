@@ -149,6 +149,7 @@ fn an_older_database_learns_to_store_results() {
         validators: None,
         contracts: true,
         staking: None,
+        extended: false,
     };
     let spec = ChainSpec::new(genesis(), vec![upgrade]).unwrap();
     let mut node = Node::with_store(spec.clone(), Store::open(&path).unwrap()).unwrap();
@@ -498,6 +499,7 @@ fn upgrades_are_read_from_a_file() {
             validators: Some(vec![validator().public_key()]),
             contracts: false,
             staking: None,
+            extended: false,
         },
         Upgrade {
             slot: 9,
@@ -505,6 +507,7 @@ fn upgrades_are_read_from_a_file() {
             validators: None,
             contracts: false,
             staking: None,
+            extended: false,
         },
     ];
     assert_eq!(genesis_file::parse_upgrades(&json).unwrap(), expected);

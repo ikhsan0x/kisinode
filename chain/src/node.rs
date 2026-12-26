@@ -1,10 +1,10 @@
 use anyhow::{Context, Result, ensure};
 use kisi_consensus::Memory;
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Genesis, Transaction,
+    Action, Address, Amount, ChainSpec, Extended, Genesis, Transaction, TransactionError,
     block::{Block, Header},
     consensus::Certificate,
-    crypto::Hash,
+    crypto::{Hash, PublicKey, Signature},
     evm::{CallError, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
     ledger::{
         ApplyError, BlockError, BlockResult, InvalidTransaction, Ledger, Simulation, check_stake,
@@ -18,7 +18,7 @@ use kisi_net::Message;
 use crate::{
     Fault, Storage,
     claim::{self, Claim},
-    mempool::{Mempool, Pending, PoolError},
+    mempool::{Known, Mempool, Pending, PoolError},
     round::{Round, Signer},
     snapshot::Trust,
 };
@@ -184,6 +184,11 @@ impl<S: Storage> Node<S> {
         self.spec.staking_at(self.next_slot()).is_some()
     }
 
+    /// Whether the next block can have batches, sessions and random numbers.
+    pub fn is_extended(&self) -> bool {
+        self.spec.extended_at(self.next_slot())
+    }
+
     /// Tries out a call as if it was in the next block.
     pub fn simulate(&self, call: &Simulation) -> Result<Outcome, CallError> {
         call.run(&self.spec, &self.tip, &self.store, self.next_slot())
@@ -214,9 +219,13 @@ impl<S: Storage> Node<S> {
 
     fn pending_before(&self, address: Address, nonce: Option<u64>) -> Result<Pending> {
         let ledger = self.ledger();
-        let ledger_nonce = ledger.account(address)?.nonce;
-        let key = ledger.public_key(address)?;
-        Ok(self.mempool.pending(address, nonce, ledger_nonce, key))
+        let known = Known {
+            nonce: ledger.account(address)?.nonce,
+            key: ledger.public_key(address)?,
+            sessions: ledger.sessions(address)?,
+            time: self.genesis().slot_time(self.next_slot()),
+        };
+        Ok(self.mempool.pending(address, nonce, known))
     }
 
     /// Checks a transaction and queues it for the next block.
@@ -224,7 +233,15 @@ impl<S: Storage> Node<S> {
         let body = &tx.body;
         let slot = self.next_slot();
         let rules = self.spec.rules_at(slot);
-        let gas = required_gas(rules, &body.action, tx.encode().len());
+        let is_extended = self.spec.extended_at(slot);
+        let is_new = body.action.is_extended() || !matches!(tx.signature, Signature::MlDsa44(_));
+        if is_new && !is_extended {
+            return Err(InvalidTransaction::from(TransactionError::NotSupported).into());
+        }
+        let mut gas = required_gas(rules, &body.action, tx.encode().len());
+        if is_extended {
+            gas += self.ledger().new_account_gas(body.sender, &body.action)?;
+        }
         if gas > rules.gas_limit {
             return Err(SubmitError::TooLargeForBlock);
         }
@@ -235,8 +252,11 @@ impl<S: Storage> Node<S> {
             if !self.spec.contracts_at(slot) {
                 return Err(InvalidTransaction::ContractsNotSupported.into());
             }
-            if body.gas_limit > MAX_CALL_GAS {
+            if body.gas_limit > MAX_CALL_GAS && !is_extended {
                 return Err(InvalidTransaction::GasLimitTooHigh.into());
+            }
+            if body.gas_limit > rules.gas_limit {
+                return Err(SubmitError::TooLargeForBlock);
             }
         }
         if let Action::Create { init_code, .. } = &body.action
@@ -250,7 +270,7 @@ impl<S: Storage> Node<S> {
         if body.nonce < expected {
             return Err(InvalidTransaction::NonceTooLow { expected }.into());
         }
-        let pending = self.pending_before(body.sender, Some(body.nonce))?;
+        let mut pending = self.pending_before(body.sender, Some(body.nonce))?;
         if body.nonce > pending.next_nonce {
             let expected = pending.next_nonce;
             return Err(InvalidTransaction::NonceTooHigh { expected }.into());
@@ -265,7 +285,22 @@ impl<S: Storage> Node<S> {
         if !affordable {
             return Err(InvalidTransaction::InsufficientBalance.into());
         }
-        tx.verify(self.genesis().chain_id, pending.key.as_ref())
+        let sponsor_key = match body.action.sponsor() {
+            Some(sponsor) => Some(self.sponsor_key(sponsor, &tx)?),
+            None => None,
+        };
+        let time = self.genesis().slot_time(slot);
+        let session = pending.sessions.charge(&tx, time);
+        let session = session.map_err(InvalidTransaction::from)?;
+        if let Action::Session(action) = &body.action {
+            let result = pending.sessions.apply(body.nonce, time, action);
+            result.map_err(InvalidTransaction::from)?;
+        }
+        let extended = is_extended.then_some(Extended {
+            session: session.as_ref(),
+            sponsor_key: sponsor_key.as_ref(),
+        });
+        tx.verify_with(self.genesis().chain_id, pending.key.as_ref(), extended)
             .map_err(InvalidTransaction::from)?;
         if let Action::Stake(action) = &body.action {
             let key = tx.public_key.as_ref().or(pending.key.as_ref());
@@ -276,6 +311,19 @@ impl<S: Storage> Node<S> {
         let id = body.id();
         self.mempool.insert(tx)?;
         Ok(id)
+    }
+
+    /// The key of the account that pays for `tx`, if it can.
+    fn sponsor_key(&self, sponsor: Address, tx: &Transaction) -> Result<PublicKey, SubmitError> {
+        let body = &tx.body;
+        let own = self.pending(sponsor)?;
+        let others = self.mempool.promised(sponsor, (body.sender, body.nonce));
+        let total =
+            (body.max_fee()).and_then(|fee| fee.checked_add(own.reserved)?.checked_add(others));
+        let balance = self.account(sponsor)?.balance;
+        own.key
+            .filter(|_| total.is_some_and(|total| total <= balance))
+            .ok_or_else(|| InvalidTransaction::SponsorCannotPay.into())
     }
 
     /// Checks and stores the next block. The caller has to make sure that it is

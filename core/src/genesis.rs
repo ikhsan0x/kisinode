@@ -69,7 +69,9 @@ pub enum GenesisError {
     TooMuchMoney,
     #[error("the rules contradict each other")]
     InvalidRules,
-    #[error("the upgrades are out of order, or one changes the length of a slot")]
+    #[error(
+        "the upgrades are out of order, one changes the length of a slot, or sessions come before contracts"
+    )]
     InvalidUpgrades,
 }
 
@@ -146,7 +148,13 @@ pub struct Upgrade {
     /// Allows stakes, for good, or changes their limits. Validators are elected as
     /// soon as there is enough stake, and appointed ones no longer matter.
     pub staking: Option<StakingRules>,
+    /// Allows batches, sponsors, sessions and random numbers, and changes the price of
+    /// new data, for good. Needs contracts. See kips/kip-2.md to kip-6.md.
+    pub extended: bool,
 }
+
+/// Marks the version of a header with random numbers, see [`crate::block::Header`].
+pub(crate) const EXTENDED_VERSION: u32 = 1 << 16;
 
 /// The rules of a network over its whole life: where it starts, and everything
 /// that was changed since.
@@ -190,6 +198,13 @@ impl ChainSpec {
             if upgrade.staking.as_ref().is_some_and(|s| !s.is_valid()) {
                 return Err(GenesisError::InvalidRules);
             }
+        }
+        let first = |has: fn(&Upgrade) -> bool| upgrades.iter().position(has);
+        let extended = first(|upgrade| upgrade.extended);
+        if let Some(extended) = extended
+            && first(|upgrade| upgrade.contracts).is_none_or(|contracts| contracts > extended)
+        {
+            return Err(GenesisError::InvalidUpgrades);
         }
         let rewards = Amount::TOTAL_SUPPLY.checked_sub(genesis.supply()?);
         let hash = genesis.hash();
@@ -259,9 +274,25 @@ impl ChainSpec {
         emitted_after(seconds, self.rewards)
     }
 
+    /// The first slot with batches, sessions and random numbers, if one is planned.
+    pub fn extended_from(&self) -> Option<u64> {
+        let first = self.upgrades.iter().find(|upgrade| upgrade.extended);
+        first.map(|upgrade| upgrade.slot)
+    }
+
+    /// Whether transactions in `slot` can be batches, or belong to a session.
+    pub fn extended_at(&self, slot: u64) -> bool {
+        self.active(slot).any(|upgrade| upgrade.extended)
+    }
+
     /// Version of the rules in `slot`, which every header names.
     pub fn version_at(&self, slot: u64) -> u32 {
-        1 + self.active(slot).count() as u32
+        let version = 1 + self.active(slot).count() as u32;
+        if self.extended_at(slot) {
+            version | EXTENDED_VERSION
+        } else {
+            version
+        }
     }
 
     /// The appointed validators that decide on the block after one in `parent_slot`,
@@ -299,10 +330,17 @@ impl ChainSpec {
             .iter()
             .filter_map(|upgrade| Some((upgrade.slot, upgrade.staking.as_ref()?)))
             .collect();
-        if staking.is_empty() {
-            return hash;
+        let hash = if staking.is_empty() {
+            hash
+        } else {
+            let encoded = borsh::to_vec(&staking).expect("writing to a Vec cannot fail");
+            tagged_hash("KISI-v1/staking-upgrades", &[&hash, &encoded])
+        };
+
+        // The same again for the next step
+        match self.extended_from().filter(|from| *from <= slot) {
+            None => hash,
+            Some(from) => tagged_hash("KISI-v1/extended-upgrades", &[&hash, &from.to_le_bytes()]),
         }
-        let encoded = borsh::to_vec(&staking).expect("writing to a Vec cannot fail");
-        tagged_hash("KISI-v1/staking-upgrades", &[&hash, &encoded])
     }
 }

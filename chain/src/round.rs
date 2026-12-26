@@ -12,9 +12,10 @@ use kisi_core::{
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, SecretKey, Signature, sha3_256},
     ledger::{
-        BlockError, BlockResult, build_block, next_base_fee, validators_after, verify_block,
+        BlockError, BlockResult, build_block_with, next_base_fee, validators_after, verify_block,
         verify_header,
     },
+    randomness::Links,
 };
 use kisi_net::{ImportError, Message, NewProposal, Relevance};
 
@@ -371,7 +372,8 @@ impl<S: Storage> Node<S> {
         }
         let base_fee = next_base_fee(&self.spec, &self.tip, slot);
         let candidates = self.mempool.best(base_fee);
-        let new = build_block(&self.spec, &self.tip, &self.store, slot, candidates)?;
+        let link = self.own_link(slot)?;
+        let new = build_block_with(&self.spec, &self.tip, &self.store, slot, link, candidates)?;
         for (id, _) in &new.rejected {
             self.mempool.remove(id);
         }
@@ -381,6 +383,19 @@ impl<S: Storage> Node<S> {
         let id = new.block.header.id();
         self.add_candidate(new.block, new.result);
         Ok(Some(id))
+    }
+
+    /// The secret that a block of this validator has to show, if it owes one.
+    fn own_link(&self, slot: u64) -> Result<Option<Hash>> {
+        let Some(signer) = self.signer.as_ref().filter(|_| self.spec.extended_at(slot)) else {
+            return Ok(None);
+        };
+        let me = Address::from_first_key(&signer.key.public_key());
+        let shown = self.ledger().links(me)?;
+        Ok(shown.map(|shown| {
+            let links = Links::new(&signer.key, &self.spec.hash(), shown.period);
+            links.reveal(shown.left)
+        }))
     }
 
     fn add_proposal(&mut self, proposal: &Proposal, message: NewProposal) {

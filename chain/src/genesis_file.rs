@@ -34,6 +34,8 @@ struct UpgradeFile {
     #[serde(default)]
     contracts: bool,
     staking: Option<StakingFile>,
+    #[serde(default)]
+    extended: bool,
 }
 
 #[derive(Deserialize)]
@@ -184,6 +186,7 @@ pub fn parse_upgrades(json: &str) -> Result<Vec<Upgrade>> {
             validators: validators.transpose()?,
             contracts: file.contracts,
             staking: file.staking.map(StakingFile::parse).transpose()?,
+            extended: file.extended,
         })
     });
     upgrades.collect()

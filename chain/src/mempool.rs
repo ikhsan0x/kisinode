@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 
-use kisi_core::{Action, Address, Amount, Transaction, crypto::Hash, crypto::PublicKey};
+use kisi_core::{
+    Action, Address, Amount, Transaction,
+    crypto::{Hash, PublicKey},
+    session::Sessions,
+};
 
 /// Transactions of one sender that may wait at the same time.
 const MAX_PER_SENDER: usize = 64;
@@ -45,6 +49,17 @@ pub struct Pending {
     pub key: Option<PublicKey>,
     /// Most that the waiting transactions can cost together.
     pub reserved: Amount,
+    /// With what is left of their limits.
+    pub sessions: Sessions,
+}
+
+/// What the ledger says about a sender.
+pub struct Known {
+    pub nonce: u64,
+    pub key: Option<PublicKey>,
+    pub sessions: Sessions,
+    /// Unix time of the next block.
+    pub time: u64,
 }
 
 impl Mempool {
@@ -63,6 +78,27 @@ impl Mempool {
         waiting.into_iter().any(|(_, tx)| tx.body.action == *action)
     }
 
+    /// Whether this validator already waits to check in.
+    pub fn checks_in(&self, sender: Address) -> bool {
+        let waiting = self.senders.get(&sender).into_iter().flatten();
+        waiting.into_iter().any(|(_, tx)| match &tx.body.action {
+            Action::Stake(action) => action.is_check_in(),
+            _ => false,
+        })
+    }
+
+    /// Most that this account may have to pay for others, not counting a transaction
+    /// that would be replaced.
+    pub fn promised(&self, sponsor: Address, except: (Address, u64)) -> Amount {
+        let others = self.senders.iter().flat_map(|(sender, waiting)| {
+            let waiting = waiting.iter();
+            waiting.filter(move |(nonce, _)| (*sender, **nonce) != except)
+        });
+        let paid = others.filter(|(_, tx)| tx.body.action.sponsor() == Some(sponsor));
+        let fees = paid.filter_map(|(_, tx)| tx.body.max_fee());
+        Amount::from_units(fees.map(Amount::units).fold(0, u128::saturating_add))
+    }
+
     /// Sorted by sender and nonce, so that others can accept them one by one.
     pub fn ids_in_order(&self) -> Vec<Hash> {
         let mut ids: Vec<_> = self.ids.iter().collect();
@@ -79,17 +115,13 @@ impl Mempool {
 
     /// State of `sender` right before its transaction `nonce`, given the values
     /// from the ledger. Counts only waiting transactions with lower nonces.
-    pub fn pending(
-        &self,
-        sender: Address,
-        nonce: Option<u64>,
-        ledger_nonce: u64,
-        ledger_key: Option<PublicKey>,
-    ) -> Pending {
+    pub fn pending(&self, sender: Address, nonce: Option<u64>, known: Known) -> Pending {
+        let time = known.time;
         let mut pending = Pending {
-            next_nonce: ledger_nonce,
-            key: ledger_key,
+            next_nonce: known.nonce,
+            key: known.key,
             reserved: Amount::ZERO,
+            sessions: known.sessions,
         };
         let Some(waiting) = self.senders.get(&sender) else {
             return pending;
@@ -99,8 +131,19 @@ impl Mempool {
             if let Some(key) = &tx.public_key {
                 pending.key = Some(key.clone());
             }
-            if let Action::RotateKey { new_key } = &tx.body.action {
-                pending.key = Some(new_key.clone());
+            match &tx.body.action {
+                Action::RotateKey { new_key } => {
+                    pending.key = Some(new_key.clone());
+                    pending.sessions = Sessions::default();
+                }
+                // Both worked when the transaction was accepted. If its session has
+                // ended since, the block will not take it
+                Action::Session(action) => {
+                    let _ = pending.sessions.apply(tx.body.nonce, time, action);
+                }
+                _ => {
+                    let _ = pending.sessions.charge(tx, time);
+                }
             }
             pending.reserved = tx
                 .body

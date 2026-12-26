@@ -1,8 +1,9 @@
+use anyhow::Result;
 use kisi_core::{
     Action, Address, Amount, Rules, Transaction, TransactionBody,
-    crypto::{MlDsa44, SignatureScheme},
-    evm::{CallError, MAX_CALL_GAS, Outcome},
-    ledger::{Simulation, required_gas},
+    crypto::{MlDsa44, OneTimeSignature, SignatureScheme},
+    evm::{CallError, Outcome},
+    ledger::{Simulation, most_gas, required_gas},
     wallet::Account,
 };
 
@@ -27,57 +28,95 @@ pub fn suggested_fee(base_fee: Amount) -> Option<Fee> {
     Some(Fee { max, tip })
 }
 
-/// Encoded size of a transaction. `first` tells whether the ledger still lacks the
-/// public key of the sender, which makes the transaction larger.
-pub fn transaction_len(action: &Action, first: bool) -> usize {
-    let action = borsh::object_length(action).expect("actions are short");
-    // One byte says whether there is a key, and one the kind of each
-    let key = if first {
-        1 + MlDsa44::PUBLIC_KEY_LEN
-    } else {
-        0
-    };
-    BODY_LEN + action + 1 + key + 1 + MlDsa44::SIGNATURE_LEN
+/// How the sender of a transaction signs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Witness {
+    /// With the key of the account, which the ledger does not know yet.
+    First,
+    /// With the key of the account.
+    Known,
+    /// With a key of a session.
+    Session,
 }
 
-/// Gas that a transfer to an address without a contract uses.
+impl Witness {
+    /// Without a session. `first` tells whether the ledger still lacks the public key
+    /// of the sender.
+    pub fn of_account(first: bool) -> Self {
+        if first { Self::First } else { Self::Known }
+    }
+}
+
+/// Encoded size of a transaction, which decides most of its gas.
+pub fn transaction_len(action: &Action, witness: Witness) -> usize {
+    // One byte names each kind of key and signature
+    const SIGNATURE: usize = 1 + MlDsa44::SIGNATURE_LEN;
+    const IN_SESSION: usize = 1 + OneTimeSignature::LEN;
+    let own = match witness {
+        Witness::First => 1 + MlDsa44::PUBLIC_KEY_LEN + SIGNATURE,
+        Witness::Known => SIGNATURE,
+        Witness::Session => IN_SESSION,
+    };
+    let sponsor = match action.sponsor() {
+        Some(_) => SIGNATURE,
+        None => 0,
+    };
+    let action = borsh::object_length(action).expect("actions are short");
+    // One byte says whether there is a key
+    BODY_LEN + action + 1 + own + sponsor
+}
+
+/// Gas that a transfer uses to an address that was used before and has no contract.
 pub fn transfer_gas(rules: &Rules, first: bool) -> u64 {
     let action = Action::Call {
         to: Address::from_bytes([0; Address::LEN]),
         value: Amount::ZERO,
         input: Vec::new(),
     };
-    required_gas(rules, &action, transaction_len(&action, first))
+    let len = transaction_len(&action, Witness::of_account(first));
+    required_gas(rules, &action, len)
 }
 
 impl<S: Storage> Node<S> {
     /// Gas that a transaction needs at the moment, or what happens if it fails
-    /// anyway. `first` is explained at [`transaction_len`].
+    /// anyway.
     pub fn gas_for(
         &self,
         sender: Address,
         action: &Action,
-        first: bool,
+        witness: Witness,
     ) -> Result<Result<u64, Outcome>, CallError> {
-        let encoded_len = transaction_len(action, first);
+        let encoded_len = transaction_len(action, witness);
         let runs_code = self.has_contracts()
             && (self.ledger().runs_code(action)).map_err(CallError::Storage)?;
         if !runs_code {
-            let rules = self.spec().rules_at(self.next_slot());
-            return Ok(Ok(required_gas(rules, action, encoded_len)));
+            let plain = self.plain_gas(sender, action, witness);
+            return Ok(Ok(plain.map_err(CallError::Storage)?));
         }
         let (to, value, input) = match action {
             Action::Call { to, value, input } => (Some(*to), *value, input.clone()),
             Action::Create { value, init_code } => (None, *value, init_code.clone()),
-            Action::RotateKey { .. } | Action::Stake(_) => unreachable!("runs no code"),
+            _ => (Some(sender), Amount::ZERO, Vec::new()),
         };
         self.estimate_gas(&Simulation {
             sender,
             to,
             value,
             input,
-            gas_limit: MAX_CALL_GAS,
+            steps: action.steps().map(Vec::from).unwrap_or_default(),
+            gas_limit: most_gas(self.spec(), self.next_slot()),
             encoded_len,
+        })
+    }
+
+    /// Gas of a transaction that runs no contract, which is known exactly.
+    fn plain_gas(&self, sender: Address, action: &Action, witness: Witness) -> Result<u64> {
+        let rules = self.spec().rules_at(self.next_slot());
+        let gas = required_gas(rules, action, transaction_len(action, witness));
+        Ok(if self.is_extended() {
+            gas + self.ledger().new_account_gas(sender, action)?
+        } else {
+            gas
         })
     }
 
@@ -88,17 +127,15 @@ impl<S: Storage> Node<S> {
         &self,
         sender: Address,
         action: &Action,
-        first: bool,
+        witness: Witness,
     ) -> Result<Result<u64, Outcome>, CallError> {
-        let plain = required_gas(
-            self.spec().rules_at(self.next_slot()),
-            action,
-            transaction_len(action, first),
-        );
-        let gas = self.gas_for(sender, action, first)?;
+        let plain = self.plain_gas(sender, action, witness);
+        let plain = plain.map_err(CallError::Storage)?;
+        let most = most_gas(self.spec(), self.next_slot());
+        let gas = self.gas_for(sender, action, witness)?;
         Ok(gas.map(|gas| match gas {
             gas if gas == plain => gas,
-            gas => (gas + gas / 5).min(MAX_CALL_GAS),
+            gas => (gas + gas / 5).min(most),
         }))
     }
 }
@@ -230,7 +267,7 @@ mod tests {
                         nonce: 0,
                         first,
                     };
-                    let expected = transaction_len(&action, first);
+                    let expected = transaction_len(&action, Witness::of_account(first));
                     let tx = sign(&account, position, action, 0, fee, &[0; 32]);
                     assert_eq!(tx.encode().len(), expected);
                 }

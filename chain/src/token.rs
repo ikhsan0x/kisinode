@@ -110,6 +110,7 @@ impl<S: Storage> Node<S> {
             to: Some(to),
             value: Amount::ZERO,
             input,
+            steps: Vec::new(),
             gas_limit: READ_GAS,
             encoded_len: 0,
         };

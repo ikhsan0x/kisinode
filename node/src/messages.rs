@@ -5,6 +5,7 @@ use kisi_core::{
     AddressError, AmountError, TransactionError,
     evm::{MAX_CALL_GAS, MAX_INIT_CODE_LEN},
     ledger::InvalidTransaction,
+    session::{MAX_SESSIONS, MAX_TARGETS, SessionError},
     staking::{MAX_CANDIDATES, MAX_COMMISSION, MAX_ENTRIES, MIN_DELEGATION, StakeError},
 };
 
@@ -51,6 +52,30 @@ impl Explain for InvalidTransaction {
             }
             Self::Rejected => "The contract engine has rejected the transaction.".into(),
             Self::Stake(error) => error.explain(),
+            Self::Session(error) => error.explain(),
+            Self::SponsorCannotPay => {
+                "The sponsor has too little KISI for the highest fee, or has never sent a \
+                 transaction."
+                    .into()
+            }
+        }
+    }
+}
+
+impl Explain for SessionError {
+    fn explain(&self) -> String {
+        match self {
+            Self::NotSupported => "Sessions are not active on this network yet.".into(),
+            Self::NotOpen => "This session does not exist, or it is over.".into(),
+            Self::WrongTime => "A session has to end in the future, after 7 days at most.".into(),
+            Self::TooMany => {
+                format!("An account can have {MAX_SESSIONS} sessions at most. End one first.")
+            }
+            Self::TooManyTargets => format!(
+                "A session can name {MAX_TARGETS} contracts at most, and as many functions of each."
+            ),
+            Self::NotAllowed => "The session does not allow this.".into(),
+            Self::LimitReached => "This is more than the session may still spend.".into(),
         }
     }
 }
@@ -101,6 +126,14 @@ impl Explain for TransactionError {
                 "The public key of this account is known already and must not be included again."
             }
             Self::WrongPublicKey => "The public key does not belong to the sender.",
+            Self::NotSupported => {
+                "Batches, sponsors and sessions are not active on this network yet."
+            }
+            Self::WrongSteps => "A batch has 1 to 16 steps.",
+            Self::WrongSponsor => {
+                "The signature of the sponsor is missing, or there is one too many."
+            }
+            Self::NoSession => "This signature belongs to a session, which is not open.",
             Self::Signature(_) => "The signature is wrong.",
         }
         .into()

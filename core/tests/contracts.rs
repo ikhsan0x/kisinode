@@ -103,6 +103,7 @@ impl Chain {
             validators: None,
             contracts,
             staking: None,
+            extended: false,
         };
         let spec = ChainSpec::new(genesis, vec![upgrade]).unwrap();
         let mut store = MemoryStore::default();
@@ -187,6 +188,7 @@ impl Chain {
             to: Some(to),
             value: Amount::ZERO,
             input,
+            steps: vec![],
             gas_limit: MAX_CALL_GAS,
             encoded_len: 0,
         }

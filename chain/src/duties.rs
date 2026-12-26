@@ -5,10 +5,15 @@ use anyhow::Result;
 use kisi_core::{
     Action, Address, Amount, Transaction, TransactionBody,
     ledger::{ApplyError, check_stake, required_gas},
+    randomness::Links,
     staking::{DoubleVote, StakeAction},
 };
 
-use crate::{Node, Storage, SubmitError, round::Guard, transfer::transaction_len};
+use crate::{
+    Node, Storage, SubmitError,
+    round::Guard,
+    transfer::{Witness, transaction_len},
+};
 
 /// Proofs that wait to be reported. A validator can only be punished once.
 const MAX_PROOFS: usize = 32;
@@ -40,9 +45,26 @@ impl<S: Storage> Node<S> {
             self.send_own(StakeAction::Report(Box::new(proof)))?;
         }
         if time_to_check_in && !leaving {
-            self.send_own(StakeAction::CheckIn)?;
+            let action = self.check_in(slot)?;
+            self.send_own(action)?;
         }
         Ok(())
+    }
+
+    /// What a check-in in this slot looks like.
+    fn check_in(&self, slot: u64) -> Result<StakeAction> {
+        let overview = self.ledger().staking()?;
+        Ok(match (&self.signer, overview) {
+            (Some(signer), Some(overview)) if self.spec.extended_at(slot) => {
+                let period = overview.period;
+                let links = Links::new(&signer.key, &self.spec.hash(), period);
+                StakeAction::CheckInWithLink {
+                    period,
+                    link: links.commitment(),
+                }
+            }
+            _ => StakeAction::CheckIn,
+        })
     }
 
     pub(crate) fn keep_proof(&mut self, proof: DoubleVote) {
@@ -67,7 +89,7 @@ impl<S: Storage> Node<S> {
             Err(ApplyError::Storage(error)) => return Err(error),
             Err(_) => return Ok(()),
         }
-        let is_check_in = action == StakeAction::CheckIn;
+        let is_check_in = action.is_check_in();
         let action = Action::Stake(action);
         let pending = self.pending(sender)?;
         // The account may have got another key since
@@ -76,7 +98,7 @@ impl<S: Storage> Node<S> {
             return Ok(());
         }
         let first = pending.key.is_none();
-        let len = transaction_len(&action, first);
+        let len = transaction_len(&action, Witness::of_account(first));
         let gas = required_gas(self.spec.rules_at(slot), &action, len);
         let chain_id = self.genesis().chain_id;
         let Some(signer) = &mut self.signer else {

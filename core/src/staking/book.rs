@@ -113,6 +113,10 @@ impl<'a, S: StateStore> Book<'a, S> {
         slot / length > started / length && slot >= started.saturating_add(length / 2)
     }
 
+    pub fn period(&self) -> u64 {
+        self.overview.period
+    }
+
     pub fn rewards_from(&self) -> Option<u64> {
         self.overview.rewards_from
     }
@@ -247,7 +251,7 @@ impl<'a, S: StateStore> Book<'a, S> {
                 payout.told = Some(money);
                 payout.accounts.push((sender, money));
             }
-            StakeAction::CheckIn => self.check_in(sender)?,
+            StakeAction::CheckIn | StakeAction::CheckInWithLink { .. } => self.check_in(sender)?,
             StakeAction::Report(proof) => {
                 let penalty = self.punish(request, proof)?;
                 let reward = percent_of(REPORTER_PERCENT, penalty);

@@ -10,11 +10,13 @@ use kisi_chain::{
     ChainView, Changes, Checkpoint, Duty, Fault, Node, RecentStore, Storage, SubmitError, mentions,
 };
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Genesis, Rules, Transaction, TransactionBody, Upgrade,
+    Action, Address, Amount, ChainSpec, Genesis, Rules, Step, Transaction, TransactionBody,
+    Upgrade,
     block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
-    crypto::{Hash, PublicKey, SecretKey, sha3_256},
+    crypto::{Hash, OneTimeKeys, PublicKey, SecretKey, sha3_256},
     ledger::InvalidTransaction,
+    session::SessionAction,
     staking::{StakeAction, StakingRules},
     state::{Entry, Outline},
     wallet::{Account, SeedPhrase},
@@ -79,17 +81,24 @@ fn spec_with_contracts(validators: usize, slot: u64) -> ChainSpec {
         validators: None,
         contracts: true,
         staking: None,
+        extended: false,
     };
     ChainSpec::new(genesis(validators), vec![upgrade]).unwrap()
 }
 
 const PERIOD: u64 = 10;
 
-/// Allows stakes from slot 1 on, and contracts. A period takes a minute.
+/// Allows everything from slot 1 on. A period takes a minute.
 fn spec_with_stakes(validators: usize) -> ChainSpec {
-    let upgrade = Upgrade {
+    spec_with_stakes_and(validators, 1)
+}
+
+/// Sessions and random numbers only come in a later slot.
+fn spec_with_stakes_and(validators: usize, extended: u64) -> ChainSpec {
+    let mut upgrades = vec![Upgrade {
         slot: 1,
         contracts: true,
+        extended: extended == 1,
         staking: Some(StakingRules {
             period_slots: PERIOD,
             max_validators: 6,
@@ -100,8 +109,15 @@ fn spec_with_stakes(validators: usize) -> ChainSpec {
             faucet: None,
         }),
         ..Upgrade::default()
-    };
-    ChainSpec::new(genesis(validators), vec![upgrade]).unwrap()
+    }];
+    if extended > 1 {
+        upgrades.push(Upgrade {
+            slot: extended,
+            extended: true,
+            ..Upgrade::default()
+        });
+    }
+    ChainSpec::new(genesis(validators), upgrades).unwrap()
 }
 
 fn validator_address(number: usize) -> Address {
@@ -1506,6 +1522,7 @@ fn an_upgrade_does_not_stop_the_network() {
         validators: None,
         contracts: false,
         staking: None,
+        extended: false,
     };
     let new = ChainSpec::new(genesis(4), vec![upgrade]).unwrap();
     let mut network = Network::of_validators(4, 9);
@@ -1570,6 +1587,145 @@ fn nodes_can_meet_at_the_moment_of_an_upgrade() {
         let mut reasons = network.members.iter().flat_map(|m| &m.disconnects);
         assert!(!reasons.any(|reason| *reason == DisconnectReason::OtherRules));
     }
+}
+
+/// The upgrade comes while everything else goes on. Afterwards every builder shows a
+/// link of its secrets, also after a crash, and small signatures travel like others.
+#[test]
+fn sessions_and_random_numbers_start_while_the_network_runs() {
+    let slot = 45;
+    let spec = spec_with_stakes_and(4, slot);
+    let mut network = Network::with_spec(&spec, 77);
+    // Only follows, and forgets old blocks
+    network.join_as(load(&spec, 10, Disk::new()), None);
+    network.connect(4, 0);
+    network.connect(4, 1);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+
+    let steps = vec![Step {
+        to: account(9).address(),
+        value: Amount::from_units(1),
+        input: Vec::new(),
+    }];
+    let batch = |sender, nonce| {
+        let mut body = transfer(sender, nonce, 0).body;
+        body.action = Action::Batch {
+            steps: steps.clone(),
+        };
+        account(sender).sign(body, nonce == 0, &[0; 32])
+    };
+    let not_yet = network.members[0].node.submit(batch(1, 0));
+    assert!(
+        not_yet
+            .unwrap_err()
+            .to_string()
+            .contains("not supported yet")
+    );
+    while network.now < (slot - 1) * 6_000 {
+        network.pay(1, 1);
+        network.run(3_000);
+    }
+    assert!(!network.members[0].node.tip().has_random());
+
+    // Two periods later, everybody has checked in with a link
+    for _ in 0..2 * PERIOD {
+        network.pay(2, 1);
+        network.run(6_000);
+    }
+    let shown = |network: &Network| {
+        let header = network.members[4].node.tip();
+        assert!(header.has_random());
+        assert_ne!(header.random.reveal, [0; 32]);
+        header.random.mix
+    };
+    let mut mixes = BTreeSet::from([shown(&network)]);
+
+    // A session: one large signature, then small ones before that is even in a block
+    let owner = account(2);
+    let keys = OneTimeKeys::new([5; 32], owner.address().as_bytes(), 0);
+    let mut open = transfer(2, 0, 0).body;
+    open.action = Action::Session(SessionAction::Open {
+        root: keys.root(),
+        expires: network.unix() + 3_600,
+        limit: "5".parse().unwrap(),
+        payments: true,
+        targets: Vec::new(),
+    });
+    network.submit(3, owner.sign(open, true, &[0; 32]));
+    let small = |nonce, value: &str| {
+        let mut body = transfer(2, nonce, 0).body;
+        body.gas_limit = 500_000;
+        body.action = Action::Call {
+            to: account(8).address(),
+            value: value.parse().unwrap(),
+            input: Vec::new(),
+        };
+        Transaction::sign_in_session(body, &keys, 0).unwrap()
+    };
+    for nonce in 1..=4 {
+        network.submit(3, small(nonce, "1"));
+    }
+    // What still waits counts against the limit too
+    let too_much = network.members[3].node.submit(small(5, "1"));
+    assert!(too_much.unwrap_err().to_string().contains("not enough"));
+    network.run(20_000);
+    let paid = |network: &Network, member: usize| {
+        let account = network.members[member].node.account(account(8).address());
+        account.unwrap().balance
+    };
+    assert_eq!(paid(&network, 4), "4".parse().unwrap());
+
+    // Account 3 pays the fee of somebody who has nothing
+    network.submit(1, transfer(3, 0, 0));
+    network.run(12_000);
+    let mut gift = transfer(7, 0, 0).body;
+    gift.action = Action::Sponsored {
+        sponsor: account(3).address(),
+        steps: vec![Step {
+            to: account(9).address(),
+            value: Amount::ZERO,
+            input: Vec::new(),
+        }],
+    };
+    let phrase = SeedPhrase::from_entropy(&[0; 32]);
+    let sponsor = Account::new(&phrase, 3, 0).into_key();
+    let gift = account(7).sign(gift, true, &[0; 32]);
+    network.submit(4, gift.sign_as_sponsor(&sponsor, &[0; 32]).unwrap());
+    network.run(15_000);
+    let nonce = |member: usize| {
+        let account = network.members[member].node.account(account(7).address());
+        account.unwrap().nonce
+    };
+    assert_eq!((nonce(0), nonce(4)), (1, 1));
+
+    // Everybody forgets what was only in memory, and still knows its secrets
+    (0..4).for_each(|member| network.crash(member));
+    for member in 0..4 {
+        network.restart(member, &spec);
+        (0..5)
+            .filter(|other| *other != member)
+            .for_each(|other| network.connect(member, other));
+    }
+    for _ in 0..PERIOD {
+        network.pay(0, 1);
+        network.run(12_000);
+        mixes.insert(shown(&network));
+    }
+    assert!(mixes.len() as u64 > PERIOD / 2);
+    network.run(10_000);
+    network.assert_agreement();
+
+    // Who comes later checks all of it, from before the upgrade on
+    network.join_as(load(&spec, usize::MAX, Disk::new()), None);
+    network.connect(5, 0);
+    network.run(10_000);
+    network.assert_agreement();
+    assert_eq!(network.faults, []);
+    let blamed = |reason: &DisconnectReason| matches!(reason, DisconnectReason::Misbehaved(_));
+    let mut reasons = network.members.iter().flat_map(|m| &m.disconnects);
+    assert!(!reasons.any(blamed));
 }
 
 /// There are no blocks without transactions, so nothing tells a quiet network that

@@ -12,6 +12,8 @@ use crate::{
     Address, ValidatorSet,
     crypto::{Hash, PublicKey, sha3_256, tagged_hash},
     evm::Code,
+    randomness::Commitments,
+    session::Sessions,
     staking::{Overview, Pot, Staker, Validator},
 };
 
@@ -32,6 +34,9 @@ pub(crate) enum StateKey {
     Staker(Address),
     /// Stake that was taken back from a validator in one period.
     Unbonding(Address, u64),
+    /// What a validator has shown of its secrets.
+    Commitments(Address),
+    Sessions(Address),
 }
 
 impl StateKey {
@@ -51,6 +56,8 @@ impl StateKey {
             Self::Validator(address) => (6, address.as_bytes(), &[]),
             Self::Staker(address) => (7, address.as_bytes(), &[]),
             Self::Unbonding(address, _) => (8, address.as_bytes(), &period),
+            Self::Commitments(address) => (9, address.as_bytes(), &[]),
+            Self::Sessions(address) => (10, address.as_bytes(), &[]),
         };
         tagged_hash("KISI-v1/state-key", &[&[kind], address, slot])
     }
@@ -155,6 +162,16 @@ impl<'a, S: StateStore> State<'a, S> {
     pub fn unbonding(&self, validator: Address, period: u64) -> Result<Pot> {
         let pot = self.get(StateKey::Unbonding(validator, period))?;
         Ok(pot.unwrap_or_default())
+    }
+
+    pub fn commitments(&self, validator: Address) -> Result<Commitments> {
+        Ok(self
+            .get(StateKey::Commitments(validator))?
+            .unwrap_or_default())
+    }
+
+    pub fn sessions(&self, address: Address) -> Result<Sessions> {
+        Ok(self.get(StateKey::Sessions(address))?.unwrap_or_default())
     }
 
     pub fn root(&self) -> Result<Hash> {

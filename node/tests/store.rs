@@ -9,6 +9,7 @@ use kisi_core::{
     block::{Block, Header},
     crypto::{Hash, SecretKey, sha3_256},
     ledger::BlockResult,
+    randomness::Random,
     state::{Entry, StateUpdate},
 };
 use kisi_net::Chain;
@@ -52,6 +53,7 @@ fn header(height: u64) -> Header {
         proposer: Address::from_bytes([0; 20]),
         gas_used: 0,
         base_fee: Amount::ZERO,
+        random: Random::default(),
     }
 }
 

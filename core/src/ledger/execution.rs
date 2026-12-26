@@ -1,22 +1,26 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use super::{
-    BlockError, BlockResult, NO_RESULTS, encode_account, next_base_fee, overflow, required_gas,
-    split_fees,
+    BlockError, BlockResult, NO_RESULTS, encode_account, fees::STEP_GAS, next_base_fee, overflow,
+    required_gas, split_fees,
 };
 use crate::{
-    Action, Address, Amount, ChainSpec, Rules, Transaction, TransactionError, ValidatorSet,
-    block::{BLOCK_OVERHEAD, Header, results_root, transactions_root, witness_root},
-    crypto::{Hash, PublicKey, tagged_hash},
+    Action, Address, Amount, ChainSpec, Extended, Rules, Step, Transaction, TransactionError,
+    ValidatorSet,
+    block::{Header, block_overhead, results_root, transactions_root, witness_root},
+    crypto::{Hash, PublicKey, Signature, tagged_hash},
     evm::{
-        self, Call, CallError, Code, Environment, MAX_CALL_GAS, MAX_INIT_CODE_LEN, MAX_KEPT_OUTPUT,
-        Outcome, World,
+        self, Call, CallError, Changes, Code, Environment, MAX_CALL_GAS, MAX_INIT_CODE_LEN,
+        MAX_KEPT_OUTPUT, NEW_ACCOUNT_GAS, Outcome, Ran, Receipt, World,
     },
+    randomness::{Commitment, Commitments, Random},
+    session::{SessionError, Sessions},
     staking::{
         Book, Overview, Payout, Request, StakeAction, StakeError, Staker, StakingRules, Unbonding,
         Validator,
     },
     state::{Account, State, StateKey, StateStore},
+    system,
 };
 
 /// Why a transaction can never be part of the block at hand.
@@ -44,6 +48,10 @@ pub enum InvalidTransaction {
     Rejected,
     #[error(transparent)]
     Stake(StakeError),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    #[error("the sponsor cannot pay the highest possible fee")]
+    SponsorCannotPay,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -82,7 +90,30 @@ impl<'a, S: StateStore> Ledger<'a, S> {
     /// Whether this action runs a contract, if it takes effect once there are any.
     /// Such a transaction does not know in advance how much gas it needs.
     pub fn runs_code(&self, action: &Action) -> anyhow::Result<bool> {
-        runs_code(action, |address| Ok(self.0.code(address)?.is_some()))
+        runs_code(action, true, |address| Ok(self.0.code(address)?.is_some()))
+    }
+
+    /// Gas for an account that this action would create, on top of
+    /// [`super::required_gas`]. Only has to be paid from the upgrade with sessions on,
+    /// and not for the steps of a batch, which pay while they run.
+    pub fn new_account_gas(&self, sender: Address, action: &Action) -> anyhow::Result<u64> {
+        let is_new = |address| {
+            let is_empty = self.0.account(address)? == Account::default();
+            Ok(is_empty && self.0.code(address)?.is_none())
+        };
+        new_account_gas(sender, action, is_new)
+    }
+
+    /// Sessions of an account, some of which may have ended by now.
+    pub fn sessions(&self, address: Address) -> anyhow::Result<Sessions> {
+        self.0.sessions(address)
+    }
+
+    /// The links that this validator has to show in the block after this one, if it
+    /// builds that.
+    pub fn links(&self, validator: Address) -> anyhow::Result<Option<Commitment>> {
+        let period = self.0.overview()?.map_or(0, |overview| overview.period);
+        Ok(self.0.commitments(validator)?.active(period))
     }
 
     /// `None` before the first block with stakes.
@@ -115,6 +146,14 @@ impl<'a, S: StateStore> Ledger<'a, S> {
     }
 }
 
+/// What the builder of a block shows of its secrets.
+pub(super) enum Reveal {
+    /// Zero if there is nothing to show.
+    Link(Hash),
+    /// The block will never exist.
+    Unknown,
+}
+
 /// Runs the transactions of one block on top of its parent.
 pub(super) struct Execution<'a, S> {
     spec: &'a ChainSpec,
@@ -132,6 +171,10 @@ pub(super) struct Execution<'a, S> {
     storage: BTreeMap<(Address, Hash), Hash>,
     /// `None` as long as there are no stakes.
     stakes: Option<Book<'a, S>>,
+    /// `None` before the upgrade with batches, sessions and random numbers.
+    random: Option<Random>,
+    sessions: BTreeMap<Address, Sessions>,
+    commitments: BTreeMap<Address, Commitments>,
     outcomes: Vec<Outcome>,
     len: usize,
     gas_used: u64,
@@ -145,6 +188,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
         store: &'a S,
         slot: u64,
         validators: ValidatorSet,
+        reveal: Reveal,
     ) -> Result<Self, BlockError> {
         if slot <= parent.slot {
             return Err(BlockError::WrongSlot);
@@ -163,13 +207,55 @@ impl<'a, S: StateStore> Execution<'a, S> {
             codes: BTreeMap::new(),
             storage: BTreeMap::new(),
             stakes: None,
+            random: None,
+            sessions: BTreeMap::new(),
+            commitments: BTreeMap::new(),
             outcomes: Vec::new(),
-            len: BLOCK_OVERHEAD,
+            len: block_overhead(spec.version_at(slot)),
             gas_used: 0,
             fees: Amount::ZERO,
         };
+        if spec.extended_at(slot) {
+            execution.start_extended(reveal)?;
+        }
         execution.open_stakes()?;
         Ok(execution)
+    }
+
+    /// Finds the random number, and writes down what contracts can ask for.
+    fn start_extended(&mut self, reveal: Reveal) -> Result<(), BlockError> {
+        let (parent, parent_id) = (self.parent, self.parent.id());
+        let height = parent.height + 1;
+        let random = match reveal {
+            Reveal::Unknown => Random::guess(&parent.random, &parent_id),
+            Reveal::Link(link) => {
+                // Those of the period in which the builder was elected, even if this
+                // block starts the next one
+                let period = self.state.overview()?.map_or(0, |o| o.period);
+                let mut commitments = self.state.commitments(self.proposer)?;
+                if !commitments.show(period, link) {
+                    return Err(BlockError::WrongLink);
+                }
+                if link != Hash::default() {
+                    self.commitments.insert(self.proposer, commitments);
+                }
+                Random::next(&parent.random, &parent_id, height, link)
+            }
+        };
+        self.random = Some(random);
+        if !self.spec.extended_at(parent.slot) {
+            for (address, code) in system::contracts() {
+                let mut account = World::account(self, address)?;
+                account.nonce = account.nonce.max(1);
+                self.accounts.insert(address, account);
+                self.codes.insert(address, code);
+            }
+        }
+        let history = (system::HISTORY, system::history_slot(parent.height));
+        self.storage.insert(history, parent_id);
+        let numbers = (system::KISI_RANDOM, system::random_slot(height));
+        self.storage.insert(numbers, random.mix);
+        Ok(())
     }
 
     /// Before the first transaction, so that all of them belong to the new period.
@@ -182,7 +268,12 @@ impl<'a, S: StateStore> Execution<'a, S> {
             let start = book.rewards_from().unwrap_or(self.slot);
             let emitted = self.spec.emitted_at(self.slot, start);
             // Nobody knows it before the last block of the old period is final
-            let seed = tagged_hash("KISI-v1/election", &[&self.parent.id()]);
+            let known = if self.parent.has_random() {
+                self.parent.random.mix
+            } else {
+                self.parent.id()
+            };
+            let seed = tagged_hash("KISI-v1/election", &[&known]);
             let payout = book.start_period(&self.validators, self.slot, emitted, seed)?;
             self.pay_out(payout)?;
             self.fill_faucet(rules)?;
@@ -238,7 +329,23 @@ impl<'a, S: StateStore> Execution<'a, S> {
         if !self.spec.contracts_at(self.slot) {
             return Ok(false);
         }
-        runs_code(action, |address| Ok(self.code(address)?.is_some()))
+        let is_extended = self.random.is_some();
+        runs_code(action, is_extended, |address| {
+            Ok(self.code(address)?.is_some())
+        })
+    }
+
+    /// Whether nothing is known about this address.
+    fn is_new(&self, address: Address) -> anyhow::Result<bool> {
+        let is_empty = World::account(self, address)? == Account::default();
+        Ok(is_empty && self.code(address)?.is_none())
+    }
+
+    fn sessions_of(&self, address: Address) -> anyhow::Result<Sessions> {
+        match self.sessions.get(&address) {
+            Some(sessions) => Ok(sessions.clone()),
+            None => self.state.sessions(address),
+        }
     }
 
     pub(super) fn environment(&self) -> Environment {
@@ -251,6 +358,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             gas_limit: self.rules.gas_limit,
             base_fee: self.base_fee,
             parent: self.parent.id(),
+            random: self.random.map(|random| random.mix),
         }
     }
 
@@ -259,11 +367,22 @@ impl<'a, S: StateStore> Execution<'a, S> {
         let body = &tx.body;
         let action = &body.action;
 
+        let is_extended = self.random.is_some();
+        let is_new = action.is_extended() || !matches!(tx.signature, Signature::MlDsa44(_));
+        if is_new && !is_extended {
+            return Err(InvalidTransaction::from(TransactionError::NotSupported).into());
+        }
         let tx_len = tx.encode().len();
-        let gas = required_gas(self.rules, action, tx_len);
+        let mut gas = required_gas(self.rules, action, tx_len);
         let runs_code = self.runs_code(action)?;
-        if runs_code && body.gas_limit > MAX_CALL_GAS {
+        // Later, everything above that is only for new data
+        if runs_code && body.gas_limit > MAX_CALL_GAS && !is_extended {
             return Err(InvalidTransaction::GasLimitTooHigh.into());
+        }
+        let mut new_account = 0;
+        if is_extended {
+            new_account = new_account_gas(body.sender, action, |address| self.is_new(address))?;
+            gas = gas.saturating_add(new_account);
         }
         let len = self.len + tx_len;
         // Nobody knows how much gas a contract uses before it has run
@@ -298,6 +417,16 @@ impl<'a, S: StateStore> Execution<'a, S> {
         if sender.balance < max_cost {
             return Err(InvalidTransaction::InsufficientBalance.into());
         }
+        let sponsor_key = match action.sponsor() {
+            Some(sponsor) => {
+                let balance = World::account(self, sponsor)?.balance;
+                if body.max_fee().is_none_or(|fee| balance < fee) {
+                    return Err(InvalidTransaction::SponsorCannotPay.into());
+                }
+                World::key(self, sponsor)?
+            }
+            None => None,
+        };
         if action.needs_contracts() && !self.spec.contracts_at(self.slot) {
             return Err(InvalidTransaction::ContractsNotSupported.into());
         }
@@ -307,10 +436,20 @@ impl<'a, S: StateStore> Execution<'a, S> {
         }
 
         // The signature comes last, because it is by far the slowest check
-        let stored_key = match self.keys.get(&body.sender) {
-            Some(key) => Some(key.clone()),
-            None => self.state.public_key(body.sender)?,
+        let stored_key = World::key(self, body.sender)?;
+        let time = self.spec.genesis().slot_time(self.slot);
+        let uses_sessions =
+            tx.signature.in_session().is_some() || matches!(action, Action::Session(_));
+        let mut sessions = match uses_sessions {
+            true => self.sessions_of(body.sender)?,
+            false => Sessions::default(),
         };
+        let mut after = sessions.clone();
+        let signed_in = after.charge(tx, time).map_err(InvalidTransaction::from)?;
+        if let Action::Session(action) = action {
+            let result = sessions.apply(body.nonce, time, action);
+            result.map_err(InvalidTransaction::from)?;
+        }
         let staked = match action {
             Action::Stake(action) => {
                 let key = tx.public_key.as_ref().or(stored_key.as_ref());
@@ -318,7 +457,11 @@ impl<'a, S: StateStore> Execution<'a, S> {
             }
             _ => None,
         };
-        tx.verify(self.spec.genesis().chain_id, stored_key.as_ref())
+        let extended = is_extended.then_some(Extended {
+            session: signed_in.as_ref(),
+            sponsor_key: sponsor_key.as_ref(),
+        });
+        tx.verify_with(self.spec.genesis().chain_id, stored_key.as_ref(), extended)
             .map_err(InvalidTransaction::from)?;
 
         let price = if action.is_free() {
@@ -328,8 +471,10 @@ impl<'a, S: StateStore> Execution<'a, S> {
             let tip = body.max_tip_per_gas.min(above_base.ok_or_else(overflow)?);
             self.base_fee.checked_add(tip).ok_or_else(overflow)?
         };
-        let mut outcome = if runs_code {
-            self.run_code(tx, price, gas)?
+        let mut outcome = if let Some(steps) = action.steps() {
+            self.run_steps(tx, steps, price)?
+        } else if runs_code {
+            self.run_code(tx, price, gas - new_account, new_account)?
         } else {
             self.transfer(tx, sender, price, gas)?
         };
@@ -348,11 +493,44 @@ impl<'a, S: StateStore> Execution<'a, S> {
         self.fees = self.fees.checked_add(fee).ok_or_else(overflow)?;
         self.gas_used += outcome.receipt.gas_used;
         self.len = len;
+        if let Some(session) = signed_in {
+            let steps = action.to_steps().filter(|_| outcome.receipt.success);
+            let own_fee = if sponsor_key.is_some() {
+                Amount::ZERO
+            } else {
+                fee
+            };
+            let value = match steps {
+                Some(_) => action.value(),
+                None => Amount::ZERO,
+            };
+            let cost = own_fee.checked_add(value).ok_or_else(overflow)?;
+            let spent = sessions.spend(session.number, cost, &steps.unwrap_or_default());
+            spent.map_err(|_| overflow())?;
+            self.sessions.insert(body.sender, sessions);
+        } else if matches!(action, Action::Session(_)) {
+            self.sessions.insert(body.sender, sessions);
+        }
         if let Some(key) = &tx.public_key {
             self.keys.insert(body.sender, key.clone());
         }
         if let Action::RotateKey { new_key } = action {
             self.keys.insert(body.sender, new_key.clone());
+            // Whoever changes the key may fear that somebody else has it
+            if is_extended && !self.sessions_of(body.sender)?.is_empty() {
+                self.sessions.insert(body.sender, Sessions::default());
+            }
+        }
+        let now = self.stakes.as_ref().map(Book::period);
+        if let Action::Stake(StakeAction::CheckInWithLink { period, link }) = action
+            && now == Some(*period)
+        {
+            let mut commitments = match self.commitments.get(&body.sender) {
+                Some(commitments) => *commitments,
+                None => self.state.commitments(body.sender)?,
+            };
+            commitments.commit(*period, *link);
+            self.commitments.insert(body.sender, commitments);
         }
         self.outcomes.push(outcome);
         Ok(())
@@ -363,12 +541,13 @@ impl<'a, S: StateStore> Execution<'a, S> {
         tx: &Transaction,
         price: Amount,
         gas: u64,
+        state_gas: u64,
     ) -> Result<Outcome, ApplyError> {
         let body = &tx.body;
         let (to, input) = match &body.action {
             Action::Call { to, input, .. } => (Some(*to), input),
             Action::Create { init_code, .. } => (None, init_code),
-            Action::RotateKey { .. } | Action::Stake(_) => return Err(overflow().into()),
+            _ => return Err(overflow().into()),
         };
         let call = Call {
             sender: body.sender,
@@ -379,16 +558,61 @@ impl<'a, S: StateStore> Execution<'a, S> {
             gas_limit: body.gas_limit,
             gas_price: price,
             intrinsic_gas: gas,
+            intrinsic_state_gas: state_gas,
+            work_limit: MAX_CALL_GAS,
         };
-        let (mut outcome, changes) =
-            evm::run(self, &self.environment(), &call).map_err(|error| match error {
-                CallError::Rejected(_) => ApplyError::Invalid(InvalidTransaction::Rejected),
-                CallError::Storage(error) => ApplyError::Storage(error),
-            })?;
+        let ran = evm::run(self, &self.environment(), &call).map_err(|error| match error {
+            CallError::Rejected(_) => ApplyError::Invalid(InvalidTransaction::Rejected),
+            CallError::Storage(error) => ApplyError::Storage(error),
+        })?;
+        let mut outcome = ran.outcome;
         outcome.output.truncate(MAX_KEPT_OUTPUT);
+        self.keep(ran.changes);
+        Ok(outcome)
+    }
+
+    fn keep(&mut self, changes: Changes) {
         self.accounts.extend(changes.accounts);
         self.codes.extend(changes.codes);
         self.storage.extend(changes.storage);
+    }
+
+    /// Runs all steps of a batch, and pays for them. If one fails, the others have no
+    /// effect either.
+    fn run_steps(
+        &mut self,
+        tx: &Transaction,
+        steps: &[Step],
+        price: Amount,
+    ) -> Result<Outcome, ApplyError> {
+        let body = &tx.body;
+        let base = required_gas(self.rules, &body.action, tx.encode().len());
+        let limit = body.gas_limit;
+        let ran = run_steps(
+            self,
+            &self.environment(),
+            body.sender,
+            steps,
+            limit,
+            base,
+            price,
+        );
+        let (mut outcome, changes) = ran.map_err(|error| match error {
+            CallError::Rejected(_) => ApplyError::Invalid(InvalidTransaction::Rejected),
+            CallError::Storage(error) => ApplyError::Storage(error),
+        })?;
+        outcome.output.truncate(MAX_KEPT_OUTPUT);
+        self.keep(changes);
+
+        let payer = body.action.sponsor().unwrap_or(body.sender);
+        let fee = price.checked_mul(outcome.receipt.gas_used);
+        let mut account = World::account(self, payer)?;
+        let balance = fee.and_then(|fee| account.balance.checked_sub(fee));
+        account.balance = balance.ok_or_else(overflow)?;
+        self.accounts.insert(payer, account);
+        let mut sender = World::account(self, body.sender)?;
+        sender.nonce = body.nonce + 1;
+        self.accounts.insert(body.sender, sender);
         Ok(outcome)
     }
 
@@ -418,7 +642,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
                 account.balance = account.balance.checked_add(value).ok_or_else(overflow)?;
                 Some((to, account))
             }
-            Action::Create { .. } | Action::RotateKey { .. } | Action::Stake(_) => None,
+            _ => None,
         };
         self.accounts.insert(body.sender, sender);
         self.accounts.extend(recipient);
@@ -453,6 +677,15 @@ impl<'a, S: StateStore> Execution<'a, S> {
             let value = (*value != [0; 32]).then(|| value.to_vec());
             changes.insert(StateKey::Storage(*address, *slot).hash(), value);
         }
+        for (address, sessions) in &self.sessions {
+            let encoded = borsh::to_vec(sessions).expect("writing to a Vec cannot fail");
+            let value = (!sessions.is_empty()).then_some(encoded);
+            changes.insert(StateKey::Sessions(*address).hash(), value);
+        }
+        for (address, commitments) in &self.commitments {
+            let encoded = borsh::to_vec(commitments).expect("writing to a Vec cannot fail");
+            changes.insert(StateKey::Commitments(*address).hash(), Some(encoded));
+        }
         let (stakes, elected) = self.stakes.take().map(Book::close).unwrap_or_default();
         changes.extend(stakes.into_iter().map(|(key, value)| (key.hash(), value)));
         let update = self.state.commit(changes)?;
@@ -474,6 +707,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             proposer: self.proposer,
             gas_used: self.gas_used,
             base_fee: self.base_fee,
+            random: self.random.unwrap_or_default(),
         };
         let outcomes = self.outcomes;
         let result = BlockResult {
@@ -497,15 +731,166 @@ impl<'a, S: StateStore> Execution<'a, S> {
 
 fn runs_code(
     action: &Action,
+    is_extended: bool,
     has_code: impl FnOnce(Address) -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
     Ok(match action {
         Action::Call { to, input, .. } => {
-            !input.is_empty() || evm::is_built_in(*to) || has_code(*to)?
+            !input.is_empty() || evm::is_built_in(*to, is_extended) || has_code(*to)?
         }
-        Action::Create { .. } => true,
-        Action::RotateKey { .. } | Action::Stake(_) => false,
+        Action::Create { .. } | Action::Batch { .. } | Action::Sponsored { .. } => true,
+        Action::RotateKey { .. } | Action::Stake(_) | Action::Session(_) => false,
     })
+}
+
+/// See [`Ledger::new_account_gas`].
+fn new_account_gas(
+    sender: Address,
+    action: &Action,
+    is_new: impl FnOnce(Address) -> anyhow::Result<bool>,
+) -> anyhow::Result<u64> {
+    let creates = match action {
+        Action::Call { to, value, .. } => *value > Amount::ZERO && *to != sender && is_new(*to)?,
+        Action::Create { .. } => true,
+        _ => false,
+    };
+    Ok(if creates { NEW_ACCOUNT_GAS } else { 0 })
+}
+
+/// The same for a call that is only tried out. `None` creates a contract.
+pub(super) fn new_account_gas_of(
+    world: &impl World,
+    sender: Address,
+    to: Option<Address>,
+    value: Amount,
+) -> anyhow::Result<u64> {
+    let creates = match to {
+        Some(to) => {
+            value > Amount::ZERO
+                && to != sender
+                && world.account(to)? == Account::default()
+                && world.code(to)?.is_none()
+        }
+        None => true,
+    };
+    Ok(if creates { NEW_ACCOUNT_GAS } else { 0 })
+}
+
+/// Runs the steps of a batch one after the other. `base` is the gas that it uses
+/// before the first one, as [`required_gas`] tells. Leaves out the fee and the nonce.
+pub(super) fn run_steps(
+    world: &impl World,
+    environment: &Environment,
+    sender: Address,
+    steps: &[Step],
+    limit: u64,
+    base: u64,
+    price: Amount,
+) -> Result<(Outcome, Changes), CallError> {
+    let storage = |error: anyhow::Error| CallError::Storage(error);
+    let steps_gas = STEP_GAS * steps.len() as u64;
+    // Each step pays its own share when it starts
+    let mut used = base.saturating_sub(steps_gas);
+    let mut work = used;
+    let mut overlay = Overlay {
+        world,
+        changes: Changes::default(),
+    };
+    let nonce = world.account(sender).map_err(storage)?.nonce;
+    let mut outcome = Outcome::plain(0);
+    for step in steps {
+        let left = limit.saturating_sub(used);
+        let is_new = step.value > Amount::ZERO
+            && step.to != sender
+            && overlay.account(step.to).map_err(storage)? == Account::default()
+            && overlay.code(step.to).map_err(storage)?.is_none();
+        let state_gas = if is_new { NEW_ACCOUNT_GAS } else { 0 };
+        let work_left = MAX_CALL_GAS.saturating_sub(work);
+        if left < STEP_GAS + state_gas || work_left < STEP_GAS {
+            return Ok((evm::failure(limit, Vec::new()), Changes::default()));
+        }
+        // The EVM takes the highest fee from the sender before it starts, and gives
+        // back the rest afterwards. Whoever really pays does so at the end, so the
+        // sender gets this money only for a moment
+        let mut account = overlay.account(sender).map_err(storage)?;
+        account.nonce = nonce;
+        let lent = price.checked_mul(left).ok_or_else(overflow);
+        let lent = lent.map_err(storage)?;
+        let balance = account.balance.checked_add(lent).ok_or_else(overflow);
+        account.balance = balance.map_err(storage)?;
+        overlay.changes.accounts.insert(sender, account);
+        let call = Call {
+            sender,
+            nonce,
+            to: Some(step.to),
+            value: step.value,
+            input: &step.input,
+            gas_limit: left,
+            gas_price: price,
+            intrinsic_gas: STEP_GAS,
+            intrinsic_state_gas: state_gas,
+            work_limit: work_left,
+        };
+        let Ran {
+            outcome: ran,
+            changes,
+            work: worked,
+        } = evm::run(&overlay, environment, &call)?;
+        overlay.changes.accounts.extend(changes.accounts);
+        overlay.changes.codes.extend(changes.codes);
+        overlay.changes.storage.extend(changes.storage);
+
+        used += ran.receipt.gas_used;
+        work += worked;
+        let rest = price.checked_mul(left - ran.receipt.gas_used);
+        let mut account = overlay.account(sender).map_err(storage)?;
+        let balance = rest.and_then(|rest| account.balance.checked_sub(rest));
+        account.balance = balance.ok_or_else(overflow).map_err(storage)?;
+        overlay.changes.accounts.insert(sender, account);
+        if !ran.receipt.success {
+            return Ok((evm::failure(used, ran.output), Changes::default()));
+        }
+        outcome.receipt.logs.extend(ran.receipt.logs);
+        outcome.output = ran.output;
+    }
+    outcome.receipt = Receipt {
+        gas_used: used,
+        ..outcome.receipt
+    };
+    Ok((outcome, overlay.changes))
+}
+
+/// The ledger as the next step of a batch sees it.
+struct Overlay<'a, W> {
+    world: &'a W,
+    changes: Changes,
+}
+
+impl<W: World> World for Overlay<'_, W> {
+    fn account(&self, address: Address) -> anyhow::Result<Account> {
+        match self.changes.accounts.get(&address) {
+            Some(account) => Ok(*account),
+            None => self.world.account(address),
+        }
+    }
+
+    fn code(&self, address: Address) -> anyhow::Result<Option<Arc<Code>>> {
+        match self.changes.codes.get(&address) {
+            Some(code) => Ok(Some(code.clone())),
+            None => self.world.code(address),
+        }
+    }
+
+    fn storage(&self, address: Address, slot: Hash) -> anyhow::Result<Hash> {
+        match self.changes.storage.get(&(address, slot)) {
+            Some(value) => Ok(*value),
+            None => self.world.storage(address, slot),
+        }
+    }
+
+    fn key(&self, address: Address) -> anyhow::Result<Option<PublicKey>> {
+        self.world.key(address)
+    }
 }
 
 /// What the transactions of this block see: the state before it, and everything
@@ -529,6 +914,13 @@ impl<S: StateStore> World for Execution<'_, S> {
         match self.storage.get(&(address, slot)) {
             Some(value) => Ok(*value),
             None => self.state.storage(address, slot),
+        }
+    }
+
+    fn key(&self, address: Address) -> anyhow::Result<Option<PublicKey>> {
+        match self.keys.get(&address) {
+            Some(key) => Ok(Some(key.clone())),
+            None => self.state.public_key(address),
         }
     }
 }

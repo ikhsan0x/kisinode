@@ -7,10 +7,11 @@ use kisi_chain::{
 };
 use kisi_core::{
     Action, Address, Amount, Genesis, Rules, Transaction, TransactionBody,
-    block::{BLOCK_OVERHEAD, Block, Header},
+    block::{Block, Header, block_overhead},
     crypto::Hash,
     evm::{Log, Outcome, keccak},
     ledger::required_gas,
+    session::{Session, SessionAction, Target},
     staking::StakeAction,
     state::Account,
 };
@@ -35,6 +36,42 @@ pub fn address(address: Address) -> Value {
 
 fn units(amount: Amount) -> Value {
     quantity(amount.units())
+}
+
+/// The rules of the next block, and when they change.
+pub fn rules(node: &Node) -> Value {
+    let (spec, slot) = (node.spec(), node.next_slot());
+    let view = |rules: &Rules| {
+        json!({
+            "slotSeconds": quantity(rules.slot_seconds),
+            "maxBlockSize": quantity(rules.max_block_len),
+            "gasLimit": quantity(rules.gas_limit),
+            "gasTarget": quantity(rules.gas_target),
+            "gasPerByte": quantity(rules.gas_per_byte),
+            "minBaseFee": units(rules.min_base_fee),
+            "communityPercent": rules.community_percent,
+        })
+    };
+    let upgrades = spec.upgrades().iter().map(|upgrade| {
+        json!({
+            "slot": quantity(upgrade.slot),
+            "time": quantity(node.genesis().slot_time(upgrade.slot)),
+            "active": upgrade.slot <= slot,
+            "contracts": upgrade.contracts,
+            "staking": upgrade.staking.is_some(),
+            "extended": upgrade.extended,
+            "rules": upgrade.rules.as_ref().map(view),
+        })
+    });
+    json!({
+        "slot": quantity(slot),
+        "version": quantity(spec.version_at(slot)),
+        "rules": view(spec.rules_at(slot)),
+        "contracts": spec.contracts_at(slot),
+        "staking": spec.staking_at(slot).is_some(),
+        "extended": spec.extended_at(slot),
+        "upgrades": upgrades.collect::<Vec<_>>(),
+    })
 }
 
 /// These have no equivalent on Ethereum. Times are in Unix seconds.
@@ -131,6 +168,8 @@ impl BlockDetails {
             "witnessRoot": bytes(&header.witness_root),
             "resultsRoot": bytes(&header.results_root),
             "validatorsRoot": bytes(&header.validators_root),
+            "random": header.has_random().then(|| bytes(&header.random.mix)),
+            "reveal": header.has_random().then(|| bytes(&header.random.reveal)),
             "gasUsed": quantity(header.gas_used),
             "gasLimit": quantity(rules.gas_limit),
             "baseFee": units(header.base_fee),
@@ -152,11 +191,7 @@ fn native(tx: &Transaction, outcome: &Outcome, header: &Header, rules: &Rules) -
     let len = tx.encode().len();
     let gas_size = rules.gas_per_byte * len as u64;
     let receipt = &outcome.receipt;
-    let input: &[u8] = match &body.action {
-        Action::Call { input, .. } => input,
-        Action::Create { init_code, .. } => init_code,
-        Action::RotateKey { .. } | Action::Stake(_) => &[],
-    };
+    let input = input_of(body);
     let mut targets: Vec<(Address, Option<Amount>)> = Vec::new();
     let mut commission = None;
     if let Action::Stake(action) = &body.action {
@@ -173,7 +208,7 @@ fn native(tx: &Transaction, outcome: &Outcome, header: &Header, rules: &Rules) -
             }
             StakeAction::Undelegate { validator, amount } => targets.push((*validator, *amount)),
             StakeAction::Report(proof) => targets.push((proof.validator, None)),
-            StakeAction::Withdraw | StakeAction::CheckIn => {}
+            StakeAction::Withdraw | StakeAction::CheckIn | StakeAction::CheckInWithLink { .. } => {}
         }
     }
     // Stakes answer with an amount: what came back, or what the reporter got
@@ -199,6 +234,19 @@ fn native(tx: &Transaction, outcome: &Outcome, header: &Header, rules: &Rules) -
         "created": outcome.created.map(address),
         "value": units(body.action.value()),
         "input": bytes(input),
+        "steps": body.action.steps().map(|steps| {
+            let steps = steps.iter().map(|step| {
+                json!({
+                    "to": address(step.to),
+                    "value": units(step.value),
+                    "input": bytes(&step.input),
+                })
+            });
+            steps.collect::<Vec<_>>()
+        }),
+        // Who paid the fee, if it was not the sender
+        "sponsor": body.action.sponsor().map(address),
+        "session": session_of(tx),
         "targets": targets.collect::<Vec<_>>(),
         "commissionPercent": commission,
         "returned": returned,
@@ -221,6 +269,63 @@ fn native(tx: &Transaction, outcome: &Outcome, header: &Header, rules: &Rules) -
     })
 }
 
+/// What a contract gets. The steps of a batch have their own.
+fn input_of(body: &TransactionBody) -> &[u8] {
+    match &body.action {
+        Action::Call { input, .. } => input,
+        Action::Create { init_code, .. } => init_code,
+        _ => &[],
+    }
+}
+
+/// What is special about a transaction that belongs to a session, or starts one.
+fn session_of(tx: &Transaction) -> Value {
+    if let Some(signature) = tx.signature.in_session() {
+        let number = tx.body.nonce.saturating_sub(1 + u64::from(signature.index));
+        return json!({ "number": quantity(number), "key": signature.index });
+    }
+    match &tx.body.action {
+        Action::Session(SessionAction::Open {
+            expires,
+            limit,
+            payments,
+            targets,
+            ..
+        }) => json!({
+            "number": quantity(tx.body.nonce),
+            "opens": {
+                "expires": quantity(*expires),
+                "limit": units(*limit),
+                "payments": payments,
+                "targets": targets.iter().map(target).collect::<Vec<_>>(),
+            },
+        }),
+        Action::Session(SessionAction::Close { number }) => {
+            json!({ "number": quantity(*number), "closes": true })
+        }
+        _ => Value::Null,
+    }
+}
+
+fn target(target: &Target) -> Value {
+    json!({
+        "contract": address(target.contract),
+        "functions": target.functions.iter().map(|f| bytes(f)).collect::<Vec<_>>(),
+        "tokens": target.tokens.map(|tokens| bytes(&tokens)),
+    })
+}
+
+/// A session that is open.
+pub fn session(session: &Session) -> Value {
+    json!({
+        "number": quantity(session.number),
+        "expires": quantity(session.expires),
+        "left": units(session.left),
+        "payments": session.payments,
+        "targets": session.targets.iter().map(target).collect::<Vec<_>>(),
+    })
+}
+
 /// `block` is missing for block 0. With `full`, transactions are more than their
 /// ids.
 pub fn block(
@@ -233,7 +338,7 @@ pub fn block(
 ) -> Value {
     let transactions = block.map_or(&[][..], |block| &block.transactions);
     let sizes = transactions.iter().map(|tx| tx.encode().len());
-    let size = BLOCK_OVERHEAD + sizes.sum::<usize>();
+    let size = block_overhead(header.version) + sizes.sum::<usize>();
     let list = transactions.iter().enumerate().map(|(position, tx)| {
         if full {
             transaction(&tx.body, Some((header, position)))
@@ -257,7 +362,8 @@ pub fn block(
         "size": quantity(size as u64),
         "logsBloom": bloom(outcomes.iter().flat_map(|outcome| &outcome.receipt.logs)),
         "transactions": list,
-        "mixHash": bytes(&header.parent),
+        // What contracts got as `block.prevrandao`
+        "mixHash": bytes(&random_of(header)),
         // These mean nothing here, but tools expect them
         "difficulty": "0x0",
         "totalDifficulty": "0x0",
@@ -268,13 +374,18 @@ pub fn block(
     })
 }
 
+/// Without real random numbers, contracts got the id of the block before.
+pub fn random_of(header: &Header) -> Hash {
+    if header.has_random() {
+        header.random.mix
+    } else {
+        header.parent
+    }
+}
+
 /// `place` is missing while the transaction waits.
 pub fn transaction(body: &TransactionBody, place: Option<(&Header, usize)>) -> Value {
-    let input: &[u8] = match &body.action {
-        Action::Call { input, .. } => input,
-        Action::Create { init_code, .. } => init_code,
-        Action::RotateKey { .. } | Action::Stake(_) => &[],
-    };
+    let input = input_of(body);
     let price = place.and_then(|(header, _)| gas_price(body, header.base_fee));
     json!({
         "hash": bytes(&body.id()),
@@ -307,9 +418,7 @@ fn recipient(body: &TransactionBody) -> Option<Value> {
         Action::Call { to, .. } => Some(address(*to)),
         Action::Create { .. } => None,
         // Concern the sender, or somebody Ethereum has no word for
-        Action::RotateKey { .. } | Action::Stake(_) => {
-            Some(address(receiver(body).unwrap_or(body.sender)))
-        }
+        _ => Some(address(receiver(body).unwrap_or(body.sender))),
     }
 }
 

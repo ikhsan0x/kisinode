@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use kisi_core::{
     Action, Address, Amount, Genesis, Rules, TransactionBody, ValidatorSet,
-    block::{BLOCK_OVERHEAD, Block, Header},
+    block::{Block, Header, block_overhead},
     crypto::Hash,
     evm::Outcome,
     ledger::split_fees,
+    session::SessionAction,
     staking::StakeAction,
 };
 
@@ -50,8 +51,8 @@ pub struct TransactionSummary {
     /// Who got the value, or the new contract.
     pub receiver: Option<Address>,
     pub success: bool,
-    /// Who else got or paid a token.
-    pub token_users: Vec<Address>,
+    /// Who else got something, or paid with a token.
+    pub others: Vec<Address>,
     /// Paid per gas, tip included.
     pub gas_price: Amount,
 }
@@ -196,7 +197,7 @@ impl BlockSummary {
     /// Leaves out the signers, which are not part of the block.
     pub fn of(block: &Block, outcomes: &[Outcome], rules: &Rules) -> Self {
         let header = &block.header;
-        let mut bytes = BLOCK_OVERHEAD;
+        let mut bytes = block_overhead(header.version);
         let mut fees = Amount::ZERO;
         let transactions = block
             .transactions
@@ -210,9 +211,10 @@ impl BlockSummary {
                     sender: tx.body.sender,
                     receiver: receiver(&tx.body).or(outcome.created),
                     success: outcome.receipt.success,
-                    token_users: (outcome.receipt.logs.iter())
+                    others: (outcome.receipt.logs.iter())
                         .filter_map(TokenTransfer::read)
                         .flat_map(|transfer| [transfer.from, transfer.to])
+                        .chain(helpers(&tx.body))
                         .collect(),
                     gas_price: gas_price(&tx.body, header.base_fee).unwrap_or(header.base_fee),
                 }
@@ -236,9 +238,7 @@ impl BlockSummary {
     pub fn involves(&self, address: Address) -> bool {
         let mut transactions = self.transactions.iter();
         transactions.any(|tx| {
-            tx.sender == address
-                || tx.receiver == Some(address)
-                || tx.token_users.contains(&address)
+            tx.sender == address || tx.receiver == Some(address) || tx.others.contains(&address)
         })
     }
 }
@@ -247,7 +247,12 @@ impl BlockSummary {
 pub fn receiver(body: &TransactionBody) -> Option<Address> {
     match &body.action {
         Action::Call { to, .. } => Some(*to),
-        Action::Create { .. } | Action::RotateKey { .. } => None,
+        // Only if all steps have the same one
+        Action::Batch { steps } | Action::Sponsored { steps, .. } => {
+            let first = steps.first()?.to;
+            steps.iter().all(|step| step.to == first).then_some(first)
+        }
+        Action::Create { .. } | Action::RotateKey { .. } | Action::Session(_) => None,
         Action::Stake(action) => match action {
             StakeAction::Delegate { targets } => match targets.as_slice() {
                 [(validator, _)] => Some(*validator),
@@ -255,9 +260,21 @@ pub fn receiver(body: &TransactionBody) -> Option<Address> {
             },
             StakeAction::Undelegate { validator, .. } => Some(*validator),
             StakeAction::Report(proof) => Some(proof.validator),
-            StakeAction::Register { .. } | StakeAction::Withdraw | StakeAction::CheckIn => None,
+            StakeAction::Register { .. }
+            | StakeAction::Withdraw
+            | StakeAction::CheckIn
+            | StakeAction::CheckInWithLink { .. } => None,
         },
     }
+}
+
+/// Who takes part in a batch besides its sender.
+pub fn helpers(body: &TransactionBody) -> impl Iterator<Item = Address> {
+    let steps = body.action.steps().unwrap_or_default();
+    steps
+        .iter()
+        .map(|step| step.to)
+        .chain(body.action.sponsor())
 }
 
 /// Short name for what a transaction does.
@@ -267,12 +284,16 @@ pub fn kind(body: &TransactionBody) -> &'static str {
         Action::Call { .. } => "call",
         Action::Create { .. } => "create",
         Action::RotateKey { .. } => "rotate_key",
+        Action::Batch { .. } => "batch",
+        Action::Sponsored { .. } => "sponsored",
+        Action::Session(SessionAction::Open { .. }) => "open_session",
+        Action::Session(SessionAction::Close { .. }) => "close_session",
         Action::Stake(action) => match action {
             StakeAction::Register { .. } => "register",
             StakeAction::Delegate { .. } => "delegate",
             StakeAction::Undelegate { .. } => "undelegate",
             StakeAction::Withdraw => "withdraw",
-            StakeAction::CheckIn => "check_in",
+            StakeAction::CheckIn | StakeAction::CheckInWithLink { .. } => "check_in",
             StakeAction::Report(_) => "report",
         },
     }
@@ -288,7 +309,7 @@ pub fn gas_price(body: &TransactionBody, base_fee: Amount) -> Option<Amount> {
     base_fee.checked_add(body.max_tip_per_gas.min(above_base))
 }
 
-/// What the sender paid on top of the value.
+/// What the sender paid on top of the value, or its sponsor.
 pub fn paid_fee(body: &TransactionBody, base_fee: Amount, gas_used: u64) -> Option<Amount> {
     gas_price(body, base_fee)?.checked_mul(gas_used)
 }

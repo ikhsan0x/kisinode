@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kisi_core::{
     Action, Address, Amount, Transaction, TransactionBody, ValidatorSet,
-    block::{Block, HEADER_LEN, Header},
+    block::{Block, Header},
     consensus::Certificate,
     crypto::Hash,
     evm::{Log, Outcome},
@@ -12,7 +12,7 @@ use kisi_core::{
     state::{Entry, StateStore, StateUpdate},
 };
 
-use crate::{Storage, keeps_certificate, token::address_in};
+use crate::{Storage, explorer::helpers, keeps_certificate, token::address_in};
 
 /// Entries to write, or to delete where the value is `None`.
 pub type Changes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
@@ -406,7 +406,8 @@ impl Storage for RecentStore {
         let transactions = block.transactions.iter().zip(result.outcomes);
         for (position, (tx, mut outcome)) in (0u32..).zip(transactions) {
             let body = &tx.body;
-            let receives = matches!(&body.action, Action::Call { to, .. } if *to == self.watched);
+            let receives = matches!(&body.action, Action::Call { to, .. } if *to == self.watched)
+                || helpers(body).any(|address| address == self.watched);
             let logs = &mut outcome.receipt.logs;
             logs.retain(|log| mentions(log, self.watched));
             logs.truncate(MAX_LOGS);
@@ -577,7 +578,7 @@ impl StateStore for RecentStore {
 
 /// Fingerprint of the validators of a stored block.
 fn root_of(block: &[u8]) -> Hash {
-    decode::<Header>(&block[..HEADER_LEN.min(block.len())])
+    Header::deserialize(&mut &block[..])
         .map(|header| header.validators_root)
         .unwrap_or_default()
 }

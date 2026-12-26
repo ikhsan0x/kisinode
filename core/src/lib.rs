@@ -9,6 +9,8 @@ pub mod consensus;
 pub mod crypto;
 pub mod evm;
 pub mod ledger;
+pub mod randomness;
+pub mod session;
 pub mod staking;
 pub mod state;
 pub mod wallet;
@@ -17,6 +19,7 @@ mod address;
 mod amount;
 mod genesis;
 mod merkle;
+mod system;
 mod transaction;
 mod validators;
 
@@ -24,7 +27,9 @@ pub use address::{Address, AddressError};
 pub use amount::{Amount, AmountError};
 pub use genesis::{ChainSpec, Genesis, GenesisError, Rules, Upgrade};
 pub use merkle::merkle_root;
+pub use system::{CREATE2_FACTORY, HISTORY, KISI_RANDOM, MULTICALL, WRAPPED_KISI};
 pub use transaction::{
-    Action, MAX_TRANSACTION_LEN, Transaction, TransactionBody, TransactionError,
+    Action, Extended, MAX_STEPS, MAX_TRANSACTION_LEN, Step, Transaction, TransactionBody,
+    TransactionError,
 };
 pub use validators::{ValidatorSet, Weights};

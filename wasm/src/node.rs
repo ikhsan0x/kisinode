@@ -4,7 +4,7 @@ use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
     ChainView, Checkpoint, Duty, Fault, Fee, Node, OwnTransaction, PoolError, Position,
-    RecentStore, Storage, SubmitError, Token, TokenTransfer,
+    RecentStore, Storage, SubmitError, Token, TokenTransfer, Witness,
     explorer::{BlockSummary, Explorer, gas_price, kind, paid_fee, receiver, signers},
     genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas,
     trusted_slots, unhex, unhex_vec,
@@ -686,7 +686,7 @@ impl WebNode {
                 if pending.key.is_none() => {}
             Err(error) => return Err(submit_error(error)),
         }
-        let gas = node.gas_for(self.address, &action, pending.key.is_none());
+        let gas = node.gas_for(self.address, &action, witness(pending.key.is_none()));
         let gas = gas.map_err(call_error)?.map_err(|_| fail("refused"))?;
         json(
             &self
@@ -752,10 +752,12 @@ impl WebNode {
         self.check_balance(&action)?;
         let first = self.pending()?.key.is_none();
         let price = self.price()?;
-        let gas = self.node.gas_for(self.address, &action, first);
+        let gas = self.node.gas_for(self.address, &action, witness(first));
         json(&match gas.map_err(call_error)? {
             Ok(gas) => {
-                let limit = self.node.gas_limit_for(self.address, &action, first);
+                let limit = self
+                    .node
+                    .gas_limit_for(self.address, &action, witness(first));
                 Quote {
                     gas_limit: limit.map_err(call_error)?.ok(),
                     fee: price.checked_mul(gas).unwrap_or_default().to_string(),
@@ -777,6 +779,7 @@ impl WebNode {
             to: Some(wallet::parse_address(to)?),
             value: Amount::ZERO,
             input: unhex_vec(input).ok_or_else(|| fail("bad_input"))?,
+            steps: Vec::new(),
             gas_limit: MAX_CALL_GAS,
             encoded_len: 0,
         };
@@ -1224,7 +1227,9 @@ impl WebNode {
         // Before the slow part, so that a hopeless attempt fails at once
         let pending = self.pending()?;
         let first = pending.key.is_none();
-        let gas = self.node.gas_limit_for(self.address, &action, first);
+        let gas = self
+            .node
+            .gas_limit_for(self.address, &action, witness(first));
         let gas_limit = gas.map_err(call_error)?.map_err(|_| fail("refused"))?;
         let phrase = wallet::open(vault, password)?;
         let account = self.account_with(&phrase, pending.key.as_ref())?;
@@ -1413,7 +1418,7 @@ impl WebNode {
         let input: &[u8] = match &body.action {
             Action::Call { input, .. } => input,
             Action::Create { init_code, .. } => init_code,
-            Action::RotateKey { .. } | Action::Stake(_) => &[],
+            _ => &[],
         };
         let outcome = place.map(|at| &at.outcome);
         let failed = outcome.filter(|outcome| !outcome.receipt.success);
@@ -1542,8 +1547,17 @@ fn call_error(error: CallError) -> JsError {
     }
 }
 
-fn signature_hex(Signature::MlDsa44(bytes): &Signature) -> String {
-    hex(&bytes[..])
+/// Without the byte that names the kind, which people compare with other tools.
+fn signature_hex(signature: &Signature) -> String {
+    match signature {
+        Signature::MlDsa44(bytes) => hex(&bytes[..]),
+        other => hex(&borsh::to_vec(other).expect("it fits into memory")),
+    }
+}
+
+/// Transactions of this wallet are signed with the key of the account.
+fn witness(first: bool) -> Witness {
+    Witness::of_account(first)
 }
 
 fn key_hex(PublicKey::MlDsa44(bytes): &PublicKey) -> String {

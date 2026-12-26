@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow.workspace = true
+borsh.workspace = true
 js-sys = "0.3"
 kisi-bench.workspace = true
 kisi-chain.workspace = true

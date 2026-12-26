@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use kisi_core::{
-    Transaction,
+    Transaction, TransactionError,
     block::{Block, Header},
     consensus::{Certificate, Vote},
     crypto::Hash,
@@ -229,9 +229,15 @@ impl<S: Storage> Chain for ChainView<'_, S> {
             Err(SubmitError::Invalid(Invalid::Stake(StakeError::InvalidProof))) => {
                 Ok(TransactionVerdict::Invalid)
             }
-            // Happens to honest nodes that are a block ahead or behind
+            // Happens to honest nodes that are a block ahead or behind. One that already
+            // knows a new account thinks that sending money there needs less gas
             Err(SubmitError::Invalid(
-                Invalid::NonceTooLow { .. } | Invalid::InsufficientBalance,
+                Invalid::NonceTooLow { .. }
+                | Invalid::InsufficientBalance
+                | Invalid::GasLimitTooLow { .. }
+                | Invalid::SponsorCannotPay
+                | Invalid::Session(_)
+                | Invalid::Malformed(TransactionError::NotSupported),
             ))
             | Err(SubmitError::Invalid(Invalid::Stake(_)))
             | Err(SubmitError::Pool(_)) => Ok(TransactionVerdict::NotNeeded),

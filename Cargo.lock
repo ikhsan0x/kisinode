@@ -2622,6 +2622,7 @@ name = "kisi-wasm"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "borsh",
  "js-sys",
  "kisi-bench",
  "kisi-chain",
