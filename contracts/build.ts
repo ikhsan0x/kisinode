@@ -15,6 +15,7 @@ const names = [
 	'Lottery',
 	'MultiSend',
 	'Probe',
+	'Subscription',
 	'Token',
 	'VrfLottery',
 	'WrappedKisi'

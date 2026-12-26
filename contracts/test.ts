@@ -8,19 +8,30 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Contract, Interface, JsonRpcProvider, WebSocketProvider } from 'ethers';
+import solc from 'solc';
 import {
+	concatHex,
 	createPublicClient,
 	defineChain,
+	encodeDeployData,
 	encodeFunctionData,
 	erc20Abi,
+	formatEther,
 	getAddress,
 	http,
+	parseEther,
 	parseEventLogs,
-	webSocket
+	size,
+	toFunctionSignature,
+	toHex,
+	webSocket,
+	zeroAddress
 } from 'viem';
-import type { Abi, Address, Hash } from 'viem';
+import type { Abi, AbiFunction, Address, Hash, Hex } from 'viem';
+import * as sdk from '../sdk/src/contracts';
 import draw from './build/Lottery.json';
 import probe from './build/Probe.json';
+import subscription from './build/Subscription.json';
 
 const program = resolve(process.argv[2] ?? '../target/release/kisinode');
 const dir = mkdtempSync(join(tmpdir(), 'kisinode-'));
@@ -42,7 +53,7 @@ run('wallet', 'create', 'a.kisi');
 run('init', 'net', '--wallet', 'a.kisi', '--slot-seconds', '1');
 // The rules of the public network after its next upgrade
 const { rules } = JSON.parse(readFileSync(join(dir, 'net/genesis.json'), 'utf8'));
-const upgrade = { slot: 1, contracts: true, extended: true, rules: { ...rules, gas_limit: 60_000_000 } };
+const upgrade = { slot: 1, contracts: true, extended: true, services: true, rules: { ...rules, gas_limit: 60_000_000 } };
 writeFileSync(join(dir, 'net/upgrades.json'), JSON.stringify([upgrade]));
 const node = spawn(
 	program,
@@ -268,8 +279,204 @@ try {
 	const local = await fetch(`${urls.API}/rpc`, { method: 'OPTIONS' });
 	same(local.headers.get('access-control-allow-origin'), null);
 	console.log('viem and ethers can use the node');
+	await guide(viem, api, alice, token);
+	console.log('the examples of docs/DAPPS.md work');
 } finally {
 	node.kill('SIGKILL');
 	rmSync(dir, { recursive: true });
 }
 process.exit(0);
+
+/** The Solidity examples of the guide, compiled exactly as they are written there. */
+function examples() {
+	const text = readFileSync(join(import.meta.dir, '../docs/DAPPS.md'), 'utf8');
+	const blocks = [...text.matchAll(/```solidity\n(.*?)```/gs)].map(([, code]) => code);
+	const sources = blocks.filter((code) => code.includes('\ncontract '));
+	const input = {
+		language: 'Solidity',
+		sources: Object.fromEntries(sources.map((content, i) => [`guide${i}.sol`, { content }])),
+		settings: { evmVersion: 'osaka', outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object'] } } }
+	};
+	const imported = (path: string) => ({ contents: readFileSync(join(import.meta.dir, 'src', path), 'utf8') });
+	const { contracts, errors = [] } = JSON.parse(solc.compile(JSON.stringify(input), { import: imported }));
+	same(errors, []);
+	const all = Object.values(contracts).flatMap((file: any) => Object.entries(file));
+	return Object.fromEntries(
+		all.map(([name, { abi, evm }]: any) => [name, { abi: abi as Abi, bytecode: `0x${evm.bytecode.object}` as Hex }])
+	);
+}
+
+/** What the guide shows, in the order of its sections. The wallet of a website would sign
+ * instead of the command line, with the same calls. */
+async function guide(viem: ReturnType<typeof createPublicClient>, api: string[], alice: Address, token: Address) {
+	const { addresses, multiSendAbi, vrfAbi, schedulerAbi, namesAbi, createxAbi } = sdk;
+	const code = examples();
+	const deploy = (name: string, compiled: object) => {
+		writeFileSync(join(dir, `${name}.json`), JSON.stringify(compiled));
+		return after(run('contract', 'deploy', 'a.kisi', `${name}.json`, ...api), 'Contract:');
+	};
+	const text = (value: unknown): string => (Array.isArray(value) ? `[${value.map(text)}]` : String(value));
+	const send = (to: Address, abi: Abi | readonly unknown[], name: string, args: unknown[], value = 0n) => {
+		const item = (abi as Abi).find((item) => item.type === 'function' && item.name === name) as AbiFunction;
+		const sent = run('contract', 'call', 'a.kisi', to, toFunctionSignature(item), ...args.map(text), '--value', formatEther(value), ...api);
+		return `0x${sent.match(/Transaction ([0-9a-f]{64})/)![1]}` as Hash;
+	};
+	/** Waits for what no transaction of anybody brings. */
+	const event = async (address: Address, abi: Abi | readonly unknown[], eventName: string) => {
+		for (let tries = 0; tries < 100; tries++) {
+			const logs = await viem.getContractEvents({ address, abi: abi as Abi, eventName, fromBlock: 0n });
+			if (logs.length > 0) return logs as any[];
+			await Bun.sleep(200);
+		}
+		throw new Error(`${eventName} has not happened`);
+	};
+	const balance = (owner: Address) =>
+		viem.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [owner] });
+	const someone = (byte: string) => getAddress(`0x${byte.repeat(20)}`);
+
+	// --- The ABIs of the library are those of the compiled contracts
+	const plain = (abi: readonly any[]) =>
+		abi.filter((item) => item.name !== 'run').map((item) =>
+			JSON.stringify(item, (key, value) => (key === 'internalType' || value === false ? undefined : value && value.constructor === Object ? Object.fromEntries(Object.entries(value).sort()) : value))
+		).sort();
+	for (const [name, abi] of Object.entries({
+		MultiSend: multiSendAbi, KisiVrf: vrfAbi, KisiScheduler: schedulerAbi, KisiNames: namesAbi, WrappedKisi: sdk.wrappedKisiAbi
+	})) {
+		const built = JSON.parse(readFileSync(join(import.meta.dir, `build/${name}.json`), 'utf8'));
+		same(plain(abi), plain(built.abi), name);
+	}
+	for (const [name, address] of Object.entries(addresses)) ok(await viem.getCode({ address }), name);
+
+	// --- Random numbers on request
+	const dice = deploy('dice', code.Dice);
+	const rolling = { address: dice, abi: code.Dice.abi };
+	const data = encodeFunctionData({ ...rolling, functionName: 'rawFulfillRandomWords', args: [0n, [5n]] });
+	const stateOverride = [{ address: addresses.vrf, code: '0x' }] as const;
+	const gas = (to: Address) =>
+		viem.estimateGas({ account: addresses.vrf, to, data, stateOverride: [...stateOverride] });
+	const needed = (await gas(dice)) - (await gas(someone('de')));
+	ok(needed > 230_000n && needed < 350_000n, `the callback needs ${needed}`);
+	console.log('the callback of Dice needs', needed, 'gas');
+	const price = await viem.readContract({ address: addresses.vrf, abi: vrfAbi, functionName: 'requestPrice', args: [1, 350_000] });
+	ok(price > 0n);
+	send(dice, code.Dice.abi, 'roll', [], price + price / 4n);
+	const [fulfilled] = await event(addresses.vrf, vrfAbi, 'Fulfilled');
+	ok(fulfilled.args.success);
+	const face = (await viem.readContract({ ...rolling, functionName: 'faces', args: [alice] })) as bigint;
+	ok(face >= 1n && face <= 6n);
+	same(await viem.getBalance({ address: dice }), 0n);
+	await rejects(viem.simulateContract({ ...rolling, account: alice, functionName: 'roll', value: price - 1n }), /send more/);
+
+	// --- Scheduled calls: a subscription with a token and one with KISI
+	const plan = deploy('subscription', subscription);
+	const planAbi = subscription.abi as Abi;
+	const shop = someone('5a');
+	const amount = parseEther('5');
+	const gasLimit = 500_000;
+	const month = 30 * 24 * 3600;
+	// The test token has only 5,000 of its smallest unit
+	const tokens = 5n;
+	const schedule = async (token: Address, amount: bigint, perCall: bigint) => {
+		const data = encodeFunctionData({ abi: planAbi, functionName: 'pay', args: [shop, token, amount] });
+		const { baseFeePerGas } = await viem.getBlock();
+		const fee = 2n * ((BigInt(gasLimit) * 64n) / 63n + 2_000_000n + 400n * BigInt(size(data))) * baseFeePerGas!;
+		const start = BigInt(Math.floor(Date.now() / 1000) + 3);
+		const args = [plan, data, perCall, gasLimit, start, month, 12];
+		send(addresses.scheduler, schedulerAbi, 'schedule', args, 12n * (perCall + fee));
+	};
+	send(token, erc20Abi, 'approve', [plan, 12n * tokens]);
+	await schedule(token, tokens, 0n);
+	await schedule(zeroAddress, amount, amount);
+	const jobs = () =>
+		viem.readContract({ address: addresses.scheduler, abi: schedulerAbi, functionName: 'jobsOf', args: [alice, 0n, 100n] });
+	const ids = await jobs();
+	same(ids.length, 2);
+	const nonce = await viem.getTransactionCount({ address: alice });
+	let paid: any[] = [];
+	for (let tries = 0; paid.length < 2 && tries < 100; tries++) {
+		await Bun.sleep(200);
+		paid = await event(plan, planAbi, 'Paid');
+	}
+	same(paid.map(({ args }) => [args.payer, args.receiver, args.amount]), [[alice, shop, tokens], [alice, shop, amount]]);
+	// Nobody has sent anything for this
+	same(await viem.getTransactionCount({ address: alice }), nonce);
+	same(await balance(shop), tokens);
+	same(await viem.getBalance({ address: shop }), amount);
+	for (const id of ids) send(addresses.scheduler, schedulerAbi, 'cancel', [id]);
+	same(await jobs(), []);
+	send(addresses.scheduler, schedulerAbi, 'claim', [alice]);
+	same(await viem.getBalance({ address: addresses.scheduler }), 0n);
+	// Only the scheduler, with exactly the KISI of the amount
+	const pay = { address: plan, abi: planAbi, functionName: 'pay' } as const;
+	await rejects(viem.simulateContract({ ...pay, account: alice, args: [shop, token, 1n] }), /OnlyScheduler/);
+	const override = [{ address: addresses.scheduler, code: '0x', balance: 10n ** 18n }] as const;
+	const scheduler = { account: addresses.scheduler, stateOverride: [...override] };
+	await rejects(viem.simulateContract({ ...pay, ...scheduler, args: [shop, token, 1n], value: 1n }), /WrongValue/);
+	await rejects(viem.simulateContract({ ...pay, ...scheduler, args: [shop, zeroAddress, 2n], value: 1n }), /WrongValue/);
+
+	// --- Payments to many
+	const [ani, budi] = [someone('a1'), someone('b1')];
+	send(addresses.multiSend, multiSendAbi, 'disperseEther', [[ani, budi], [parseEther('1'), parseEther('2')]], parseEther('3'));
+	same(await viem.getBalance({ address: budi }), parseEther('2'));
+	send(token, erc20Abi, 'approve', [addresses.multiSend, 30n]);
+	send(addresses.multiSend, multiSendAbi, 'disperseToken', [token, [ani, budi], [10n, 20n]]);
+	same([await balance(ani), await balance(budi)], [10n, 20n]);
+	const payroll = deploy('payroll', code.Payroll);
+	send(payroll, code.Payroll.abi, 'pay', [[ani], [5n]], 5n);
+	same(await viem.getBalance({ address: ani }), parseEther('1') + 5n);
+	const tooMuch = { address: payroll, abi: code.Payroll.abi, account: alice, functionName: 'pay' };
+	await rejects(viem.simulateContract({ ...tooMuch, args: [[ani], [5n]], value: 6n }), /reverted/);
+
+	// --- Names
+	const rpc = viem.transport.url!;
+	const names = { address: addresses.names, abi: namesAbi } as const;
+	// The library and the contract agree on what a name is
+	const word = (label: string) => toHex(label, { size: 32 });
+	for (const label of ['abc', 'budi-2', 'a'.repeat(32), 'ab', '-ab', 'ab-', 'a--b', 'a.b', 'a_b', 'bu di', 'bud\u00ef']) {
+		const accepted = await viem.readContract({ ...names, functionName: 'price', args: [word(label), 1] }).then(() => true, () => false);
+		same(sdk.nameWord(label) !== undefined, accepted, label);
+		same(sdk.readName(word(label)), accepted ? `${label}.kisi` : undefined, label);
+	}
+	same(sdk.nameWord('Budi.KISI'), word('budi'));
+	// The sign for Kelvin becomes a k with `toLowerCase`
+	same(sdk.nameWord('\u212Aiki'), undefined);
+	same(sdk.nameWord('a'.repeat(33)), undefined);
+	same(sdk.readName(`0x616263006400${'0'.repeat(52)}`), undefined);
+	same(await sdk.resolveName('budi.kisi', rpc), undefined);
+	same(await sdk.nameOf(alice, rpc), undefined);
+
+	const budiWord = sdk.nameWord('budi')!;
+	const secret = toHex(crypto.getRandomValues(new Uint8Array(32)));
+	const commitment = await viem.readContract({ ...names, functionName: 'commitmentOf', args: [budiWord, alice, secret] });
+	send(names.address, namesAbi, 'commit', [commitment]);
+	const value = await viem.readContract({ ...names, functionName: 'price', args: [budiWord, 1] });
+	send(names.address, namesAbi, 'register', [budiWord, alice, 1, secret], value);
+	send(names.address, namesAbi, 'setPrimary', [budiWord]);
+	const found = (await sdk.resolveName('Budi.kisi', rpc))!;
+	same([found.name, getAddress(found.address)], ['budi.kisi', alice]);
+	same(await sdk.nameOf(alice, rpc), { name: 'budi.kisi', address: alice });
+	const tip = deploy('tip', code.Tip);
+	send(tip, code.Tip.abi, 'tip', [budiWord, alice], 1n);
+	const moved = { address: tip, abi: code.Tip.abi, account: alice, functionName: 'tip', value: 1n };
+	await rejects(viem.simulateContract({ ...moved, args: [budiWord, budi] }), /moved/);
+	await rejects(viem.simulateContract({ ...moved, args: [word('nobody'), zeroAddress] }), /moved/);
+
+	// --- CREATE3
+	const salt = concatHex([alice, '0x00', toHex('my box', { size: 11 })]);
+	const create = {
+		address: addresses.createx,
+		abi: createxAbi,
+		functionName: 'deployCreate3',
+		args: [salt, encodeDeployData({ ...code.Box, args: [7n] })]
+	} as const;
+	const { result: box } = await viem.simulateContract({ account: alice, ...create });
+	same(await viem.getCode({ address: box }), undefined);
+	send(create.address, createxAbi, 'deployCreate3', [...create.args]);
+	same(await viem.readContract({ address: box, abi: code.Box.abi, functionName: 'size' }), 7n);
+	// Another code would go to the same place, and others get another one with the same salt
+	const other = encodeDeployData({ ...code.Box, args: [8n] });
+	const at = (account: Address) =>
+		viem.simulateContract({ account, ...create, args: [salt, other] });
+	await rejects(at(alice), /FailedContractCreation/);
+	ok((await at(budi)).result !== box);
+}

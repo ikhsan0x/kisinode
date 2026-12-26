@@ -12,6 +12,14 @@ Connects a website with the Kisinode wallet of its visitors. It has no dependenc
 </script>
 ```
 
+A second file knows the contracts that every network has. They exist only after the upgrade with services, which the public network does not have yet.
+
+```js
+import { addresses, namesAbi, resolveName } from 'https://kisinode.kevincode.space/sdk/0.1/contracts.js';
+
+const found = await resolveName('budi.kisi'); // { name, address }, or undefined
+```
+
 The guide is [docs/DAPPS.md](../docs/DAPPS.md), and [example/index.html](example/index.html) is a complete small app.
 
 | Export | |
@@ -21,6 +29,15 @@ The guide is [docs/DAPPS.md](../docs/DAPPS.md), and [example/index.html](example
 | `Session` | Transactions without a question for each one, within limits |
 | `verifyMessage`, `verifyHash` | Checks a signature, also on a server |
 | `kisinode` | The network, in the format of viem |
+
+From `contracts.js`, or `kisinode/contracts`:
+
+| Export | |
+|---|---|
+| `addresses` | Where MultiSend, random numbers, the scheduler, names, CreateX, WKISI, Multicall3 and the CREATE2 factory are |
+| `multiSendAbi`, `vrfAbi`, `schedulerAbi`, `namesAbi`, `createxAbi`, `wrappedKisiAbi` | For viem, which infers the types |
+| `resolveName`, `nameOf` | A name together with its address. **A website has to show both**, and resolve again before it pays |
+| `nameWord`, `readName` | Between `budi.kisi` and the word of 32 bytes of the contract |
 
 ## Building
 

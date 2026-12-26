@@ -1339,7 +1339,7 @@ async function checkConnect(browser, site) {
 	cli('init', 'dapp', '--wallet', 'v0.kisi', '--slot-seconds', '2');
 	const genesis = JSON.parse(readFileSync(join(dir, 'dapp/genesis.json'), 'utf8'));
 	const rules = { ...genesis.rules, gas_limit: 60_000_000 };
-	const upgrades = [{ slot: 1, contracts: true, extended: true, rules }];
+	const upgrades = [{ slot: 1, contracts: true, extended: true, services: true, rules }];
 	writeFileSync(join(dir, 'dapp/upgrades.json'), JSON.stringify(upgrades));
 	writeFileSync(join(dir, 'dapp.kisi'), readFileSync(join(dir, 'v0.kisi')));
 	const { api, url, rpc } = await startNode('dapp', []);
@@ -1367,6 +1367,7 @@ async function checkConnect(browser, site) {
 	await context.route('https://rpc.kevincode.space/**', relay);
 	await context.route(`${rpc}/**`, relay);
 	const files = { '/': '../../sdk/example/index.html', '/kisinode.js': '../static/sdk/0.1/kisinode.js' };
+	files['/contracts.js'] = '../static/sdk/0.1/contracts.js';
 	const bundle = await Bun.build({ entrypoints: [join(import.meta.dirname, 'viem.ts')], target: 'browser' });
 	assert.ok(bundle.success);
 	const other = Bun.serve({
@@ -1467,6 +1468,27 @@ async function checkConnect(browser, site) {
 	await ask('Ask me again', 'connect-close', sign);
 	await says('Every transaction needs your approval again');
 	await kiki.page.getByText('There is no open session.').waitFor();
+
+	// The same page with a lottery that the network draws, and a player who has a name
+	if (screenshots) await page.screenshot({ path: join(screenshots, 'connect-lottery.png'), fullPage: true });
+	const drawn = /0x\w{40}\b/.exec(cli('contract', 'deploy', 'v0.kisi', compiled.replace('Lottery', 'VrfLottery'), '--node', api))[0];
+	const send = (...what) => cli('contract', 'call', 'v0.kisi', ...what, '--node', api);
+	const names = '0x4b49534900000000000000000000000000000005';
+	const [word, secret] = [`0x62756469${'0'.repeat(56)}`, `0x${'11'.repeat(32)}`];
+	const me = `0x${/0x(\w{40})\b/.exec(cli('wallet', 'show', 'v0.kisi', '--node', api))[1]}`;
+	const commitment = cli('contract', 'read', names, 'commitmentOf(bytes32,address,bytes32) returns (bytes32)', word, me, secret, '--node', api);
+	send(names, 'commit(bytes32)', commitment.trim());
+	send(names, 'register(bytes32,address,uint8,bytes32)', word, me, '1', secret, '--value', '100');
+	send(names, 'setPrimary(bytes32)', word);
+	send(drawn, 'join()', '--value', '0.1');
+	query.set('contract', drawn);
+	await page.goto(`http://127.0.0.1:${other.port}/?${query}`);
+	await page.getByText(`budi.kisi (${me})`).waitFor();
+	if (screenshots) await page.screenshot({ path: join(screenshots, 'connect-names.png'), fullPage: true });
+	await ask('Take all free seats', '', sign);
+	await ask('Draw the winner', '', sign);
+	await page.getByText(/It arrived in block \d+, from block \d+\. The winner is .*0x/).waitFor();
+	if (screenshots) await page.screenshot({ path: join(screenshots, 'connect-drawn.png'), fullPage: true });
 
 	// Another library instead of ours, and more than one call at a time
 	const viem = await context.newPage();

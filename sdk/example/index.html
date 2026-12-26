@@ -3,7 +3,9 @@
 <!--
 	A lottery for three people, in one file. See docs/DAPPS.md.
 
-	Deploy contracts/build/Lottery.json, then open this page from a web server with
+	On a network with random numbers on request (KisiVrf), deploy
+	contracts/build/VrfLottery.json, where the network draws the winner. On one without,
+	deploy contracts/build/Lottery.json. Then open this page from a web server with
 	?contract=0x… On localhost it can also use another wallet, node and library.
 -->
 <html lang="en">
@@ -16,7 +18,8 @@
 			body { max-width: 420px; margin: 0 auto; padding: 24px 16px; }
 			button { min-height: 44px; padding: 0 16px; font: inherit; }
 			main { display: grid; gap: 12px; }
-			output { overflow-wrap: anywhere; }
+			output, li { overflow-wrap: anywhere; }
+			ul { margin: 0; padding-left: 20px; }
 		</style>
 	</head>
 	<body>
@@ -24,6 +27,8 @@
 			<h1>Lottery</h1>
 			<p>Three seats for 0.1 KISI each. One of them gets everything.</p>
 			<output id="state">Loading…</output>
+			<ul id="players"></ul>
+			<output id="draw"></output>
 			<button id="connect">Connect wallet</button>
 			<button id="login" hidden>Sign in</button>
 			<button id="join" hidden>Take a seat</button>
@@ -52,27 +57,87 @@
 			const DECIDED_BY = '0xa1d120dc';
 			const ROUND = '0x146ca531';
 			const PLAYERS = '0xdc0b3564';
+			const DRAW = '0x0eecae21';
+			const REQUEST_ID = '0x006d6cae';
+			const REQUESTED_AT = '0x7b53d17b';
+			// Random numbers on request, and what a draw needs of them
+			const VRF = '0x4b49534900000000000000000000000000000003';
+			const REQUEST_PRICE = '0x6ab63146';
+			const CALLBACK_GAS = 700_000n;
+			const DRAWING = '0xc87a19416a4f0d0cc657f5397825cc0b75c5892c350e339a1491d09f0e30db3d';
+			const WON = '0x593d3bc0718a9426d693ef56a54acb9e6aa61815034ad294a9d87b2c5270bb5e';
+			const FULFILLED = '0x9dba02c91e6cbc1abe315c7b38d8fbc4f358a2a426c72eea284ad01df379d4c7';
 			const seat = { to: contract, value: 10n ** 17n, data: JOIN };
 
 			const $ = (id) => document.getElementById(id);
 			const say = (text) => ($('log').textContent = text);
-			const read = async (data) => BigInt(await provider.ask('eth_call', { to: contract, data }, 'latest'));
+			const call = (to, data) => provider.ask('eth_call', { to, data }, 'latest');
+			const read = async (data) => BigInt(await call(contract, data));
+			const word = (value) => value.toString(16).padStart(64, '0');
 			let session = await Session.restore(provider);
 			let free = 3;
+			let timer;
+
+			// Whether the network draws the winner itself. An older lottery has no requestId
+			const drawn =
+				(await provider.ask('eth_getCode', VRF, 'latest')) !== '0x' &&
+				(await read(REQUEST_ID).then(() => true, () => false));
+			const DRAW_CALL = drawn ? 'draw()' : 'finish()';
+			// Names exist on the same networks as random numbers on request
+			const names = drawn ? await import(new URL('contracts.js', new URL(library, location.href))) : null;
+
+			/** The address, always, and the name that it has picked. */
+			async function player(address) {
+				const named = await names?.nameOf(address, rpc);
+				return named ? `${named.name} (${address})` : address;
+			}
+
+			async function logs(address, topics) {
+				const latest = Number(await provider.ask('eth_blockNumber'));
+				// A node answers for 10,000 blocks at most
+				const fromBlock = '0x' + Math.max(0, latest - 9999).toString(16);
+				return provider.ask('eth_getLogs', { address, topics, fromBlock, toBlock: 'latest' });
+			}
+
+			/** When the last number was asked for, when it arrived, and from which block. */
+			async function story() {
+				const asked = (await logs(contract, [DRAWING])).at(-1);
+				if (!asked) return '';
+				const id = asked.data.slice(0, 66);
+				const [answer] = await logs(VRF, [FULFILLED, id]);
+				const before = `The number was asked for in block ${Number(asked.blockNumber)}.`;
+				if (!answer) return `${before} It comes by itself, in a few seconds.`;
+				const decidedBy = Number(answer.data.slice(0, 66));
+				const won = (await logs(contract, [WON])).find((log) => log.blockNumber === answer.blockNumber);
+				const winner = won ? ` The winner is ${await player('0x' + won.topics[2].slice(-40))}.` : '';
+				return `${before} It arrived in block ${Number(answer.blockNumber)}, from block ${decidedBy}.${winner}`;
+			}
 
 			async function show() {
-				const players = await provider.ask('eth_call', { to: contract, data: PLAYERS }, 'latest');
-				const [round, decidedBy] = await Promise.all([read(ROUND), read(DECIDED_BY)]);
+				const players = await call(contract, PLAYERS);
+				const [round, decidedBy] = await Promise.all([read(ROUND), read(drawn ? REQUEST_ID : DECIDED_BY)]);
 				const seats = Number(BigInt('0x' + players.slice(66, 130)));
 				free = 3 - seats;
+				const taken = Array.from({ length: seats }, (_, i) => '0x' + players.slice(154 + 64 * i, 194 + 64 * i));
+				const items = (await Promise.all(taken.map(player))).map((text) =>
+					Object.assign(document.createElement('li'), { textContent: text })
+				);
+				$('players').replaceChildren(...items);
+				// A request without an answer ends after 255 blocks, and then somebody can ask again
+				const waiting = drawn && decidedBy !== 0n;
+				const ended = waiting && BigInt(await provider.ask('eth_blockNumber')) > (await read(REQUESTED_AT)) + 255n;
+				if (drawn) $('draw').textContent = await story();
+				clearTimeout(timer);
+				if (waiting && !ended) timer = setTimeout(show, 2000);
 				$('state').textContent = `Round ${round + 1n}: ${seats} of 3 seats are taken`;
 				const { account } = provider;
 				$('connect').hidden = Boolean(account);
 				$('login').hidden = !account;
-				$('join').hidden = $('rest').hidden = !account || decidedBy !== 0n;
+				const closed = drawn ? seats === 3 : decidedBy !== 0n;
+				$('join').hidden = $('rest').hidden = !account || closed;
 				$('close').hidden = !session;
 				$('session').hidden = !account || Boolean(session);
-				$('finish').hidden = !account || decidedBy === 0n;
+				$('finish').hidden = !account || !closed || (waiting && !ended);
 			}
 
 			/** Uses the session if there is one, or asks the user. */
@@ -114,11 +179,18 @@
 					say('Every transaction needs your approval again');
 				},
 				session: async () => {
-					const contracts = [{ address: contract, functions: ['join()', 'finish()'] }];
+					const contracts = [{ address: contract, functions: ['join()', DRAW_CALL] }];
 					session = await Session.open(provider, { duration: 3600, limit: 10n ** 18n, contracts });
 					say('The session is open');
 				},
 				finish: async () => {
+					if (drawn) {
+						const data = REQUEST_PRICE + word(1n) + word(CALLBACK_GAS);
+						const price = BigInt(await call(VRF, data));
+						// The price can rise until the block. The contract sends the rest back
+						await send({ to: contract, data: DRAW, value: price + price / 4n });
+						return say('The network draws the winner');
+					}
 					const round = await read(ROUND);
 					await send({ to: contract, data: FINISH });
 					say((await read(ROUND)) > round ? 'There is a winner' : 'One more block is needed, draw again');

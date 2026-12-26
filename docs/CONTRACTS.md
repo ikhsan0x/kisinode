@@ -163,28 +163,7 @@ Tested, but not active yet: they come with an upgrade `"services": true`. From t
 | `0x4b49534900000000000000000000000000000005` | Names that end in `.kisi`, `KisiNames` ([KIP-14](../kips/kip-14.md)) |
 | `0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed` | CreateX, as on Ethereum ([KIP-13](../kips/kip-13.md)) |
 
-```solidity
-// Pay 3 addresses with one transaction
-MultiSend(0x4b49534900000000000000000000000000000002).disperseEther{value: 6 ether}(recipients, values);
-
-// Ask for a random number, answered through rawFulfillRandomWords(id, words)
-uint256 price = vrf.requestPrice(1, 100_000);
-uint256 id = vrf.requestRandomWords{value: price}(1, 100_000, 2);
-
-// Call close() in an hour. The deposit pays for it, and the rest comes back with claim
-scheduler.schedule{value: 0.1 ether}(
-    address(this), abi.encodeCall(this.close, ()), 0, 100_000, uint64(block.timestamp + 1 hours), 0, 0
-);
-
-// Register budi.kisi for a year, in two steps: commit, then register in a later block
-names.commit(names.commitmentOf("budi", msg.sender, secret));
-names.register{value: 100 ether}("budi", msg.sender, 1, secret);
-
-// An address that depends on the salt only, not on the code
-createX.deployCreate3(salt, initCode);
-```
-
-`contracts/src/KisiVrfConsumer.sol` is the base for a contract that receives numbers, and it has to check `msg.sender`. A scheduled call comes from the scheduler, so a contract must ask `currentJob()` for the owner of the job.
+How to use them, with Solidity and viem, is in [DAPPS.md](DAPPS.md#random-numbers). The addresses and ABIs for websites are in `contracts.js` of [the library](../sdk/README.md).
 
 ## Activating contracts
 
