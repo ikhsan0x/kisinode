@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Subcommand;
 use kisi_chain::{Fee, Position, genesis_file, hex, hex_address, parse_address, sign};
 use kisi_core::{
-    Action, Amount, Transaction,
+    Action, Amount, AmountError, MAX_STEPS, Step, Transaction,
     wallet::{Account, MIN_PASSWORD_CHARS, SeedPhrase, Vault, VaultError, VaultRandomness},
 };
 use kisinode::{
@@ -54,6 +54,15 @@ pub enum Command {
         #[command(flatten)]
         api: Api,
     },
+    /// Send KISI to up to 16 people with one signature. Either all get theirs, or nobody.
+    SendMany {
+        file: PathBuf,
+        /// Such as kisiABC...=1.5, one for each receiver.
+        #[arg(required = true, value_name = "ADDRESS=AMOUNT")]
+        payments: Vec<String>,
+        #[command(flatten)]
+        api: Api,
+    },
 }
 
 #[derive(clap::Args)]
@@ -78,6 +87,11 @@ pub fn run(command: Command) -> Result<()> {
             amount,
             api,
         } => send(&file, &to, &amount, &api),
+        Command::SendMany {
+            file,
+            payments,
+            api,
+        } => send_many(&file, &payments, &api),
     }
 }
 
@@ -191,13 +205,34 @@ fn show(file: &Path, api: &Api) -> Result<()> {
 }
 
 fn send(file: &Path, to: &str, amount: &str, api: &Api) -> Result<()> {
-    let to = parse_address(to).map_err(|error| anyhow!(error.explain()))?;
-    let value: Amount = amount
-        .parse()
-        .map_err(|error: kisi_core::AmountError| anyhow!(error.explain()))?;
-    let input = Vec::new();
+    let Step { to, value, input } = payment(to, amount)?;
     execute(file, Action::Call { to, value, input }, api)?;
     Ok(())
+}
+
+fn send_many(file: &Path, payments: &[String], api: &Api) -> Result<()> {
+    ensure!(
+        payments.len() <= MAX_STEPS,
+        "one transaction can pay {MAX_STEPS} people at most"
+    );
+    let steps = payments.iter().map(|text| {
+        let (to, amount) = text
+            .split_once('=')
+            .with_context(|| format!("{text} is not of the form ADDRESS=AMOUNT"))?;
+        payment(to, amount).with_context(|| text.clone())
+    });
+    let steps = steps.collect::<Result<_>>()?;
+    execute(file, Action::Batch { steps }, api)?;
+    Ok(())
+}
+
+fn payment(to: &str, amount: &str) -> Result<Step> {
+    let value: Result<Amount, AmountError> = amount.parse();
+    Ok(Step {
+        to: parse_address(to).map_err(|error| anyhow!(error.explain()))?,
+        value: value.map_err(|error| anyhow!(error.explain()))?,
+        input: Vec::new(),
+    })
 }
 
 /// What the node says about the next transaction of an account.
