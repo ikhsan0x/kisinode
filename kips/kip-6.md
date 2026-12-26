@@ -51,7 +51,7 @@ An account exists if it has a balance, a nonce or code.
 
 ## Decisions
 
-- **1,000 gas per byte.** Then blocks at the target add 216 MB per day at most. Whoever fills them further raises the base fee by up to 12.5% with every block, which nobody can afford for long.
+- **1,000 gas per byte.** Then blocks at the target add 216 MB per day at most. Whoever fills them further raises the base fee by up to 37.5% with every block, which nobody can afford for long.
 - **60 million, and slow things cost twice as much.** So the worst block takes as long as before on every device: 0.30 s instead of 0.27 on a server. Nobody who can follow the network today loses that. Ordinary contracts and new data get the additional room.
 - **Not 200 million yet.** Then the worst block would take 1 second on a server and about 3 in a browser on a computer, and a slot has 6. 100 million is possible once enough phones have been measured.
 - **The target stays.** The base fee should rise as soon as blocks are used more than half of what a cheap server can do for a long time.

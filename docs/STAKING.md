@@ -59,7 +59,7 @@ The old list **stays** in any of these cases:
 - The total stake of the new list is below the limit of the first election.
 - The people are the same, and the share of nobody has changed by 0.1% or more. Every change makes nodes that catch up ask one more time.
 
-**Whose turn it is** comes from a hash of a seed and the number of the slot, divided by weight. The seed is a hash of the id of the last block in the period before. Whoever builds that block can influence the order a little by choosing its content. That gives no additional votes.
+**Whose turn it is** comes from a hash of a seed and the number of the slot, divided by weight. The seed is a hash of the id of the last block in the period before. Whoever builds that block can influence the order a little by choosing its content. That gives no additional votes. From the upgrade with [KIP-4](../kips/kip-4.md) on, the seed is the random number of that block, so its content no longer matters.
 
 ### From appointed to elected validators
 
@@ -72,6 +72,8 @@ From the slot of the upgrade on, stake can be locked and validators can register
 Validators send one transaction per period to check in, from the middle of the period on. It is free, because the balance of a validator may be zero, and possible only once per period.
 
 Why not just record who has voted? The certificate is not a part of the block. Adding it would make every block up to 53 KB larger, and a list of names without signatures could be made up by the proposer.
+
+From the upgrade with [KIP-4](../kips/kip-4.md) on, a check-in also shows the last link of the secrets of that validator. They become the random numbers of the blocks that it builds later. The program does all of this by itself, and needs nothing but the wallet for it.
 
 Checking in also gives a quiet chain a few blocks per hour. So if there is no block for more than about one and a half hours, something is wrong.
 

@@ -186,6 +186,22 @@ December 25, 2026. `kisinode speed` and the page `/bench` run the same 31 kinds 
 
 With the prices of Ethereum, somebody who fills half of every block pays 216 KISI per day. That is enough for **2.1 GB of new state per day** in every browser, or 25 GB of events on every server. A snapshot can hold about 200 MB. So the prices of new data have to rise before the gas limit does ([KIP-6](../kips/kip-6.md)).
 
+### With the rules of the next upgrade
+
+December 26, 2026, on the same server. Blocks have **60 million** gas here, and the prices are those of [KIP-6](../kips/kip-6.md). `kisinode speed` measures this since then.
+
+| What the block does | Check and store | 30 million at the old prices |
+|---|---|---|
+| Keccak-256 of long texts | **0.30 s** | 0.25 s |
+| BLAKE2 | 0.27 s | 0.27 s |
+| Keccak-256 of short texts | 0.25 s | |
+| Clearing storage slots | 0.21 s | 0.19 s |
+| Changing storage slots | 0.20 s | 0.18 s |
+| 180 payments in sessions | 0.07 s | |
+| 38 transfers | 0.01 s | 0.01 s |
+
+So a block may hold twice as much, and the slowest one still takes as long as before. **New data went down**: one block adds 58 KB of slots instead of 297, and 0.6 MB of events instead of 3.5.
+
 ## Conclusions so far
 
 1. **`opt-level = 3` for all targets.** In WASM, `"z"` is 2.5-3 times slower and saves only 16 KB after gzip.

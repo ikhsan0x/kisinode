@@ -96,7 +96,7 @@ This proof needs two things, and the code guards both:
 ## Rules that can be updated
 
 - The first rules are in the genesis. Later changes are in a list of **upgrades**, each with the slot from which it applies. The list is not a part of the genesis hash, so adding to it does not make a new network.
-- `version` in a header is 1 plus the number of upgrades that apply in the slot of that block. A node that sees a block **with a certificate** and a version that it does not know can tell that it is the one that is outdated. It stops proposing, and tells its owner to update the program (on the website: to load the page again). A proposal alone is not enough proof. Nodes with other rules are disconnected, but not blocked.
+- `version` in a header is 1 plus the number of upgrades that apply in the slot of that block. Bit 16 is set in addition once there are random numbers ([KIP-4](../kips/kip-4.md)), and then the header ends with 64 more bytes. A node that sees a block **with a certificate** and a version that it does not know can tell that it is the one that is outdated. It stops proposing, and tells its owner to update the program (on the website: to load the page again). A proposal alone is not enough proof. Nodes with other rules are disconnected, but not blocked.
 - The upgrades of the public network are in `web/static/network.json`, which is also built into the program. Other networks use `upgrades.json` in their data folder.
 - Nodes can be updated one by one before that slot, because upgrades that do not apply yet change nothing.
 - The length of a slot cannot change, because all times are calculated from it.

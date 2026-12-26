@@ -74,7 +74,7 @@ await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'tota
 | Blocks | `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getBlockTransactionCountBy…` |
 | Transactions | `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getTransactionByBlock…AndIndex` |
 | Events | `eth_getLogs`, at most 10,000 blocks per request |
-| Kisinode | `kisi_prepareTransaction` (nonce, gas and price), `kisi_sendTransaction` (a transaction in `borsh` as hex), and those for [stakes](STAKING.md#rpc) |
+| Kisinode | `kisi_prepareTransaction` (nonce, gas and price), `kisi_sendTransaction` (a transaction in `borsh` as hex), `kisi_getRules` (gas limit, prices and upgrades), `kisi_getSessions`, `kisi_getRandomness`, and those for [stakes](STAKING.md#rpc) |
 
 - The state is only there for the last 1,000 blocks.
 - `latest`, `safe` and `finalized` mean the same, because every block is final at once.
@@ -91,7 +91,7 @@ await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'tota
 | Limits | 16,777,216 gas per transaction, 30 million per block, 24,576 bytes of code |
 | Time between blocks | 6 seconds, but **there are only blocks when there are transactions**. Use `block.timestamp` to measure time, never `block.number` |
 | `blockhash(n)` | Only the previous block. Older ones are zero, because browsers do not keep them |
-| `block.prevrandao` | Id of the previous block, so **anybody can guess it**. Do not use it for a lottery |
+| `block.prevrandao` | Id of the previous block, so **anybody can guess it**. Do not use it for a lottery before the next upgrade |
 | `ecrecover` | Exists, but no account of Kisinode can make such a signature |
 | Built-in functions | Some have other prices, and three groups are missing. See below |
 
@@ -129,6 +129,24 @@ function verify(bytes calldata input) external view returns (bool) {
     return ok && output.length == 32 && abi.decode(output, (bool));
 }
 ```
+
+## New with the next upgrade
+
+The entry with `"extended": true` in `web/static/network.json` tells the slot. Contracts that exist already stay as they are.
+
+| What | From then on |
+|---|---|
+| `block.prevrandao` | A random number that nobody knew in advance. Good for games, with limits: read [KIP-4](../kips/kip-4.md#what-it-is-good-for-and-what-not) before you use it |
+| `0x4b03` | The random number of one of the last 256 blocks, for 2,100 gas. The input is the height as a word |
+| `0x4b02` | Whether an account has signed a message, with its current key, for 37,600 gas ([KIP-5](../kips/kip-5.md)) |
+| `blockhash(n)` | The last 256 blocks. The contract `0x0000F908…2935` knows 8,191 |
+| CREATE2 factory, Multicall3 | At the same addresses as on other chains, so Foundry and viem find them |
+| WKISI | `0x4B49534900000000000000000000000000000001`, like WETH |
+| Several calls in one transaction | Up to 16, all or none, also paid by somebody else ([KIP-2](../kips/kip-2.md)) |
+| Sessions | One signature, then 256 small ones. A payment needs 186,600 gas ([KIP-3](../kips/kip-3.md)) |
+| Gas | New data costs ten times more, and hashing twice as much ([KIP-6](../kips/kip-6.md)). 60 million per block. A transaction may use up to that for new data, and 16,777,216 for work |
+
+`eth_estimateGas` knows all of these prices. **Do not write gas numbers into contracts or scripts.**
 
 ## Activating contracts
 
