@@ -35,6 +35,28 @@ pub const KISI_RANDOM: Address = {
     Address::from_bytes(bytes)
 };
 
+/// Payments to many with one signature (kips/kip-13.md).
+pub const MULTI_SEND: Address = kisi_address(0x02);
+/// Random numbers on request (kips/kip-11.md).
+pub const KISI_VRF: Address = kisi_address(0x03);
+/// Calls that are paid in advance (kips/kip-12.md).
+pub const KISI_SCHEDULER: Address = kisi_address(0x04);
+/// Names that end in .kisi (kips/kip-14.md). Slot 0 holds the community pool.
+pub const KISI_NAMES: Address = kisi_address(0x05);
+/// CreateX, at the same address as on every chain (kips/kip-13.md).
+pub const CREATEX: Address = Address::from_bytes([
+    0xba, 0x5e, 0xd0, 0x99, 0x63, 0x3d, 0x3b, 0x31, 0x3e, 0x4d, 0x5f, 0x7b, 0xdc, 0x13, 0x05, 0xd3,
+    0xc2, 0x8b, 0xa5, 0xed,
+]);
+
+/// An address that starts with "KISI" in ASCII, like the one of [`WRAPPED_KISI`].
+const fn kisi_address(number: u8) -> Address {
+    let mut bytes = [0; Address::LEN];
+    (bytes[0], bytes[1], bytes[2], bytes[3]) = (b'K', b'I', b'S', b'I');
+    bytes[Address::LEN - 1] = number;
+    Address::from_bytes(bytes)
+}
+
 /// Blocks in [`HISTORY`].
 const HISTORY_LEN: u64 = 8_191;
 /// Blocks whose random numbers are known, and that `BLOCKHASH` finds.
@@ -55,9 +77,28 @@ const CODES: [(Address, &str); 4] = [
     (WRAPPED_KISI, include_str!("system/wrapped_kisi.hex")),
 ];
 
-/// All of them with their code.
+/// Those of the upgrade with services. CreateX is the code that runs on Ethereum, byte for
+/// byte, and the others are compiled from `contracts/src`.
+const SERVICE_CODES: [(Address, &str); 5] = [
+    (MULTI_SEND, include_str!("system/multi_send.hex")),
+    (KISI_VRF, include_str!("system/kisi_vrf.hex")),
+    (KISI_SCHEDULER, include_str!("system/kisi_scheduler.hex")),
+    (KISI_NAMES, include_str!("system/kisi_names.hex")),
+    (CREATEX, include_str!("system/createx.hex")),
+];
+
+/// All of the first upgrade with their code.
 pub(crate) fn contracts() -> impl Iterator<Item = (Address, Arc<Code>)> {
-    CODES.iter().map(|(address, text)| {
+    load(&CODES)
+}
+
+/// All of the upgrade with services with their code.
+pub(crate) fn services() -> impl Iterator<Item = (Address, Arc<Code>)> {
+    load(&SERVICE_CODES)
+}
+
+fn load(codes: &'static [(Address, &str)]) -> impl Iterator<Item = (Address, Arc<Code>)> {
+    codes.iter().map(|(address, text)| {
         let bytes = unhex(text.trim());
         let hash = keccak(&bytes);
         (*address, Arc::new(Code { hash, bytes }))
@@ -97,15 +138,39 @@ mod tests {
 
     use super::*;
 
+    fn hashes(contracts: impl Iterator<Item = (Address, Arc<Code>)>) -> Vec<String> {
+        contracts
+            .map(|(_, code)| code.hash.iter().map(|b| format!("{b:02x}")).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_code_of_the_services_never_changes() {
+        assert_eq!(
+            hashes(services()),
+            [
+                "2357f3288b466dcd7e03d95854115667ee46bd6903bbf0c33b6c7c98edeac063",
+                "0968466ebd701ff0a622b276c964407f6c0c19861c1635d8e99c51c2779a6d34",
+                "c8f5c0c777798f6b05422a8b8d6767214507a21b422af2e186bed77478f9f9f2",
+                "b159fcd470fddd925616754555e2aa47c86799ba572dd937c6694b1bb14b1d37",
+                "bd8a7ea8cfca7b4e5f5041d7d4b17bc317c5ce42cfbc42066a00cf26b43eb53f",
+            ]
+        );
+        let addresses: Vec<Address> = services().map(|(address, _)| address).collect();
+        assert_eq!(
+            addresses,
+            [MULTI_SEND, KISI_VRF, KISI_SCHEDULER, KISI_NAMES, CREATEX]
+        );
+        assert_eq!(&KISI_NAMES.as_bytes()[..4], b"KISI");
+        assert_eq!(KISI_NAMES.as_bytes()[19], 5);
+    }
+
     /// The first three are the same on Ethereum, Base and BNB Chain, and the last one is
     /// ours. Changing one splits the network.
     #[test]
     fn the_code_never_changes() {
-        let found: Vec<String> = contracts()
-            .map(|(_, code)| code.hash.iter().map(|b| format!("{b:02x}")).collect())
-            .collect();
         assert_eq!(
-            found,
+            hashes(contracts()),
             [
                 "2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989",
                 "d5c15df687b16f2ff992fc8d767b4216323184a2bbc6ee2f9c398c318e770891",

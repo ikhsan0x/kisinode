@@ -12,6 +12,8 @@ mod methods;
 mod params;
 mod simulate;
 mod socket;
+#[cfg(test)]
+mod tests;
 mod views;
 
 use std::{

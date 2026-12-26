@@ -11,13 +11,14 @@ use kisi_chain::{
     mentions,
 };
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Genesis, Rules, Step, Transaction, TransactionBody,
-    Upgrade,
+    Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, KISI_VRF, Rules, Step,
+    Transaction, TransactionBody, Upgrade,
     block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
-    crypto::{Hash, OneTimeKeys, PublicKey, SecretKey, sha3_256},
-    evm::NEW_ACCOUNT_GAS,
-    ledger::InvalidTransaction,
+    crypto::{Hash, OneTimeKeys, PublicKey, SecretKey, sha3_256, tagged_hash},
+    evm::{NEW_ACCOUNT_GAS, keccak},
+    ledger::{Automatic, BlockError, InvalidTransaction, build_block_with, verify_block},
+    randomness::Links,
     session::{SessionAction, SessionError},
     staking::{StakeAction, StakingRules},
     state::{Entry, Outline},
@@ -84,6 +85,7 @@ fn spec_with_contracts(validators: usize, slot: u64) -> ChainSpec {
         contracts: true,
         staking: None,
         extended: false,
+        services: false,
     };
     ChainSpec::new(genesis(validators), vec![upgrade]).unwrap()
 }
@@ -1557,6 +1559,7 @@ fn an_upgrade_does_not_stop_the_network() {
         contracts: false,
         staking: None,
         extended: false,
+        services: false,
     };
     let new = ChainSpec::new(genesis(4), vec![upgrade]).unwrap();
     let mut network = Network::of_validators(4, 9);
@@ -2906,4 +2909,376 @@ fn requests_and_garbage_are_limited() {
     let some = Message::Transactions(vec![forged; 60]);
     assert!(!is_disconnected(&attack.send(&some)));
     assert!(misbehaved(&attack.send(&some)));
+}
+
+/// Everything is there from slot 2 on, and nobody ever checks in, so a quiet network
+/// makes no blocks of its own.
+fn spec_with_services(validators: usize) -> ChainSpec {
+    let upgrade = Upgrade {
+        slot: 2,
+        contracts: true,
+        extended: true,
+        services: true,
+        rules: Some(Rules {
+            gas_limit: 60_000_000,
+            ..Rules::default()
+        }),
+        ..Upgrade::default()
+    };
+    ChainSpec::new(genesis(validators), vec![upgrade]).unwrap()
+}
+
+/// The same with elected validators, whose services start in `slot`.
+fn spec_with_stakes_and_services(validators: usize, slot: u64) -> ChainSpec {
+    let mut upgrades = spec_with_stakes(validators).upgrades().to_vec();
+    if slot == upgrades[0].slot {
+        upgrades[0].services = true;
+    } else {
+        upgrades.push(Upgrade {
+            slot,
+            services: true,
+            ..Upgrade::default()
+        });
+    }
+    ChainSpec::new(genesis(validators), upgrades).unwrap()
+}
+
+fn word(number: u64) -> [u8; 32] {
+    let mut word = [0; 32];
+    word[24..].copy_from_slice(&number.to_be_bytes());
+    word
+}
+
+/// A transaction of one of the accounts to a contract of the system.
+fn invoke(
+    network: &Network,
+    sender: usize,
+    to: Address,
+    value: &str,
+    input: Vec<u8>,
+) -> Transaction {
+    let node = &network.members[0].node;
+    let nonce = node.pending(account(sender).address()).unwrap().next_nonce;
+    let mut body = transfer(sender, nonce, 0).body;
+    body.gas_limit = 8_000_000;
+    body.action = Action::Call {
+        to,
+        value: value.parse().unwrap(),
+        input,
+    };
+    account(sender).sign(body, nonce == 0, &[0; 32])
+}
+
+/// Calls `account(8)` once, or every `interval` seconds `runs` times.
+fn schedule(network: &Network, sender: usize, start: u64, interval: u64, runs: u64) -> Transaction {
+    let mut input =
+        keccak(b"schedule(address,bytes,uint96,uint32,uint64,uint32,uint32)")[..4].to_vec();
+    let mut target = [0; 32];
+    target[12..].copy_from_slice(account(8).address().as_bytes());
+    for part in [
+        target,
+        word(7 * 32),
+        word(1),
+        word(100_000),
+        word(start),
+        word(interval),
+        word(runs),
+        word(0),
+    ] {
+        input.extend(part);
+    }
+    invoke(network, sender, KISI_SCHEDULER, "1", input)
+}
+
+fn request(network: &Network, sender: usize, validators: u64) -> Transaction {
+    let mut input = keccak(b"requestRandomWords(uint32,uint32,uint8)")[..4].to_vec();
+    for part in [word(1), word(50_000), word(validators)] {
+        input.extend(part);
+    }
+    invoke(network, sender, KISI_VRF, "1", input)
+}
+
+/// Blocks of the first member after `height` that have automatic calls.
+fn automatic_after(network: &Network, height: u64) -> Vec<(Header, Automatic)> {
+    let node = &network.members[0].node;
+    (height + 1..=node.tip().height)
+        .filter_map(|height| {
+            let automatic = node.automatic(height).unwrap()?;
+            Some((node.store().header(height).unwrap().unwrap(), automatic))
+        })
+        .collect()
+}
+
+#[test]
+fn a_quiet_network_makes_the_blocks_that_are_due_and_no_others() {
+    let spec = spec_with_services(4);
+    let mut network = Network::with_spec(&spec, 41);
+    network.run(3 * 6_000);
+    network.submit(0, transfer(0, 0, 0));
+    network.run_until(1);
+    // Nothing waits and nothing is scheduled
+    network.run(60_000);
+    assert_eq!(network.members[0].node.tip().height, 1);
+
+    // Three calls, one a minute, without a single transaction after the first
+    let start = network.unix() + 60;
+    network.submit(1, schedule(&network, 1, start, 60, 3));
+    network.run(20_000);
+    assert_eq!(network.members[0].node.tip().height, 2);
+    network.run(400_000);
+    network.assert_agreement();
+    assert_eq!(network.members[0].node.tip().height, 5);
+    let ran = automatic_after(&network, 2);
+    assert_eq!(ran.len(), 3);
+    for (place, (header, automatic)) in ran.iter().enumerate() {
+        let planned = start + 60 * place as u64;
+        let time = network.members[0].node.genesis().slot_time(header.slot);
+        assert!((planned..planned + 24).contains(&time), "{time} {planned}");
+        assert!(automatic.receipt.success);
+        assert_eq!(automatic.receipt.gas_used, header.gas_used);
+    }
+    let paid = network.members[2].node.account(account(8).address());
+    assert_eq!(paid.unwrap().balance, Amount::from_units(3));
+
+    // A request is answered in the next block, which the network makes by itself
+    network.submit(2, request(&network, 2, 2));
+    network.run(60_000);
+    network.assert_agreement();
+    assert_eq!(network.members[0].node.tip().height, 7);
+    assert_eq!(automatic_after(&network, 6).len(), 1);
+    assert_eq!(network.faults, []);
+}
+
+/// A node with the old program stops, and agrees again after its update.
+#[test]
+fn services_start_while_the_network_runs_and_one_node_is_late() {
+    let slot = 45;
+    let new = spec_with_stakes_and_services(4, slot);
+    let old = spec_with_stakes(4);
+    let mut network = Network::with_spec(&new, 43);
+    network.join_as(load(&old, usize::MAX, Disk::new()), None);
+    network.connect(4, 0);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    while network.now < (slot + 1) * 6_000 {
+        network.pay(1, 1);
+        network.run(6_000);
+    }
+    let node = &network.members[0].node;
+    assert!(node.ledger().code(KISI_VRF).unwrap().is_none() || node.tip().slot >= slot);
+    let start = network.unix() + 30;
+    network.submit(0, schedule(&network, 2, start, 60, 0));
+    network.submit(1, request(&network, 3, 2));
+    network.run(150_000);
+    assert!(network.members[4].node.is_outdated());
+    let calls = automatic_after(&network, 0);
+    assert!(calls.len() >= 3, "{}", calls.len());
+
+    network.restart(4, &new);
+    network.connect(4, 1);
+    // One that comes later runs everything itself
+    network.join_as(load(&new, usize::MAX, Disk::new()), None);
+    network.connect(5, 2);
+    network.run(30_000);
+    network.assert_agreement();
+    assert_same_state(&network, 0, 4);
+    assert_same_state(&network, 0, 5);
+    let tip = network.members[0].node.tip().height;
+    for height in 1..=tip {
+        let automatic = |member: usize| network.members[member].node.automatic(height).unwrap();
+        assert_eq!(automatic(0), automatic(4));
+        assert_eq!(automatic(0), automatic(5));
+    }
+    // Also after a restart, from what is on the disk
+    let expected: Vec<_> = automatic_after(&network, 0);
+    network.restart(0, &new);
+    assert_eq!(automatic_after(&network, 0), expected);
+    assert!(network.faults.is_empty(), "{:?}", network.faults);
+}
+
+/// The browser is as much of a validator as the servers, also for blocks without
+/// transactions.
+#[test]
+fn a_browser_builds_blocks_that_are_due() {
+    let spec = spec_with_stakes_and_services(4, 1);
+    let mut network = Network::with_spec(&spec, 44);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    register(&mut network, 5);
+    network.join_with(load(&spec, 200, Disk::new()), Some(5), true);
+    network.connect(4, 0);
+    network.connect(4, 2);
+    network.connect(4, 1);
+    network.connect(4, 3);
+    network.run_until_elected(&[0, 1, 2, 3, 5]);
+    let start = network.unix() + 30;
+    network.submit(0, schedule(&network, 2, start, 60, 0));
+    let height = network.members[0].node.tip().height;
+    network.run(20 * 60_000);
+    let browser = validator_address(5);
+    let own = automatic_after(&network, height);
+    let own = own.iter().filter(|(header, _)| header.proposer == browser);
+    let quiet = own.filter(|(header, _)| {
+        let node = &network.members[0].node;
+        let block = node.store().block(header.height).unwrap().unwrap();
+        block.transactions.is_empty()
+    });
+    assert!(quiet.count() > 0);
+    assert_eq!(network.faults, []);
+}
+
+#[test]
+fn a_new_node_starts_from_a_snapshot_with_services() {
+    let spec = spec_with_stakes_and_services(4, 1);
+    let mut network = Network::with_spec(&spec, 45);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    let start = network.unix() + 30;
+    network.submit(0, schedule(&network, 2, start, 60, 0));
+    while network.members[0].node.store().snapshots().unwrap().len() < 2 {
+        network.pay(1, 1);
+        network.run(20_000);
+    }
+    network.run(20_000);
+    let checkpoint = newest_checkpoint(&network, 0);
+    network.join_as(latecomer(&spec, checkpoint), None);
+    network.connect(4, 1);
+    network.run(3_000);
+    network.submit(1, request(&network, 3, 2));
+    network.run(200_000);
+    network.assert_agreement();
+    assert_same_state(&network, 0, 4);
+    let node = &network.members[4].node;
+    let tip = node.tip().height;
+    let calls = (node.store().first_block().unwrap()..=tip).filter(|height| {
+        let automatic = node.automatic(*height).unwrap();
+        assert_eq!(
+            automatic,
+            network.members[0].node.automatic(*height).unwrap()
+        );
+        automatic.is_some()
+    });
+    assert!(calls.count() >= 3);
+    assert_eq!(network.faults, []);
+}
+
+/// The link that `key` will show after `shown`, from its secrets alone.
+fn next_link_of(key: &SecretKey, network: &Hash, shown: Hash) -> Option<Hash> {
+    let next = |link: Hash| tagged_hash("KISI-v1/random-link", &[&link]);
+    (0..100).find_map(|period| {
+        let first = Links::new(key, network, period).reveal(1);
+        let chain = std::iter::successors(Some(first), |link| Some(next(*link)));
+        chain.take(1_024).find(|link| next(*link) == shown)
+    })
+}
+
+/// Who builds two blocks in a row knows the second number while it still chooses what
+/// goes into the first one (KIP-4). The answer to a request waits for the link of
+/// somebody else, which it does not know.
+#[test]
+fn two_blocks_in_a_row_do_not_tell_the_answer_to_a_request() {
+    let spec = spec_with_stakes_and_services(4, 1);
+    let mut network = Network::with_spec(&spec, 46);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    // Two periods later everybody shows links
+    for _ in 0..2 * PERIOD {
+        network.pay(1, 1);
+        network.run(6_000);
+    }
+    let first = network.members[0].node.tip().height;
+    for round in 0..30 {
+        network.submit(0, request(&network, 2, 2));
+        network.pay(1, 1);
+        network.run(6_000 * (1 + round % 3));
+    }
+    network.run(60_000);
+    let node = &network.members[0].node;
+    let header = |height| node.store().header(height).unwrap().unwrap();
+    let number_of = |address| (0..4).find(|n| validator_address(*n) == address).unwrap();
+    let mut predicted = 0;
+    for height in first..node.tip().height {
+        let (one, two) = (header(height), header(height + 1));
+        if one.proposer != two.proposer || one.random.reveal == [0; 32] {
+            continue;
+        }
+        // The builder of `one` knows its next link: the one before the link it shows
+        let key = validator_key(number_of(one.proposer));
+        let link = next_link_of(&key, &spec.hash(), one.random.reveal);
+        let link = link.expect("the link is one of its own");
+        if link != two.random.reveal {
+            continue;
+        }
+        let parts: [&[u8]; 3] = [&one.random.mix, &link, &two.height.to_le_bytes()];
+        assert_eq!(tagged_hash("KISI-v1/random-mix", &parts), two.random.mix);
+        predicted += 1;
+    }
+    assert!(predicted > 0, "no validator built twice in a row");
+
+    // No answer is given in a block of the builder of the request alone
+    let topic = keccak(b"Fulfilled(uint256,uint256,bytes32,bool)");
+    let asked = keccak(b"Requested(uint256,address,uint32,uint32,uint8,uint256)");
+    let mut requests = BTreeMap::new();
+    let mut answered = 0;
+    for height in first..=node.tip().height {
+        let block = node.store().block(height).unwrap().unwrap();
+        for log in node
+            .automatic(height)
+            .unwrap()
+            .iter()
+            .flat_map(|a| &a.receipt.logs)
+        {
+            if log.topics[0] != topic {
+                continue;
+            }
+            let since: u64 = requests[&log.topics[1]];
+            let builders: BTreeSet<_> = (since + 1..=height).map(|h| header(h).proposer).collect();
+            assert!(builders.len() >= 2, "answered with {builders:?}");
+            answered += 1;
+        }
+        for outcome in node.outcomes(&block).unwrap() {
+            for log in outcome.receipt.logs {
+                if log.topics[0] == asked {
+                    requests.insert(log.topics[1], height);
+                }
+            }
+        }
+    }
+    assert!(answered >= 25, "{answered}");
+}
+
+/// Whoever leaves out a due call does not get votes: the network goes on with the next
+/// proposer.
+#[test]
+fn a_block_that_leaves_out_a_due_call_is_refused() {
+    let spec = spec_with_services(4);
+    let mut network = Network::with_spec(&spec, 47);
+    network.run(3 * 6_000);
+    network.submit(0, transfer(0, 0, 0));
+    network.run_until(1);
+    let start = network.unix() + 60;
+    network.submit(1, schedule(&network, 1, start, 0, 0));
+    network.run(20_000);
+    let height = network.members[0].node.tip().height;
+    network.run(100_000);
+    let node = &network.members[0].node;
+    let block = node.store().block(height + 1).unwrap().unwrap();
+    assert!(node.automatic(height + 1).unwrap().is_some());
+
+    // What a program without the services would propose in the same slot
+    let parent = node.store().header(height).unwrap().unwrap();
+    let mut upgrades = spec.upgrades().to_vec();
+    upgrades[0].services = false;
+    let cheater = ChainSpec::new(spec.genesis().clone(), upgrades).unwrap();
+    let slot = block.header.slot;
+    let cheated = build_block_with(&cheater, &parent, node.store(), slot, None, []);
+    let cheated = cheated.unwrap().block;
+    assert_eq!(cheated.header.proposer, block.header.proposer);
+    assert_ne!(cheated.header.state_root, block.header.state_root);
+    let result = verify_block(&spec, &parent, node.store(), &cheated);
+    assert!(matches!(result, Err(BlockError::WrongResult)));
 }

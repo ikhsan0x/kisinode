@@ -7,8 +7,9 @@ use kisi_core::{
     crypto::{Hash, PublicKey},
     evm::{CallError, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
     ledger::{
-        ApplyError, BlockError, BlockResult, InvalidTransaction, Ledger, Simulation, check_stake,
-        genesis_block, intrinsic_gas, next_base_fee, required_gas, validators_after, verify_block,
+        ApplyError, Automatic, BlockError, BlockResult, InvalidTransaction, Ledger, Simulation,
+        check_stake, genesis_block, has_due_calls, intrinsic_gas, next_base_fee, required_gas,
+        validators_after, verify_block,
     },
     staking::DoubleVote,
     state::Account,
@@ -210,6 +211,17 @@ impl<S: Storage> Node<S> {
         let gas = |tx: &Transaction| intrinsic_gas(rules, tx.encode().len());
         let outcomes = block.transactions.iter().map(gas).map(Outcome::plain);
         Ok(outcomes.collect())
+    }
+
+    /// The calls that a stored block has made by itself, if it has made any.
+    pub fn automatic(&self, height: u64) -> Result<Option<Automatic>> {
+        self.store.automatic(height)
+    }
+
+    /// Whether a block in `slot` is worth building even without transactions, because
+    /// it would make a call by itself.
+    pub fn has_due_calls(&self, slot: u64) -> Result<bool> {
+        has_due_calls(&self.spec, &self.tip, &self.store, slot)
     }
 
     /// What a wallet needs for its next transaction, waiting ones included.

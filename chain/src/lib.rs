@@ -28,7 +28,7 @@ use kisi_core::{
     consensus::Certificate,
     crypto::Hash,
     evm::Outcome,
-    ledger::BlockResult,
+    ledger::{Automatic, BlockResult},
     state::{Entry, StateStore, StateUpdate},
 };
 
@@ -79,6 +79,9 @@ pub trait Storage: StateStore {
     /// What each transaction of a block did, or `None` if that was not stored. See
     /// [`Node::outcomes`].
     fn outcomes(&self, height: u64) -> Result<Option<Vec<Outcome>>>;
+
+    /// The calls that a block has made by itself, if it has made any.
+    fn automatic(&self, height: u64) -> Result<Option<Automatic>>;
 
     /// Writes block 0.
     fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()>;

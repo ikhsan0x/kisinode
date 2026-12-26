@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::{
-    BlockError, Execution, Reveal,
+    BlockError, Execution, Reveal, SYSTEM_SENDER,
     execution::{Overlay, Steps, new_account_gas_of, run_steps},
     fees::STEP_GAS,
     required_gas_for, validators_after,
@@ -199,6 +199,8 @@ impl<'a, S: StateStore> Sandbox<'a, S> {
             intrinsic_gas,
             intrinsic_state_gas: new_account.map_err(CallError::Storage)?,
             work_limit: MAX_CALL_GAS,
+            // Tries out what an automatic call does, at any base fee
+            system: call.sender == SYSTEM_SENDER,
         };
         let ran = evm::run(&world, &self.environment, &call, tracer)?;
         Ok((ran.outcome, ran.changes))

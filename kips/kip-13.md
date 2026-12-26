@@ -2,7 +2,7 @@
 kip: 13
 title: Payments to many, and CreateX
 kind: Chain
-status: Draft
+status: Review
 created: 2026-12-26
 requires: 5
 ---
@@ -52,4 +52,4 @@ MultiSend holds nothing between two transactions, and has no owner. A recipient 
 
 ## Tests
 
-To be listed when there is code.
+`core/src/system.rs`: `the_code_of_the_services_never_changes`; `core/tests/services.rs`: `the_first_block_after_the_upgrade_installs_the_contracts`, `multisend_pays_all_or_nobody`, `createx_deploys_to_the_address_that_it_predicts`.

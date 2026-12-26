@@ -25,9 +25,14 @@ mod validators;
 
 pub use address::{Address, AddressError};
 pub use amount::{Amount, AmountError};
-pub use genesis::{ChainSpec, Genesis, GenesisError, Rules, Upgrade, is_extended};
+pub use genesis::{
+    ChainSpec, Genesis, GenesisError, Rules, SERVICES_GAS_LIMIT, Upgrade, is_extended,
+};
 pub use merkle::merkle_root;
-pub use system::{CREATE2_FACTORY, HISTORY, KISI_RANDOM, MULTICALL, WRAPPED_KISI};
+pub use system::{
+    CREATE2_FACTORY, CREATEX, HISTORY, KISI_NAMES, KISI_RANDOM, KISI_SCHEDULER, KISI_VRF,
+    MULTI_SEND, MULTICALL, WRAPPED_KISI,
+};
 pub use transaction::{
     Action, Extended, MAX_STEPS, MAX_TRANSACTION_LEN, Step, Transaction, TransactionBody,
     TransactionError,

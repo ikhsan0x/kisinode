@@ -8,7 +8,7 @@ use kisi_core::{
     consensus::Certificate,
     crypto::Hash,
     evm::{Log, Outcome},
-    ledger::BlockResult,
+    ledger::{Automatic, BlockResult},
     state::{Entry, StateStore, StateUpdate},
 };
 
@@ -58,10 +58,12 @@ enum Table {
     Snapshots = 14,
     /// Header of the block whose state this node has started from.
     Base = 15,
+    /// Height to the calls that the block has made by itself, if it has made any.
+    Automatic = 16,
 }
 
 /// Everything about the chain itself, and not about the user.
-const CHAIN: [Table; 14] = [
+const CHAIN: [Table; 15] = [
     Table::Genesis,
     Table::Blocks,
     Table::Nodes,
@@ -76,6 +78,7 @@ const CHAIN: [Table; 14] = [
     Table::Kept,
     Table::Snapshots,
     Table::Base,
+    Table::Automatic,
 ];
 
 impl Table {
@@ -183,7 +186,9 @@ impl RecentStore {
             max_blocks: max_blocks.max(1),
         };
         let blocks = store.table(Table::Blocks);
-        let all = blocks.clone().chain(store.table(Table::Outcomes));
+        let results = store.table(Table::Outcomes);
+        let all = blocks.clone().chain(results);
+        let all = all.chain(store.table(Table::Automatic));
         let bytes = all.map(|(_, value)| value.len()).sum();
         (store.blocks, store.block_bytes) = (blocks.count(), bytes);
         store
@@ -314,12 +319,15 @@ impl RecentStore {
             {
                 self.delete(Table::Electorates.key(&[&root]));
             }
-            let outcomes = Table::Outcomes.key(&[&key[1..]]);
-            let outcomes_len = self.entries.get(&outcomes).map_or(0, Vec::len);
-            self.delete(outcomes);
+            let mut results_len = 0;
+            for table in [Table::Outcomes, Table::Automatic] {
+                let results = table.key(&[&key[1..]]);
+                results_len += self.entries.get(&results).map_or(0, Vec::len);
+                self.delete(results);
+            }
             self.delete(key);
             self.blocks -= 1;
-            self.block_bytes -= len + outcomes_len;
+            self.block_bytes -= len + results_len;
         }
     }
 }
@@ -391,6 +399,14 @@ impl Storage for RecentStore {
             .transpose()
     }
 
+    fn automatic(&self, height: u64) -> Result<Option<Automatic>> {
+        let key = Table::Automatic.key(&[&height.to_be_bytes()]);
+        self.entries
+            .get(&key)
+            .map(|bytes| decode(bytes))
+            .transpose()
+    }
+
     fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()> {
         self.put(Table::Genesis.key(&[]), encode(header));
         self.write_state(update);
@@ -421,6 +437,11 @@ impl Storage for RecentStore {
         self.block_bytes += bytes.len() + outcomes.len();
         self.put(Table::Blocks.key(&[&height]), bytes);
         self.put(Table::Outcomes.key(&[&height]), outcomes);
+        if let Some(automatic) = &result.automatic {
+            let automatic = encode(automatic);
+            self.block_bytes += automatic.len();
+            self.put(Table::Automatic.key(&[&height]), automatic);
+        }
         let transactions = block.transactions.iter().zip(result.outcomes);
         for (position, (tx, mut outcome)) in (0u32..).zip(transactions) {
             let body = &tx.body;

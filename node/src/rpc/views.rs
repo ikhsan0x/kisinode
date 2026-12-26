@@ -9,8 +9,8 @@ use kisi_core::{
     Action, Address, Amount, Genesis, Rules, Transaction, TransactionBody,
     block::{Block, Header, block_overhead},
     crypto::Hash,
-    evm::{Log, Outcome, keccak},
-    ledger::required_gas,
+    evm::{Log, Outcome, Receipt, keccak},
+    ledger::{Automatic, SYSTEM_SENDER, automatic_id, required_gas},
     session::{Session, SessionAction, Target},
     staking::StakeAction,
     state::Account,
@@ -60,6 +60,7 @@ pub fn rules(node: &Node) -> Value {
             "contracts": upgrade.contracts,
             "staking": upgrade.staking.is_some(),
             "extended": upgrade.extended,
+            "services": upgrade.services,
             "rules": upgrade.rules.as_ref().map(view),
         })
     });
@@ -70,6 +71,8 @@ pub fn rules(node: &Node) -> Value {
         "contracts": spec.contracts_at(slot),
         "staking": spec.staking_at(slot).is_some(),
         "extended": spec.extended_at(slot),
+        // The contracts of kips/kip-11.md to kip-14.md, and the automatic calls
+        "services": spec.services_at(slot),
         "upgrades": upgrades.collect::<Vec<_>>(),
     })
 }
@@ -127,6 +130,7 @@ pub fn own_stakes(own: &OwnStakes, genesis: &Genesis) -> Value {
 pub struct BlockDetails {
     pub block: Block,
     pub outcomes: Vec<Outcome>,
+    pub automatic: Option<Automatic>,
     /// Empty if the block came without signatures.
     pub signers: Vec<Address>,
     /// Everybody who could sign, with their weights.
@@ -138,7 +142,8 @@ impl BlockDetails {
     pub fn view(&self, node: &Node) -> Value {
         let header = &self.block.header;
         let rules = node.spec().rules_at(header.slot);
-        let summary = BlockSummary::of(&self.block, &self.outcomes, rules);
+        let automatic = self.automatic.as_ref();
+        let summary = BlockSummary::of(&self.block, &self.outcomes, automatic, rules);
         let electorate = self.electorate.iter().map(|(validator, weight)| {
             json!({
                 "address": address(*validator),
@@ -181,9 +186,39 @@ impl BlockDetails {
             "hasSigners": !self.signers.is_empty(),
             "electorate": electorate.collect::<Vec<_>>(),
             "transactions": transactions.collect::<Vec<_>>(),
+            "automatic": automatic.map(|automatic| automatic_calls(header, automatic)),
             "accounts": accounts.collect::<Vec<_>>(),
         })
     }
+}
+
+/// The calls that a block has made by itself, with their receipt.
+pub fn automatic_calls(header: &Header, automatic: &Automatic) -> Value {
+    let calls = automatic.calls.iter().map(|call| {
+        json!({
+            "to": address(call.to),
+            "success": call.success,
+            "gasUsed": quantity(call.gas_used),
+            "paid": units(call.paid),
+        })
+    });
+    let logs = automatic.receipt.logs.iter().map(|log| {
+        json!({
+            "address": address(log.address),
+            "topics": log.topics.iter().map(|topic| bytes(topic)).collect::<Vec<_>>(),
+            "data": bytes(&log.data),
+        })
+    });
+    json!({
+        "transactionHash": bytes(&automatic_id(header)),
+        "blockHash": bytes(&header.id()),
+        "blockNumber": quantity(header.height),
+        "from": address(SYSTEM_SENDER),
+        "success": automatic.receipt.success,
+        "gasUsed": quantity(automatic.receipt.gas_used),
+        "calls": calls.collect::<Vec<_>>(),
+        "logs": logs.collect::<Vec<_>>(),
+    })
 }
 
 fn native(tx: &Transaction, outcome: &Outcome, header: &Header, rules: &Rules) -> Value {
@@ -333,6 +368,7 @@ pub fn block(
     header: &Header,
     block: Option<&Block>,
     outcomes: &[Outcome],
+    automatic: Option<&Automatic>,
     times: impl Fn(u64) -> u64,
     gas_limit: u64,
     full: bool,
@@ -361,7 +397,13 @@ pub fn block(
         "gasUsed": quantity(header.gas_used),
         "baseFeePerGas": units(header.base_fee),
         "size": quantity(size as u64),
-        "logsBloom": bloom(outcomes.iter().flat_map(|outcome| &outcome.receipt.logs)),
+        "logsBloom": bloom(
+            outcomes
+                .iter()
+                .map(|outcome| &outcome.receipt)
+                .chain(automatic.map(|automatic| &automatic.receipt))
+                .flat_map(|receipt| &receipt.logs),
+        ),
         "transactions": list,
         // What contracts got as `block.prevrandao`
         "mixHash": bytes(&random_of(header)),
@@ -423,15 +465,12 @@ fn recipient(body: &TransactionBody) -> Option<Value> {
     }
 }
 
-/// Receipts of all transactions in a block. Some of their numbers depend on the
-/// ones before.
-pub fn receipts(block: &Block, outcomes: &[Outcome]) -> Vec<Value> {
+/// Receipts of all transactions in a block, and then the one of its automatic calls, if
+/// there is one. Some of their numbers depend on the ones before.
+pub fn receipts(block: &Block, outcomes: &[Outcome], automatic: Option<&Automatic>) -> Vec<Value> {
     let header = &block.header;
     let (mut gas, mut logs_before) = (0, 0);
-    let all = block.transactions.iter().zip(outcomes).enumerate();
-    all.map(|(position, (tx, outcome))| {
-        let receipt = &outcome.receipt;
-        let id = tx.body.id();
+    let mut view = |receipt: &Receipt, id: Hash, position: usize| {
         let logs = receipt.logs.iter().zip(logs_before..);
         let logs = logs.map(|(entry, index)| log(entry, header, &id, position, index));
         let logs: Vec<Value> = logs.collect();
@@ -442,19 +481,35 @@ pub fn receipts(block: &Block, outcomes: &[Outcome]) -> Vec<Value> {
             "transactionIndex": quantity(position as u64),
             "blockHash": bytes(&header.id()),
             "blockNumber": quantity(header.height),
-            "from": address(tx.body.sender),
-            "to": recipient(&tx.body),
-            "contractAddress": outcome.created.map(address),
             "status": quantity(u8::from(receipt.success)),
             "gasUsed": quantity(receipt.gas_used),
             "cumulativeGasUsed": quantity(gas),
-            "effectiveGasPrice": gas_price(&tx.body, header.base_fee).map(units),
             "logs": logs,
             "logsBloom": bloom(&receipt.logs),
             "type": "0x2",
         })
-    })
-    .collect()
+    };
+    let all = block.transactions.iter().zip(outcomes).enumerate();
+    let mut receipts: Vec<Value> = all
+        .map(|(position, (tx, outcome))| {
+            let mut receipt = view(&outcome.receipt, tx.body.id(), position);
+            receipt["from"] = address(tx.body.sender);
+            receipt["to"] = recipient(&tx.body).into();
+            receipt["contractAddress"] = outcome.created.map(address).into();
+            receipt["effectiveGasPrice"] = gas_price(&tx.body, header.base_fee).map(units).into();
+            receipt
+        })
+        .collect();
+    if let Some(automatic) = automatic {
+        let id = automatic_id(header);
+        let mut receipt = view(&automatic.receipt, id, block.transactions.len());
+        receipt["from"] = address(SYSTEM_SENDER);
+        receipt["to"] = Value::Null;
+        receipt["contractAddress"] = Value::Null;
+        receipt["effectiveGasPrice"] = "0x0".into();
+        receipts.push(receipt);
+    }
+    receipts
 }
 
 /// `index` counts the logs of the whole block.

@@ -8,7 +8,7 @@ use kisi_core::{
     block::{Block, Header, block_overhead},
     crypto::Hash,
     evm::Outcome,
-    ledger::split_fees,
+    ledger::{Automatic, split_fees},
     session::SessionAction,
     staking::StakeAction,
 };
@@ -36,7 +36,8 @@ pub struct BlockSummary {
     pub bytes: usize,
     pub gas_used: u64,
     pub base_fee: Amount,
-    /// Everything that the senders paid on top of the values.
+    /// Everything that the senders paid on top of the values, and what the automatic
+    /// calls have paid.
     pub fees: Amount,
     pub transactions: Vec<TransactionSummary>,
     /// Validators whose signatures arrived with the block. Empty if the node
@@ -94,7 +95,9 @@ impl Explorer {
         for height in next..=node.tip().height {
             if let Some(block) = node.store().block(height)? {
                 let rules = node.spec().rules_at(block.header.slot);
-                let mut summary = BlockSummary::of(&block, &node.outcomes(&block)?, rules);
+                let automatic = node.automatic(height)?;
+                let mut summary =
+                    BlockSummary::of(&block, &node.outcomes(&block)?, automatic.as_ref(), rules);
                 summary.signers = signers(node, &block.header)?;
                 self.blocks.insert(height, summary);
             }
@@ -195,10 +198,15 @@ pub fn signers<S: Storage>(node: &Node<S>, header: &Header) -> Result<Vec<Addres
 
 impl BlockSummary {
     /// Leaves out the signers, which are not part of the block.
-    pub fn of(block: &Block, outcomes: &[Outcome], rules: &Rules) -> Self {
+    pub fn of(
+        block: &Block,
+        outcomes: &[Outcome],
+        automatic: Option<&Automatic>,
+        rules: &Rules,
+    ) -> Self {
         let header = &block.header;
         let mut bytes = block_overhead(header.version);
-        let mut fees = Amount::ZERO;
+        let mut fees = automatic.map_or(Amount::ZERO, Automatic::paid);
         let transactions = block
             .transactions
             .iter()

@@ -22,6 +22,7 @@ use revm::{
     database_interface::{DBErrorMarker, Database},
     handler::{
         EthFrame, EvmTr, EvmTrError, FrameResult, FrameTr, Handler, instructions::EthInstructions,
+        validation,
     },
     inspector::{Inspector, InspectorEvmTr, InspectorHandler},
     interpreter::{InitialAndFloorGas, interpreter::EthInterpreter, interpreter_action::FrameInit},
@@ -167,6 +168,8 @@ pub(crate) struct Call<'a> {
     /// Most gas for anything but new data. What the limit has above that is only for
     /// new data.
     pub work_limit: u64,
+    /// One of the calls that a block makes by itself: nobody signs it or pays for it.
+    pub system: bool,
 }
 
 /// What a call did.
@@ -258,14 +261,14 @@ pub(crate) fn run(
     let (result, state): (Ended, EvmState) = match tracer {
         None => {
             let mut evm: Evm<_, (), _, _, EthFrame> = Evm::new(context, instructions, built_in);
-            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas);
+            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas, call.system);
             let result = handler.run(&mut evm);
             (result, evm.ctx.journal_mut().finalize())
         }
         Some(tracer) => {
             let mut evm: Evm<_, _, _, _, EthFrame> =
                 Evm::new_with_inspector(context, tracer, instructions, built_in);
-            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas);
+            let mut handler = KisiHandler::new(intrinsic_gas, intrinsic_state_gas, call.system);
             let result = handler.inspect_run(&mut evm);
             (result, evm.ctx.journal_mut().finalize())
         }
@@ -476,14 +479,16 @@ impl<W: World> Database for Reader<'_, W> {
 struct KisiHandler<EVM, ERROR, FRAME> {
     intrinsic_gas: u64,
     intrinsic_state_gas: u64,
+    system: bool,
     types: PhantomData<(EVM, ERROR, FRAME)>,
 }
 
 impl<EVM, ERROR, FRAME> KisiHandler<EVM, ERROR, FRAME> {
-    fn new(intrinsic_gas: u64, intrinsic_state_gas: u64) -> Self {
+    fn new(intrinsic_gas: u64, intrinsic_state_gas: u64, system: bool) -> Self {
         Self {
             intrinsic_gas,
             intrinsic_state_gas,
+            system,
             types: PhantomData,
         }
     }
@@ -510,6 +515,15 @@ where
     type Evm = EVM;
     type Error = ERROR;
     type HaltReason = HaltReason;
+
+    /// An automatic call has a gas price of zero, although contracts see the base fee
+    /// of the block.
+    fn validate_env(&self, evm: &mut EVM) -> Result<(), ERROR> {
+        if self.system {
+            return Ok(());
+        }
+        validation::validate_env(evm.ctx())
+    }
 
     fn validate_initial_tx_gas(&self, _evm: &mut EVM) -> Result<InitialAndFloorGas, ERROR> {
         Ok(InitialAndFloorGas::new_with_state_gas(

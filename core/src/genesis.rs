@@ -151,7 +151,14 @@ pub struct Upgrade {
     /// Allows batches, sponsors, sessions and random numbers, and changes the price of
     /// new data, for good. Needs contracts. See kips/kip-2.md to kip-6.md.
     pub extended: bool,
+    /// Installs the contracts that every network has and makes the automatic calls, for
+    /// good. Needs `extended`. See kips/kip-10.md to kip-14.md.
+    pub services: bool,
 }
+
+/// Smallest gas limit of a block with [`Upgrade::services`]. The largest scheduled calls
+/// would never fit into less, and they would hold up all that are due after them.
+pub const SERVICES_GAS_LIMIT: u64 = 30_000_000;
 
 /// Marks the version of a header with random numbers, see [`crate::block::Header`].
 const EXTENDED_VERSION: u32 = 1 << 16;
@@ -210,6 +217,18 @@ impl ChainSpec {
             && first(|upgrade| upgrade.contracts).is_none_or(|contracts| contracts > extended)
         {
             return Err(GenesisError::InvalidUpgrades);
+        }
+        if let Some(services) = first(|upgrade| upgrade.services) {
+            if extended.is_none_or(|extended| extended > services) {
+                return Err(GenesisError::InvalidUpgrades);
+            }
+            let mut rules = &genesis.rules;
+            for (index, upgrade) in upgrades.iter().enumerate() {
+                rules = upgrade.rules.as_ref().unwrap_or(rules);
+                if index >= services && rules.gas_limit < SERVICES_GAS_LIMIT {
+                    return Err(GenesisError::InvalidRules);
+                }
+            }
         }
         let rewards = Amount::TOTAL_SUPPLY.checked_sub(genesis.supply()?);
         let hash = genesis.hash();
@@ -290,6 +309,17 @@ impl ChainSpec {
         self.active(slot).any(|upgrade| upgrade.extended)
     }
 
+    /// The first slot with the contracts of the services, if one is planned.
+    pub fn services_from(&self) -> Option<u64> {
+        let first = self.upgrades.iter().find(|upgrade| upgrade.services);
+        first.map(|upgrade| upgrade.slot)
+    }
+
+    /// Whether blocks in `slot` make automatic calls.
+    pub fn services_at(&self, slot: u64) -> bool {
+        self.active(slot).any(|upgrade| upgrade.services)
+    }
+
     /// Version of the rules in `slot`, which every header names.
     pub fn version_at(&self, slot: u64) -> u32 {
         let version = 1 + self.active(slot).count() as u32;
@@ -342,10 +372,13 @@ impl ChainSpec {
             tagged_hash("KISI-v1/staking-upgrades", &[&hash, &encoded])
         };
 
-        // The same again for the next step
-        match self.extended_from().filter(|from| *from <= slot) {
+        // The same again for the next steps
+        let add = |hash: Hash, tag: &str, from: Option<u64>| match from.filter(|from| *from <= slot)
+        {
             None => hash,
-            Some(from) => tagged_hash("KISI-v1/extended-upgrades", &[&hash, &from.to_le_bytes()]),
-        }
+            Some(from) => tagged_hash(tag, &[&hash, &from.to_le_bytes()]),
+        };
+        let hash = add(hash, "KISI-v1/extended-upgrades", self.extended_from());
+        add(hash, "KISI-v1/services-upgrades", self.services_from())
     }
 }

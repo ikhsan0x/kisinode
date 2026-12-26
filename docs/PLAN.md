@@ -336,6 +336,7 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 8e | Complete RPC, and a way for other websites to use the wallet | **Done**: `viem`, `ethers`, Foundry and Hardhat work, and a [sample app](../sdk/example/index.html) runs without ever seeing a key ([guide](DAPPS.md)) |
 | 8f | Website for computers at `/desktop` | **Done**: it uses the same node and wallet as the mobile one, and shows the uptime of validators ([KIP-9](../kips/kip-9.md)) |
 | 8g | The upgrade on the public network, Chainlist, TURN, 30 days | The network has run for 30 days with the new rules, and its traffic is known |
+| 8k | Contracts that every network has: automatic calls, random numbers on request, scheduled calls, MultiSend, CreateX, names ([KIP-10 to KIP-14](../kips/README.md)) | Tested, not active |
 | 9 | Audit and evaluation | Critical findings are fixed |
 | 10 | Android app, light nodes | 2 browsers and 1 phone are in sync |
 

@@ -988,9 +988,11 @@ impl WebNode {
         };
         let header = &block.header;
         let rules = self.node.spec().rules_at(header.slot);
+        let automatic = self.node.automatic(header.height);
         let summary = BlockSummary::of(
             &block,
             &self.node.outcomes(&block).map_err(storage_error)?,
+            automatic.map_err(storage_error)?.as_ref(),
             rules,
         );
         let (community, proposer) = split_fees(rules, summary.fees).unwrap_or_default();

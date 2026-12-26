@@ -2,7 +2,7 @@
 kip: 12
 title: Scheduled calls
 kind: Chain
-status: Draft
+status: Review
 created: 2026-12-26
 requires: 10
 ---
@@ -40,7 +40,7 @@ The contract is at `0x4b49534900000000000000000000000000000004`, with the source
 1. If the deposit does not cover `value` and the highest possible cost, the job is **paused**.
 2. If the gas that is left in this block may not be enough, everything that is due waits for the next block.
 
-Then it plans the next time, and calls `target` with `value`, `data` and exactly `gasLimit` gas, plus the 2,300 that the EVM adds to a call with `value`. A block needs a gas limit of at least 30 million, or the largest jobs would never fit.
+Then it plans the next time, and calls `target` with `value`, `data` and exactly `gasLimit` gas, plus the 2,300 that the EVM adds to a call with `value`. A block needs a gas limit of at least 30 million, or the largest jobs would never fit, see KIP-10.
 
 **The next time** is `interval` later than the last planned one. If that has passed as well, it is the first one of the same rhythm that has not. Missed calls are not made up for.
 
@@ -73,4 +73,4 @@ A quiet network makes a block when a job is due.
 
 ## Tests
 
-To be listed when there is code.
+`core/tests/services.rs`: the rhythm, failures and pauses, 100 jobs of one owner in the same second, the largest job in the smallest block, a random mix against a model, and that `run` cannot run out of gas, with the measured cost of each part against the reserves of the contract. With the largest data, a value for a new account and a new slot for the refund, one job costs about 0.74 million gas besides its call, of the 1.6 million that are set aside.

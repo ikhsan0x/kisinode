@@ -76,7 +76,7 @@ await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'tota
 | Events | `eth_getLogs`, at most 10,000 blocks per request, filters, and `eth_subscribe` over WebSocket |
 | Trying out | `eth_simulateV1`, `eth_createAccessList`, `debug_traceTransaction`, `debug_traceCall`, `debug_traceBlockBy…` |
 | Others | `web3_sha3`, `txpool_status`, `eth_getTransactionBySenderAndNonce` |
-| Kisinode | `kisi_prepareTransaction` (nonce, gas and price), `kisi_sendTransaction` (a transaction in `borsh` as hex), `kisi_getRules` (gas limit, prices and upgrades), `kisi_getSessions`, `kisi_getRandomness`, and those for [stakes](STAKING.md#rpc) |
+| Kisinode | `kisi_prepareTransaction` (nonce, gas and price), `kisi_sendTransaction` (a transaction in `borsh` as hex), `kisi_getRules` (gas limit, prices and upgrades), `kisi_getSessions`, `kisi_getRandomness`, `kisi_getAutomaticCalls`, and those for [stakes](STAKING.md#rpc) |
 
 - Limits and reasons are in [KIP-8](../kips/kip-8.md). Websites that also want to send use [the library](DAPPS.md).
 - The state is only there for the last 1,000 blocks.
@@ -150,6 +150,41 @@ The public network changes at slot 35400, on December 27, 2026, 08:20 UTC. Contr
 | Gas | New data costs ten times more, and hashing twice as much ([KIP-6](../kips/kip-6.md)). 60 million per block. A transaction may use up to that for new data, and 16,777,216 for work |
 
 `eth_estimateGas` knows all of these prices. **Do not write gas numbers into contracts or scripts.**
+
+## Contracts that every network will have
+
+Tested, but not active yet: they come with an upgrade `"services": true`. From then on, blocks make two calls by themselves ([KIP-10](../kips/kip-10.md)), which `eth_getLogs` and receipts show like transactions.
+
+| Address | Contract |
+|---|---|
+| `0x4b49534900000000000000000000000000000002` | MultiSend ([KIP-13](../kips/kip-13.md)) |
+| `0x4b49534900000000000000000000000000000003` | Random numbers on request, `KisiVrf` ([KIP-11](../kips/kip-11.md)) |
+| `0x4b49534900000000000000000000000000000004` | Scheduled calls, `KisiScheduler` ([KIP-12](../kips/kip-12.md)) |
+| `0x4b49534900000000000000000000000000000005` | Names that end in `.kisi`, `KisiNames` ([KIP-14](../kips/kip-14.md)) |
+| `0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed` | CreateX, as on Ethereum ([KIP-13](../kips/kip-13.md)) |
+
+```solidity
+// Pay 3 addresses with one transaction
+MultiSend(0x4b49534900000000000000000000000000000002).disperseEther{value: 6 ether}(recipients, values);
+
+// Ask for a random number, answered through rawFulfillRandomWords(id, words)
+uint256 price = vrf.requestPrice(1, 100_000);
+uint256 id = vrf.requestRandomWords{value: price}(1, 100_000, 2);
+
+// Call close() in an hour. The deposit pays for it, and the rest comes back with claim
+scheduler.schedule{value: 0.1 ether}(
+    address(this), abi.encodeCall(this.close, ()), 0, 100_000, uint64(block.timestamp + 1 hours), 0, 0
+);
+
+// Register budi.kisi for a year, in two steps: commit, then register in a later block
+names.commit(names.commitmentOf("budi", msg.sender, secret));
+names.register{value: 100 ether}("budi", msg.sender, 1, secret);
+
+// An address that depends on the salt only, not on the code
+createX.deployCreate3(salt, initCode);
+```
+
+`contracts/src/KisiVrfConsumer.sol` is the base for a contract that receives numbers, and it has to check `msg.sender`. A scheduled call comes from the scheduler, so a contract must ask `currentJob()` for the owner of the job.
 
 ## Activating contracts
 

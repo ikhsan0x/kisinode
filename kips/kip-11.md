@@ -2,7 +2,7 @@
 kip: 11
 title: Random numbers on request
 kind: Chain
-status: Draft
+status: Review
 created: 2026-12-26
 requires: 4, 10
 ---
@@ -67,7 +67,8 @@ None. `KisiRandom.sol` stays, and its text and KIP-4 now say what a validator ca
 | A request that nobody answers makes blocks forever | It ends after 255 blocks |
 | Many requests at once | Each one pays, and all of them together get at most 10% of a block. The queues for 2, 3 and 4 validators take turns at being first |
 | A callback that calls back | The request is already gone when the callback runs |
+| A network without elected validators | The appointed ones are trusted, as for everything else: one builder is enough, and it may know the number of the next block |
 
 ## Tests
 
-To be listed when there is code.
+`core/tests/services.rs`: different builders for 2, 3 and 4 validators, refunds after 255 blocks, a random mix against a model, and that `run` cannot run out of gas, with the measured cost of each part against the reserves of the contract (`the_bounds_of_the_contracts_hold`). `chain/tests/network.rs`: `two_blocks_in_a_row_do_not_tell_the_answer_to_a_request`.

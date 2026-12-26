@@ -368,9 +368,10 @@ impl<S: Storage> Node<S> {
         self.decide()
     }
 
-    /// Builds a new block from the waiting transactions, if there are any.
+    /// Builds a new block from the waiting transactions, if there are any or if the
+    /// block would make a call by itself.
     fn build(&mut self, slot: u64) -> Result<Option<Hash>> {
-        if slot <= self.tip.slot || self.mempool.len() == 0 {
+        if slot <= self.tip.slot || self.mempool.len() == 0 && !self.has_due_calls(slot)? {
             return Ok(None);
         }
         let base_fee = next_base_fee(&self.spec, &self.tip, slot);
@@ -380,7 +381,7 @@ impl<S: Storage> Node<S> {
         for (id, _) in &new.rejected {
             self.mempool.remove(id);
         }
-        if new.block.transactions.is_empty() {
+        if new.block.transactions.is_empty() && new.result.automatic.is_none() {
             return Ok(None);
         }
         let id = new.block.header.id();

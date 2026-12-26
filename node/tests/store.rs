@@ -75,6 +75,7 @@ fn append(store: &mut impl Storage, update: StateUpdate) {
     let result = BlockResult {
         update,
         outcomes: Vec::new(),
+        automatic: None,
         elected: None,
         accounts: Vec::new(),
     };

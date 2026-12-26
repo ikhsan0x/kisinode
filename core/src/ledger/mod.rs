@@ -20,10 +20,12 @@ use crate::{
     staking::StakeAction,
     state::{Account, State, StateKey, StateStore, StateUpdate, commit_genesis},
 };
-use execution::{Execution, Reveal};
+use execution::{Execution, Reveal, is_due};
 use fees::required_gas_for;
 
-pub use execution::{ApplyError, InvalidTransaction, Ledger};
+pub use execution::{
+    ApplyError, Automatic, AutomaticCall, InvalidTransaction, Ledger, SYSTEM_SENDER, automatic_id,
+};
 pub use fees::{intrinsic_gas, next_base_fee, required_gas, split_fees};
 pub use simulate::{BlockOverride, Override, Sandbox, Simulation, most_gas, trace_block};
 
@@ -110,6 +112,9 @@ pub struct BlockResult {
     pub update: StateUpdate,
     /// In block order.
     pub outcomes: Vec<Outcome>,
+    /// The calls that the block has made by itself. Their receipt comes after those of
+    /// the transactions in the results root.
+    pub automatic: Option<Automatic>,
     /// Validators that this block has elected, who decide from the next one on.
     pub elected: Option<ValidatorSet>,
     /// Every account that the block has touched, as it is afterwards. The state only
@@ -224,6 +229,23 @@ pub fn verify_header(
         return Err(BlockError::WrongBaseFee);
     }
     Ok(())
+}
+
+/// Whether a block in `slot` on top of `parent` would make an automatic call, so that
+/// it is worth building even without transactions. Cheap, since validators ask in every
+/// slot.
+pub fn has_due_calls<S: StateStore>(
+    spec: &ChainSpec,
+    parent: &Header,
+    store: &S,
+    slot: u64,
+) -> anyhow::Result<bool> {
+    if !spec.services_at(slot) {
+        return Ok(false);
+    }
+    let state = State::new(store, parent.height);
+    let time = spec.genesis().slot_time(slot);
+    is_due(&|address| state.storage(address, [0; 32]), time)
 }
 
 /// Whether the sender could do this in a block after `parent`. Says nothing about

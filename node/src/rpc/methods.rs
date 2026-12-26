@@ -12,7 +12,7 @@ use kisi_core::{
     block::{Block, Header},
     crypto::Hash,
     evm::{CallError, Log, MAX_CALL_GAS, Outcome, keccak},
-    ledger::{InvalidTransaction, Ledger, Override, Sandbox, Simulation, most_gas},
+    ledger::{InvalidTransaction, Ledger, Override, Sandbox, Simulation, automatic_id, most_gas},
     state::Account,
 };
 use serde_json::{Value, json};
@@ -195,6 +195,15 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             }))
         }
         "kisi_getRules" => Ok(views::rules(node)),
+        "kisi_getAutomaticCalls" => {
+            let Some(header) = params.block(node, 0)? else {
+                return Ok(Value::Null);
+            };
+            let automatic = node.automatic(header.height)?;
+            Ok(automatic
+                .map(|automatic| views::automatic_calls(&header, &automatic))
+                .into())
+        }
         "kisi_getStaker" => {
             let own = node.stakes_of(params.address(0)?)?;
             Ok(views::own_stakes(&own, node.genesis()))
@@ -284,11 +293,16 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             Ok(views::transaction(&found.body, place))
         }
         "eth_getTransactionReceipt" => {
-            let Some(found) = node.store().transaction(&params.hash(0)?)? else {
+            let id = params.hash(0)?;
+            if let Some(found) = node.store().transaction(&id)? {
+                let all = receipts(node, found.height)?;
+                return Ok(all.into_iter().nth(found.position as usize).into());
+            }
+            let Some(height) = node.store().automatic_height(&id)? else {
                 return Ok(Value::Null);
             };
-            let all = receipts(node, found.height)?;
-            Ok(all.into_iter().nth(found.position as usize).into())
+            // The last one is that of the automatic calls
+            Ok(receipts(node, height)?.pop().into())
         }
         "eth_getLogs" => logs_of(node, &params.0[0]),
         "eth_getUncleCountByBlockNumber" | "eth_getUncleCountByBlockHash" => Ok("0x0".into()),
@@ -397,8 +411,10 @@ fn rewards_of(node: &Node, header: &Header, percentiles: &[Value]) -> Result<Val
         );
     }
     paid.sort();
+    // Without the gas of automatic calls, which pays no tip
+    let paid_gas: u64 = paid.iter().map(|(_, used)| used).sum();
     let tip_at = |percentile: &Value| {
-        let wanted = header.gas_used as f64 * percentile.as_f64().unwrap_or(50.0) / 100.0;
+        let wanted = paid_gas as f64 * percentile.as_f64().unwrap_or(50.0) / 100.0;
         let mut gas = 0;
         let found = paid.iter().find(|(_, used)| {
             gas += used;
@@ -414,12 +430,14 @@ pub fn block(node: &Node, header: &Header, full: bool) -> Reply {
     let block = node.store().block(header.height)?;
     let outcomes = block.as_ref().map(|block| node.outcomes(block));
     let outcomes = outcomes.transpose()?.unwrap_or_default();
+    let automatic = node.automatic(header.height)?;
     let gas_limit = node.spec().rules_at(header.slot).gas_limit;
     let time = |slot| node.genesis().slot_time(slot);
     Ok(views::block(
         header,
         block.as_ref(),
         &outcomes,
+        automatic.as_ref(),
         time,
         gas_limit,
         full,
@@ -434,6 +452,7 @@ fn native_block(node: &Node, header: &Header) -> Reply {
     });
     let details = views::BlockDetails {
         outcomes: node.outcomes(&block)?,
+        automatic: node.automatic(header.height)?,
         signers: signers(node, header)?,
         electorate: node.electorate(header)?,
         accounts: if header.height == 0 {
@@ -462,7 +481,9 @@ fn receipts(node: &Node, height: u64) -> Result<Vec<Value>, RpcError> {
     let Some(block) = node.store().block(height)? else {
         return Ok(Vec::new());
     };
-    Ok(views::receipts(&block, &node.outcomes(&block)?))
+    let automatic = node.automatic(height)?;
+    let outcomes = node.outcomes(&block)?;
+    Ok(views::receipts(&block, &outcomes, automatic.as_ref()))
 }
 
 /// The block after this one, with some changes of the state.
@@ -632,10 +653,16 @@ pub fn logs_between(
         let missing = || anyhow::anyhow!("block {height} is incomplete");
         let header = node.store().header(height)?.ok_or_else(missing)?;
         let outcomes = node.store().outcomes(height)?.ok_or_else(missing)?;
-        let ids = node.store().transaction_ids(height)?;
+        let mut ids = node.store().transaction_ids(height)?;
+        let mut receipts: Vec<_> = outcomes.into_iter().map(|o| o.receipt).collect();
+        // Their receipt comes after those of the transactions
+        if let Some(automatic) = node.automatic(height)? {
+            ids.push(automatic_id(&header));
+            receipts.push(automatic.receipt);
+        }
         let mut index = 0;
-        for (position, outcome) in outcomes.iter().enumerate() {
-            for log in &outcome.receipt.logs {
+        for (position, receipt) in receipts.iter().enumerate() {
+            for log in &receipt.logs {
                 if filter.matches(log) {
                     total += log.data.len() + 32 * log.topics.len();
                     if total > MAX_LOG_BYTES {

@@ -7,6 +7,10 @@ use super::{
     BlockError, BlockResult, NO_RESULTS, encode_account, fees::STEP_GAS, next_base_fee, overflow,
     required_gas, split_fees,
 };
+mod automatic;
+
+pub use automatic::{Automatic, AutomaticCall, SYSTEM_SENDER, automatic_id, is_due};
+
 use crate::{
     Action, Address, Amount, ChainSpec, Extended, Rules, Step, Transaction, TransactionError,
     ValidatorSet,
@@ -179,6 +183,8 @@ pub(super) struct Execution<'a, S> {
     sessions: BTreeMap<Address, Sessions>,
     commitments: BTreeMap<Address, Commitments>,
     outcomes: Vec<Outcome>,
+    /// What the block has done by itself, if anything.
+    automatic: Option<Automatic>,
     /// Only for looking at a block that is final already.
     pub(super) tracer: Option<Tracer>,
     len: usize,
@@ -216,15 +222,29 @@ impl<'a, S: StateStore> Execution<'a, S> {
             sessions: BTreeMap::new(),
             commitments: BTreeMap::new(),
             outcomes: Vec::new(),
+            automatic: None,
             tracer: None,
             len: block_overhead(spec.version_at(slot)),
             gas_used: 0,
             fees: Amount::ZERO,
         };
+        // Whether the builder has shown a link. `None` for a block that will never exist
+        let shown = match reveal {
+            Reveal::Link(link) => Some(link != Hash::default()),
+            Reveal::Unknown => None,
+        };
         if spec.extended_at(slot) {
             execution.start_extended(reveal)?;
         }
+        if spec.services_at(slot) && !spec.services_at(parent.slot) {
+            execution.install_services()?;
+        }
         execution.open_stakes()?;
+        if spec.services_at(slot)
+            && let Some(shown) = shown
+        {
+            execution.call_automatically(shown)?;
+        }
         Ok(execution)
     }
 
@@ -566,6 +586,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             intrinsic_gas: gas,
             intrinsic_state_gas: state_gas,
             work_limit: MAX_CALL_GAS,
+            system: false,
         };
         let mut tracer = self.tracer.take();
         let ran = evm::run(self, &self.environment(), &call, tracer.as_mut());
@@ -700,7 +721,9 @@ impl<'a, S: StateStore> Execution<'a, S> {
         changes.extend(stakes.into_iter().map(|(key, value)| (key.hash(), value)));
         let update = self.state.commit(changes)?;
         let results_root = if self.spec.contracts_at(self.slot) {
-            results_root(self.outcomes.iter().map(|outcome| &outcome.receipt))
+            let automatic = self.automatic.iter().map(|automatic| &automatic.receipt);
+            let receipts = self.outcomes.iter().map(|outcome| &outcome.receipt);
+            results_root(receipts.chain(automatic))
         } else {
             NO_RESULTS
         };
@@ -723,6 +746,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
         let result = BlockResult {
             update,
             outcomes,
+            automatic: self.automatic,
             elected,
             accounts: self.accounts.into_iter().collect(),
         };
@@ -854,6 +878,7 @@ pub(super) fn run_steps(
             intrinsic_gas: STEP_GAS,
             intrinsic_state_gas: state_gas,
             work_limit: work_left,
+            system: false,
         };
         let Ran {
             outcome: ran,

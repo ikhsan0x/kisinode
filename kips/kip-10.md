@@ -2,7 +2,7 @@
 kip: 10
 title: Calls that every block makes by itself
 kind: Chain
-status: Draft
+status: Review
 created: 2026-12-26
 requires: 5
 ---
@@ -17,17 +17,19 @@ A contract cannot do anything by itself. On other chains, somebody runs a server
 
 ## Rules
 
+**The upgrade.** `"services": true` in an entry of `upgrades`, for KIP-10 to KIP-14 together. It needs `extended`, and a gas limit of at least 30 million from then on, or the largest scheduled calls would never fit. Programs that do not know it stop at its slot.
+
 **When.** From the block of the upgrade on, every block does this after it has found its random number and paid out stakes, and before its first transaction. First for the contract of KIP-11, then for the one of KIP-12:
 
 1. Read slot 0 of the contract as a number `n`.
 2. The random numbers are due if `n` is not zero. The scheduler is due if `n` is not zero and not larger than the time of the block.
 3. If it is due, call the contract. Else nothing happens.
 
-**The call** comes from `0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE`, with no KISI, a gas price of zero, and a gas limit of 10% of the gas limit of the block for random numbers and 15% for the scheduler. There is no gas for its bytes. The sender is not an account: its nonce does not change, and nothing about it is stored.
+**The call** comes from `0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE`, with no KISI, a gas price of zero, and a gas limit of 10% of the gas limit of the block for random numbers and 15% for the scheduler. There is no gas for its bytes. The sender is not an account: its nonce does not change, and nothing about it is stored. Only if a call sends KISI to that address, that balance is kept like any other.
 
 | Contract | Input |
 |---|---|
-| Random numbers | `run(bool fresh, uint256 validators)`. `fresh` tells whether the builder of this block has shown a link (KIP-4), or whether the network has no elected validators. `validators` is how many there are |
+| Random numbers | `run(bool fresh, uint256 validators)`. `fresh` tells whether the builder of this block has shown a link (KIP-4), or whether the network has no elected validators. `validators` is how many are elected, or 0 |
 | Scheduler | `run()` |
 
 **Fees.** The call answers with one word: how much KISI the block has earned. That amount moves from the contract to the fees of the block, which are split like those of any transaction. If the contract has less, it is what the contract has.
@@ -38,7 +40,25 @@ A contract cannot do anything by itself. On other chains, somebody runs a server
 
 **Receipt.** If at least one call was made, there is one more receipt after those of the transactions: whether all calls worked, their gas together, and their logs in order. The results root covers it. For tools, its transaction hash is `T("KISI-v1/automatic", id of the block)`, and its place is the one after the last transaction.
 
-**Blocks without transactions.** A validator whose turn it is builds a block if a transaction waits or if something is due.
+**Blocks without transactions.** A validator whose turn it is builds a block if a transaction waits or if something is due. Whether something is, takes the same two reads of the state after the last block.
+
+**Trying out.** `eth_call`, `eth_estimateGas`, `eth_simulateV1` and the checks of transactions that wait run no automatic calls. A call that is tried out from the address of the sender pays no gas price, whatever the base fee, so anybody can see what `run` would do.
+
+## For tools
+
+| Method | What it does |
+|---|---|
+| `eth_getLogs`, filters, `eth_subscribe` | Return the logs of automatic calls, with the hash and the place above |
+| `eth_getTransactionReceipt` | Answers for that hash: `from` is the sender above, `to` is empty, `effectiveGasPrice` is 0 |
+| `eth_getTransactionByHash` | `null` |
+| `eth_getBlockReceipts` | Contains the extra receipt |
+| `eth_getBlockByNumber` | Its `logsBloom` covers the logs. The list of transactions does not grow |
+| `debug_traceBlockBy…`, `debug_traceTransaction` | Run the automatic calls first, but show only transactions |
+| `kisi_getAutomaticCalls(block)` | The receipt, and for every call the contract, success, gas and what it paid to the fees. `null` if a block made none |
+| `kisi_getBlock` | The same as `automatic` |
+| `kisi_getRules` | `services`, and the same in every entry of `upgrades` |
+
+A payment of KISI by an automatic call leaves no log unless the contracts emit one, so a wallet only sees it in the balance. Showing it in the history needs work in the wallet, which is not part of this KIP: its node would have to keep what each call has moved to the watched address.
 
 ## Decisions
 
@@ -62,4 +82,4 @@ A contract cannot do anything by itself. On other chains, somebody runs a server
 
 ## Tests
 
-To be listed when there is code.
+`core/tests/services.rs`: installing, a pinned block with both calls, refused blocks, what is due, the room of transactions, traces, trying out, money sent to the sender. `core/src/ledger/execution/automatic.rs`: a failed call changes nothing, and no call pays more than its contract has. `chain/tests/network.rs`: a quiet network makes only the due blocks, the upgrade while the network runs with a late node, validators in browsers, snapshots, two blocks in a row. `node/tests/node.rs`: servers and browsers agree. `node/src/rpc/tests.rs`: the methods above.

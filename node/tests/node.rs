@@ -2,10 +2,11 @@ use std::{collections::BTreeMap, path::Path};
 
 use kisi_chain::{PoolError, RecentStore, Storage, SubmitError, genesis_file};
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Genesis, Rules, Transaction, TransactionBody,
-    TransactionError, Upgrade,
+    Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, Rules, Transaction,
+    TransactionBody, TransactionError, Upgrade,
     block::Block,
     crypto::SecretKey,
+    evm::keccak,
     ledger::{InvalidTransaction, verify_block},
     state::MemoryStore,
     wallet::{Account, SeedPhrase},
@@ -150,6 +151,7 @@ fn an_older_database_learns_to_store_results() {
         contracts: true,
         staking: None,
         extended: false,
+        services: false,
     };
     let spec = ChainSpec::new(genesis(), vec![upgrade]).unwrap();
     let mut node = Node::with_store(spec.clone(), Store::open(&path).unwrap()).unwrap();
@@ -203,6 +205,64 @@ fn an_older_database_learns_to_store_results() {
         follower.import(&block, None).unwrap();
     }
     assert_eq!(follower.tip(), node.tip());
+}
+
+/// SQLite and the store of browsers and phones must agree on every block with automatic
+/// calls, and keep the same receipts.
+#[test]
+fn servers_and_browsers_agree_on_automatic_calls() {
+    let upgrade = Upgrade {
+        slot: 1,
+        contracts: true,
+        extended: true,
+        services: true,
+        ..Upgrade::default()
+    };
+    let spec = ChainSpec::new(genesis(), vec![upgrade]).unwrap();
+    let mut server = Node::with_store(spec.clone(), Store::in_memory().unwrap()).unwrap();
+    server.vote_with(validator(), [0; 32]).unwrap();
+
+    // A job every minute
+    let mut body = transfer(&account(0), 0, "1").body;
+    body.gas_limit = 8_000_000;
+    let mut input =
+        keccak(b"schedule(address,bytes,uint96,uint32,uint64,uint32,uint32)")[..4].to_vec();
+    let start = genesis().slot_time(5);
+    for number in [0x77, 7 * 32, 0, 100_000, start, 60, 0, 0] {
+        let mut word = [0; 32];
+        word[24..].copy_from_slice(&u64::to_be_bytes(number));
+        input.extend(word);
+    }
+    body.action = Action::Call {
+        to: KISI_SCHEDULER,
+        value: "1".parse().unwrap(),
+        input,
+    };
+    server
+        .submit(account(0).sign(body, true, &[0; 32]))
+        .unwrap();
+    for slot in 1..40 {
+        server.tick(slot, true).unwrap();
+    }
+    let height = server.tip().height;
+    assert_eq!(height, 5, "one block for every minute after the first one");
+
+    let store = RecentStore::new(account(2).address(), 2);
+    let mut browser = kisi_chain::Node::with_store(spec, store).unwrap();
+    for height in 1..=height {
+        let block = server.store().block(height).unwrap().unwrap();
+        browser.import(&block, None).unwrap();
+        let automatic = server.automatic(height).unwrap();
+        assert_eq!(automatic.is_some(), height > 1);
+        assert_eq!(browser.automatic(height).unwrap(), automatic);
+        assert_eq!(
+            browser.outcomes(&block).unwrap(),
+            server.outcomes(&block).unwrap()
+        );
+    }
+    assert_eq!(browser.tip(), server.tip());
+    // Forgotten together with its block
+    assert_eq!(browser.automatic(2).unwrap(), None);
 }
 
 /// The entries that the records of a browser's log add up to.
@@ -506,6 +566,7 @@ fn upgrades_are_read_from_a_file() {
             contracts: false,
             staking: None,
             extended: false,
+            services: false,
         },
         Upgrade {
             slot: 9,
@@ -514,6 +575,7 @@ fn upgrades_are_read_from_a_file() {
             contracts: false,
             staking: None,
             extended: false,
+            services: false,
         },
     ];
     assert_eq!(genesis_file::parse_upgrades(&json).unwrap(), expected);

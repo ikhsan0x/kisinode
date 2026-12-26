@@ -7,8 +7,8 @@ use kisi_core::{
     block::{Block, Header},
     consensus::Certificate,
     crypto::{Hash, PublicKey, Signature},
-    evm::Outcome,
-    ledger::BlockResult,
+    evm::{Log, Outcome},
+    ledger::{Automatic, BlockResult, automatic_id},
     state::{Account, Entry, StateStore, StateUpdate},
 };
 use rusqlite::{
@@ -89,12 +89,20 @@ const NEWER_SCHEMA: &str = "
     -- One row if this node has started from the state after some block. Of that one, and
     -- of block 0, it only has the headers
     CREATE TABLE IF NOT EXISTS base (height INTEGER PRIMARY KEY);
+    -- The calls that a block has made by itself, and what tools know their receipt by.
+    -- Their logs are in `logs`, after those of the transactions
+    CREATE TABLE IF NOT EXISTS automatic (
+        height INTEGER PRIMARY KEY,
+        id BLOB NOT NULL,
+        calls BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS automatic_id ON automatic (id);
     CREATE INDEX IF NOT EXISTS logs_address ON logs (address, height);
     CREATE INDEX IF NOT EXISTS logs_topic ON logs (topic, height);
 ";
 
 /// All tables. Starting from a snapshot empties them.
-const CHAIN_TABLES: [&str; 15] = [
+const CHAIN_TABLES: [&str; 16] = [
     "blocks",
     "certificates",
     "ballot",
@@ -104,6 +112,7 @@ const CHAIN_TABLES: [&str; 15] = [
     "stale_nodes",
     "stale_values",
     "outcomes",
+    "automatic",
     "logs",
     "electorates",
     "accounts",
@@ -225,6 +234,17 @@ impl Store {
             .prepare_cached("SELECT id FROM transactions WHERE height = ? ORDER BY position")?;
         let ids = query.query_map([sql(height)?], |row| row.get(0))?;
         Ok(ids.collect::<Result<_, _>>()?)
+    }
+
+    /// Height of the block whose automatic calls have this [`automatic_id`].
+    pub fn automatic_height(&self, id: &Hash) -> Result<Option<u64>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT height FROM automatic WHERE id = ?")?;
+        let height = query
+            .query_row([id], |row| row.get::<_, i64>(0))
+            .optional()?;
+        Ok(height.map(u64::try_from).transpose()?)
     }
 
     pub fn transaction(&self, id: &Hash) -> Result<Option<Included>> {
@@ -392,6 +412,15 @@ impl Storage for Store {
             .transpose()
     }
 
+    fn automatic(&self, height: u64) -> Result<Option<Automatic>> {
+        self.db
+            .prepare_cached("SELECT calls FROM automatic WHERE height = ?")?
+            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .optional()?
+            .map(|bytes| decode(&bytes))
+            .transpose()
+    }
+
     fn append_genesis(&mut self, header: &Header, update: StateUpdate) -> Result<()> {
         let sql = self.db.transaction()?;
         insert_block(&sql, header, None)?;
@@ -431,6 +460,9 @@ impl Storage for Store {
             }
         }
         insert_outcomes(&tx, block.header.height, &result.outcomes)?;
+        if let Some(automatic) = &result.automatic {
+            insert_automatic(&tx, &block.header, block.transactions.len(), automatic)?;
+        }
         insert_accounts(&tx, block.header.height, &result.accounts)?;
         insert_state(&tx, result.update)?;
         Ok(tx.commit()?)
@@ -595,18 +627,39 @@ fn insert_electorate(tx: &SqlTransaction<'_>, elected: &ValidatorSet) -> Result<
 }
 
 fn insert_outcomes(tx: &SqlTransaction<'_>, height: u64, outcomes: &[Outcome]) -> Result<()> {
-    let height = sql(height)?;
     tx.prepare_cached("INSERT INTO outcomes (height, outcomes) VALUES (?, ?)")?
-        .execute(params![height, borsh::to_vec(outcomes)?])?;
+        .execute(params![sql(height)?, borsh::to_vec(outcomes)?])?;
+    for (position, outcome) in outcomes.iter().enumerate() {
+        insert_logs(tx, height, position, &outcome.receipt.logs)?;
+    }
+    Ok(())
+}
+
+/// `position` is the one after the last transaction.
+fn insert_automatic(
+    tx: &SqlTransaction<'_>,
+    header: &Header,
+    position: usize,
+    automatic: &Automatic,
+) -> Result<()> {
+    tx.prepare_cached("INSERT INTO automatic (height, id, calls) VALUES (?, ?, ?)")?
+        .execute(params![
+            sql(header.height)?,
+            automatic_id(header),
+            borsh::to_vec(automatic)?,
+        ])?;
+    insert_logs(tx, header.height, position, &automatic.receipt.logs)
+}
+
+/// What finds the logs of one receipt again.
+fn insert_logs(tx: &SqlTransaction<'_>, height: u64, position: usize, logs: &[Log]) -> Result<()> {
+    let (height, position) = (sql(height)?, sql(position as u64)?);
     let mut insert = tx.prepare_cached(
         "INSERT OR IGNORE INTO logs (height, position, address, topic) VALUES (?, ?, ?, ?)",
     )?;
-    for (position, outcome) in outcomes.iter().enumerate() {
-        for log in &outcome.receipt.logs {
-            let topic = log.topics.first().map_or(&[][..], |topic| topic);
-            let position = sql(position as u64)?;
-            insert.execute(params![height, position, log.address.as_bytes(), topic])?;
-        }
+    for log in logs {
+        let topic = log.topics.first().map_or(&[][..], |topic| topic);
+        insert.execute(params![height, position, log.address.as_bytes(), topic])?;
     }
     Ok(())
 }

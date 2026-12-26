@@ -2,7 +2,7 @@
 kip: 14
 title: Names that end in .kisi
 kind: Chain
-status: Draft
+status: Review
 created: 2026-12-26
 requires: 5
 ---
@@ -66,4 +66,4 @@ None. Addresses work as before.
 
 ## Tests
 
-To be listed when there is code.
+`core/tests/services.rs`: `names_are_rented_and_pay_the_community_pool`, and the installing of the contract with its pool.
