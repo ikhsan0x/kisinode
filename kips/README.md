@@ -5,10 +5,10 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | KIP | Title | Kind | Status |
 |---|---|---|---|
 | [1](kip-1.md) | Purpose and process | Process | Final |
-| [2](kip-2.md) | Batches and sponsored fees | Chain | Review |
-| [3](kip-3.md) | Sessions with small signatures | Chain | Review |
-| [4](kip-4.md) | Random numbers | Chain | Review |
-| [5](kip-5.md) | Contracts and functions that are always there | Chain | Review |
-| [6](kip-6.md) | A price for new data, and larger blocks | Chain | Review |
+| [2](kip-2.md) | Batches and sponsored fees | Chain | Last Call |
+| [3](kip-3.md) | Sessions with small signatures | Chain | Last Call |
+| [4](kip-4.md) | Random numbers | Chain | Last Call |
+| [5](kip-5.md) | Contracts and functions that are always there | Chain | Last Call |
+| [6](kip-6.md) | A price for new data, and larger blocks | Chain | Last Call |
 
-KIP-2 to KIP-6 start together, with one entry in `upgrades` of `web/static/network.json`.
+KIP-2 to KIP-6 start together at slot 35400 (December 27, 2026, 08:20 UTC), with one entry in `upgrades` of `web/static/network.json`.

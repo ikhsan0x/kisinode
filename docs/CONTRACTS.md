@@ -132,7 +132,7 @@ function verify(bytes calldata input) external view returns (bool) {
 
 ## New with the next upgrade
 
-The entry with `"extended": true` in `web/static/network.json` tells the slot. Contracts that exist already stay as they are.
+The public network changes at slot 35400, on December 27, 2026, 08:20 UTC. Contracts that exist already stay as they are.
 
 | What | From then on |
 |---|---|

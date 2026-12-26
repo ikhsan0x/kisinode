@@ -473,6 +473,7 @@ R8 does not shrink native libraries in Rust. `Cargo.toml` sets their size, and `
 - Never run a validator without a volume. After a restart it would forget its votes and could choose two different blocks. Ordinary nodes (`join-network`) are fine without one, because they can download the chain again.
 - Contracts exist since slot 2498 (December 25, 2026, 01:30 UTC), with the first upgrade of this network.
 - Staking exists since slot 4800 (December 25, 2026, 05:20 UTC), with the second one.
+- The third one is planned for slot 35400 (December 27, 2026, 08:20 UTC): batches, sessions, random numbers and new prices, see [KIP-2](../kips/kip-2.md) to [KIP-6](../kips/kip-6.md).
 - **Only the Durable Object has the key of the faucet.** Its address is part of the rules of the network, so deleting the object would mean changing the address with an upgrade.
 - **Decide on the final domain before the wallet is released to the public.** Browsers tie data to the address of a website, so moving means that every user has to restore the wallet from its words. Passkeys are tied even more: the old ones cannot be used at all on a new domain, so only the 24 words help.
 

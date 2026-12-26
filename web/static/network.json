@@ -46,6 +46,19 @@
 					"balance": "5000"
 				}
 			}
+		},
+		{
+			"slot": 35400,
+			"extended": true,
+			"rules": {
+				"slot_seconds": 6,
+				"max_block_len": 100000,
+				"gas_limit": 60000000,
+				"gas_target": 15000000,
+				"gas_per_byte": 300,
+				"min_base_fee": "0.000000001",
+				"community_percent": 30
+			}
 		}
 	],
 	"nodes": [
@@ -55,8 +68,8 @@
 		"wss://node4.kevincode.space"
 	],
 	"checkpoint": {
-		"block": "167:e2ca9ecad8ac96b46ef757351088b795542cbace98a7a230ab4a8460cd715e74",
-		"seen": 1798195907
+		"block": "214:fa807207130e18629b47f4988ad4df1680269ad84dd757e2154121de80511179",
+		"seen": 1798246598
 	},
 	"faucet": "https://faucet.kevincode.space",
 	"explorer": "https://kisiscan.kevincode.space",

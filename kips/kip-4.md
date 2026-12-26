@@ -2,7 +2,7 @@
 kip: 4
 title: Random numbers
 kind: Chain
-status: Review
+status: Last Call
 created: 2026-12-25
 ---
 

@@ -2,7 +2,7 @@
 kip: 2
 title: Batches and sponsored fees
 kind: Chain
-status: Review
+status: Last Call
 created: 2026-12-25
 ---
 

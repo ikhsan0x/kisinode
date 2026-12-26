@@ -2,7 +2,7 @@
 kip: 5
 title: Contracts and functions that are always there
 kind: Chain
-status: Review
+status: Last Call
 created: 2026-12-25
 requires: 4
 ---
