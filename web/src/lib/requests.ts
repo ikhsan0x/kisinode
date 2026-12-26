@@ -4,7 +4,7 @@ import { hashMessage, hashTypedData, hexToString, isHex, type Hex } from 'viem';
 import { app } from './app.svelte';
 import { fromUnits } from './format';
 import type { Call, Key, Permissions, Prepared, Wish } from './node/types';
-import { rpc } from './rpc';
+import { RpcError, rpc } from './rpc';
 import { settings } from './settings.svelte';
 
 /** Codes of EIP-1193. */
@@ -78,7 +78,7 @@ export async function read(origin: string, method: string, params: any): Promise
 				const typed = JSON.parse(params.data);
 				const { name = '', verifyingContract, chainId } = typed.domain ?? {};
 				// A permission for another chain would be of no use to anybody honest
-				if (chainId !== undefined && Number(chainId) !== 5474) fail();
+				if (chainId !== undefined && Number(chainId) !== app.chainId) fail();
 				return {
 					kind: 'typed',
 					name: String(name),
@@ -143,6 +143,10 @@ export async function prepare(wish: Wish): Promise<Prepared> {
 	const { hex: from } = await app.call('readAddress', app.address);
 	const action = await app.call('encodeWish', wish);
 	const answer = await rpc.ask<Record<string, any>>('kisi_prepareTransaction', { from, action });
+	// Or somebody could use the signature on that network
+	if (Number(answer.chainId) !== app.chainId) {
+		throw new RpcError(0, 'the node belongs to another network');
+	}
 	return {
 		chainId: Number(answer.chainId),
 		nonce: Number(answer.nonce),

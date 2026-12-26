@@ -74,6 +74,11 @@ class App {
 		void this.open(false);
 	}
 
+	/** Number of the network, which every signature of a transaction contains. */
+	get chainId(): number | undefined {
+		return (this.config?.genesis as { chain_id: number } | null | undefined)?.chain_id;
+	}
+
 	/** Only opens the wallet, for a window that another website has asked for. The node may
 	 * run in another tab meanwhile. Resolves to whether there is a wallet. */
 	async openWallet(): Promise<boolean> {

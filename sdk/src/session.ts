@@ -1,6 +1,7 @@
 /** Signs without asking the user every time, within limits that they have allowed once. */
 import { SessionKeys, ready } from './keys';
 import { encodeBody, plainCalls, quantity, toBytes, toHex } from './encode';
+import { kisinode } from './network';
 import type { KisinodeProvider } from './provider';
 import { forget, load, putBack, replace, reserve, type Stored } from './store';
 import { ProviderError, UNAUTHORIZED, type Call, type Hex } from './types';
@@ -129,6 +130,10 @@ export class Session {
 		const { ask } = this.provider;
 		const wanted = { from: account, calls: plainCalls(calls), session: true };
 		const prepared = await ask<Prepared>('kisi_prepareTransaction', wanted);
+		// Or somebody could use the signature on that network
+		if (Number(prepared.chainId) !== kisinode.id) {
+			throw new ProviderError(-32000, 'the node belongs to another network');
+		}
 		const body = encodeBody({
 			chainId: BigInt(prepared.chainId),
 			nonce: BigInt(prepared.nonce),

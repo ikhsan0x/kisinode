@@ -54,7 +54,7 @@ Addresses and amounts are hexadecimal. `connect` works for everybody. Everything
 
 - **A window instead of an iframe.** The page of the wallet refuses to be shown inside of another one, or a website could put something over its buttons.
 - **The window has no node.** It asks the public RPC for number and price, because a node needs time to catch up, and only one tab can have it. A node, or even a validator, in another tab keeps running.
-- **The RPC cannot cheat much.** Number, gas and price come from it, but the calls come from the website and are signed as shown. A wrong price would be visible as the highest fee.
+- **The RPC cannot cheat much.** Number, gas and price come from it, but the calls come from the website and are signed as shown. A wrong price would be visible as the highest fee. The wallet knows the number of its network and refuses any other one, or somebody could use the signature there.
 - **No contract creation.** Nobody can judge code in a small window. Developers have the wallet itself and the command line for that.
 - **The button for connecting waits 0.6 seconds**, so that nobody can place the window under a double click. Everything else needs the password or the passkey.
 

@@ -1218,11 +1218,18 @@ async function checkConnect(browser, site) {
 
 	const context = kiki.page.context();
 	await context.route('**/network.json', (route) => route.fulfill({ json: network }));
-	await context.route('https://rpc.kevincode.space/**', async (route) => {
+	/** Whether the node pretends to belong to another network. */
+	let lies = false;
+	const relay = async (route) => {
+		if (route.request().method() !== 'POST') return route.continue();
 		const body = route.request().postData();
 		const answer = await fetch(rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
-		await route.fulfill({ json: await answer.json(), headers: { 'access-control-allow-origin': '*' } });
-	});
+		const json = await answer.json();
+		if (lies && json.result?.chainId) json.result.chainId = '0x1';
+		await route.fulfill({ json, headers: { 'access-control-allow-origin': '*' } });
+	};
+	await context.route('https://rpc.kevincode.space/**', relay);
+	await context.route(`${rpc}/**`, relay);
 	const files = { '/': '../../sdk/example/index.html', '/kisinode.js': '../static/sdk/0.1/kisinode.js' };
 	const bundle = await Bun.build({ entrypoints: [join(import.meta.dirname, 'viem.ts')], target: 'browser' });
 	assert.ok(bundle.success);
@@ -1278,6 +1285,14 @@ async function checkConnect(browser, site) {
 		await sign(popup, picture);
 	});
 	await says('You are signed in');
+	lies = true;
+	await ask('Take a seat', 'connect-refused', async (popup, picture) => {
+		await popup.getByText('the node belongs to another network').waitFor();
+		assert.equal(await popup.getByLabel('Password').count(), 0);
+		await picture();
+		await popup.getByRole('button', { name: 'Reject' }).click();
+	});
+	lies = false;
 	await ask('Take a seat', 'connect-send', async (popup, picture) => {
 		await popup.getByText('0.1 KISI').first().waitFor();
 		await sign(popup, picture);
@@ -1294,6 +1309,10 @@ async function checkConnect(browser, site) {
 	// From here on, no window opens. The keys survive a reload
 	const windows = context.pages().length;
 	await page.reload();
+	lies = true;
+	await page.getByRole('button', { name: 'Take all free seats' }).click();
+	await says('the node belongs to another network');
+	lies = false;
 	await page.getByRole('button', { name: 'Take all free seats' }).click();
 	await page.getByText('3 of 3 seats are taken').waitFor();
 	await page.getByRole('button', { name: 'Draw the winner' }).click();
