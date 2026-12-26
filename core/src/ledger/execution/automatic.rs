@@ -31,6 +31,9 @@ pub struct AutomaticCall {
     pub gas_used: u64,
     /// What the contract has paid to the fees of the block.
     pub paid: Amount,
+    /// Who else has more KISI afterwards, and how much. Without this, somebody who was
+    /// paid by a job would not find out why, because no transaction tells it.
+    pub received: Vec<(Address, Amount)>,
 }
 
 /// All automatic calls of one block.
@@ -153,7 +156,9 @@ impl<S: StateStore> Execution<'_, S> {
         } = ran;
         let success = outcome.receipt.success;
         let mut paid = Amount::ZERO;
+        let mut received = Vec::new();
         if success {
+            received = self.gains(to, &changes)?;
             self.keep_of_system(changes, sender);
             paid = self.collect(to, &outcome.output)?;
         }
@@ -175,8 +180,22 @@ impl<S: StateStore> Execution<'_, S> {
             success,
             gas_used,
             paid,
+            received,
         });
         Ok(())
+    }
+
+    /// Everybody but the called contract who gets KISI from these changes.
+    fn gains(&self, called: Address, changes: &Changes) -> anyhow::Result<Vec<(Address, Amount)>> {
+        let mut gains = Vec::new();
+        for (address, account) in &changes.accounts {
+            let before = World::account(self, *address)?.balance;
+            let gain = account.balance.checked_sub(before).unwrap_or_default();
+            if gain > Amount::ZERO && *address != called {
+                gains.push((*address, gain));
+            }
+        }
+        Ok(gains)
     }
 
     /// Like `keep`, but the sender has not sent anything: its nonce stays, and it is

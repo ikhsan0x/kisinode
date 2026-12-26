@@ -195,11 +195,15 @@ impl BlockDetails {
 /// The calls that a block has made by itself, with their receipt.
 pub fn automatic_calls(header: &Header, automatic: &Automatic) -> Value {
     let calls = automatic.calls.iter().map(|call| {
+        let received = call.received.iter();
+        let received = received
+            .map(|(to, amount)| json!({ "address": address(*to), "amount": units(*amount) }));
         json!({
             "to": address(call.to),
             "success": call.success,
             "gasUsed": quantity(call.gas_used),
             "paid": units(call.paid),
+            "received": received.collect::<Vec<_>>(),
         })
     });
     let logs = automatic.receipt.logs.iter().map(|log| {

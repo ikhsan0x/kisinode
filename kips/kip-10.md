@@ -54,11 +54,11 @@ A contract cannot do anything by itself. On other chains, somebody runs a server
 | `eth_getBlockReceipts` | Contains the extra receipt |
 | `eth_getBlockByNumber` | Its `logsBloom` covers the logs. The list of transactions does not grow |
 | `debug_traceBlockBy…`, `debug_traceTransaction` | Run the automatic calls first, but show only transactions |
-| `kisi_getAutomaticCalls(block)` | The receipt, and for every call the contract, success, gas and what it paid to the fees. `null` if a block made none |
+| `kisi_getAutomaticCalls(block)` | The receipt, and for every call the contract, success, gas, what it paid to the fees, and who else has `received` KISI. `null` if a block made none |
 | `kisi_getBlock` | The same as `automatic` |
 | `kisi_getRules` | `services`, and the same in every entry of `upgrades` |
 
-A payment of KISI by an automatic call leaves no log unless the contracts emit one, so a wallet only sees it in the balance. Showing it in the history needs work in the wallet, which is not part of this KIP: its node would have to keep what each call has moved to the watched address.
+A payment of KISI by an automatic call belongs to no transaction, and leaves no log unless a contract emits one. So nodes keep who had more KISI after each call, for wallets and explorers. That list is not part of the block. Everybody who runs the block gets the same one.
 
 ## Decisions
 

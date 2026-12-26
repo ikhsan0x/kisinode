@@ -931,7 +931,10 @@ fn money_that_an_automatic_call_sends_to_the_system_stays() {
     let value = chain.base_fee() * 4_000_000 + 12_345;
     chain.ok(USER, KISI_SCHEDULER, value, job.input());
     let (_, result) = chain.add(vec![]);
-    assert_eq!(result.automatic.unwrap().calls.len(), 1);
+    let [call] = &result.automatic.unwrap().calls[..] else {
+        panic!("there was one call");
+    };
+    assert_eq!(call.received, [(SYSTEM_SENDER, Amount::from_units(12_345))]);
     assert_eq!(chain.balance(SYSTEM_SENDER), 12_345);
     assert_eq!(chain.ledger().account(SYSTEM_SENDER).unwrap().nonce, 0);
 }
@@ -1150,6 +1153,9 @@ fn jobs_keep_their_rhythm_and_pay_for_each_call() {
         let ran = logs_of(&result, KISI_SCHEDULER, RAN);
         assert_eq!(ran.len(), 2);
         assert_eq!((id_of(ran[0]), id_of(ran[1])), (1, 2));
+        // The failed one has given its value back
+        let made = &result.automatic.as_ref().unwrap().calls;
+        assert_eq!(made[0].received, [(quiet, Amount::from_units(7))]);
         let fee: u128 = ran.iter().map(|log| number(&log.data[32..64])).sum();
         assert_eq!(paid_to(&result, KISI_SCHEDULER), fee);
         let base = next_fee_of(&chain);
