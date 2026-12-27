@@ -1,6 +1,6 @@
 # Benchmarks
 
-Step 0 of the [plan](PLAN.md). **Status: not finished.** Two phones were measured. Both are fast enough for signatures and contracts, but the [storage in browsers](#what-a-browser-really-writes) is too slow for the worst blocks, and a cheap phone is still missing.
+Step 0 of the [plan](PLAN.md). **Status: not finished.** Three phones were measured, and all are fast enough for signatures and contracts. With the [new storage in browsers](#one-record-per-step), one of them follows [three times more](#with-the-new-storage-on-a-phone) than a block may hold. A cheap phone is still missing.
 
 ## How to measure a phone
 
@@ -24,6 +24,7 @@ Medians in milliseconds, one line per device.
 |---|---|---|---|---|
 | Phone A: model not noted yet, 6 cores, 8 GB, Android 17 | Browser (Chrome 159) | 0.54 | 4.5 | 1.6 |
 | Phone B: Samsung Galaxy S25 Edge, 8 cores, Android 17 | Browser (Chrome 159) | 0.54 | 4.3 | 2.6 |
+| Phone C: iQOO 12, 8 cores, 8 GB, Android 17 | Browser (Chrome 159) | 1.03 | 8.0 | 2.8 |
 | Cheap phone | Browser | | | |
 | Cheap phone | Native | | | |
 
@@ -221,6 +222,23 @@ December 26, 2026, with the page `/bench` in Chrome 159 and the rules of KIP-6. 
 - **The disk is counted too low here.** The page says that the phone manages 90 million gas and the computer 151 million, but it leaves out more than half of the records. See the next section.
 - **The upgrade does not make that worse.** Changing a slot costs 10,000 gas instead of 5,000, so a block with 60 million changes as many slots as one with 30 million does today.
 - The disk takes about 80% of the time for the two worst blocks. So the next step for phones is to write fewer records into IndexedDB, not to lower the gas limit.
+
+### With the new storage, on a phone
+
+December 27, 2026, on an iQOO 12, a fast phone of 2023, with Chrome 159. By now `/bench` writes the [log of the real node](#one-record-per-step), so nothing is left out. The times are for a full block with 60 million gas, calculated from a sixth of one.
+
+| What the block does | All | of which the disk |
+|---|---|---|
+| Multiplying modulo a number | **0.56 s** | 0.01 s |
+| BN254 multiply | 0.53 s | 0.01 s |
+| Clearing storage slots | 0.52 s | 0.09 s |
+| Changing storage slots | 0.49 s | 0.16 s |
+| 180 payments in sessions | 0.20 s | 0.01 s |
+| 38 transfers | 0.02 s | 0.01 s |
+
+- **The phone can follow blocks with 215 million gas**, and they have 60. A validator has 2 seconds to check a block.
+- **The disk does not decide anymore.** Now the slowest blocks are those that only compute.
+- It is another phone than the one above, so the two tables do not show how much the new storage gains. That was measured on one computer, see below.
 
 ### What a browser really writes
 
