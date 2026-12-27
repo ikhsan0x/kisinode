@@ -5,11 +5,11 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | KIP | Title | Kind | Status |
 |---|---|---|---|
 | [1](kip-1.md) | Purpose and process | Process | Final |
-| [2](kip-2.md) | Batches and sponsored fees | Chain | Last Call |
-| [3](kip-3.md) | Sessions with small signatures | Chain | Last Call |
-| [4](kip-4.md) | Random numbers | Chain | Last Call |
-| [5](kip-5.md) | Contracts and functions that are always there | Chain | Last Call |
-| [6](kip-6.md) | A price for new data, and larger blocks | Chain | Last Call |
+| [2](kip-2.md) | Batches and sponsored fees | Chain | Final |
+| [3](kip-3.md) | Sessions with small signatures | Chain | Final |
+| [4](kip-4.md) | Random numbers | Chain | Final |
+| [5](kip-5.md) | Contracts and functions that are always there | Chain | Final |
+| [6](kip-6.md) | A price for new data, and larger blocks | Chain | Final |
 | [7](kip-7.md) | How websites talk to a wallet | Interface | Last Call |
 | [8](kip-8.md) | RPC methods for developers | Interface | Last Call |
 | [9](kip-9.md) | What a validator runs on | Interface | Last Call |
@@ -21,4 +21,4 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 
 KIP-10 to KIP-14 start together with one entry `{"slot": …, "services": true}`, whose slot is not chosen yet.
 
-KIP-2 to KIP-6 start together at slot 35400 (December 27, 2026, 08:20 UTC), with one entry in `upgrades` of `web/static/network.json`.
+KIP-2 to KIP-6 started together at slot 35400 (December 27, 2026, 08:20 UTC), with one entry in `upgrades` of `web/static/network.json`. The first block with these rules is block 286.

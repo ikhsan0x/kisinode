@@ -187,7 +187,7 @@ December 25, 2026. `kisinode speed` and the page `/bench` run the same 31 kinds 
 
 With the prices of Ethereum, somebody who fills half of every block pays 216 KISI per day. That is enough for **2.1 GB of new state per day** in every browser, or 25 GB of events on every server. A snapshot can hold about 200 MB. So the prices of new data have to rise before the gas limit does ([KIP-6](../kips/kip-6.md)).
 
-### With the rules of the next upgrade
+### With the rules since block 286
 
 December 26, 2026, on the same server. Blocks have **60 million** gas here, and the prices are those of [KIP-6](../kips/kip-6.md). `kisinode speed` measures this since then.
 

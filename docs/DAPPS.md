@@ -2,7 +2,7 @@
 
 This is for websites that use contracts on Kisinode. How to write and deploy contracts is in [CONTRACTS.md](CONTRACTS.md). A complete app in one file is [sdk/example/index.html](../sdk/example/index.html), a lottery with [this contract](../contracts/src/VrfLottery.sol), or with [this one](../contracts/src/Lottery.sol) on a network without random numbers on request.
 
-Sessions, batches and the random number of each block start on the public network on December 27, 2026, 08:20 UTC.
+Sessions, batches and the random number of each block exist on the public network since block 286 (December 27, 2026).
 
 **The public network does not have the contracts of the network yet:** random numbers on request, scheduled calls, MultiSend, names and CreateX. They come with a later upgrade, `"services": true`. Until then their addresses hold no code, and KISI that is sent there is lost. Look before you use one:
 
@@ -75,7 +75,7 @@ import { verifyMessage } from './kisinode.js';
 if (await verifyMessage({ address, message, signature })) { /* … */ }
 ```
 
-**Do not check signatures with viem or ethers.** They expect 65 bytes of ECDSA. These have 2,420 bytes, or 3,732 for an account that has never sent anything. Contracts use `0x4b02`, see [CONTRACTS.md](CONTRACTS.md#new-with-the-next-upgrade). They cannot check accounts without a transaction, because the network does not know their key yet.
+**Do not check signatures with viem or ethers.** They expect 65 bytes of ECDSA. These have 2,420 bytes, or 3,732 for an account that has never sent anything. Contracts use `0x4b02`, see [CONTRACTS.md](CONTRACTS.md#new-since-block-286). They cannot check accounts without a transaction, because the network does not know their key yet.
 
 Always put the name of your website and a new number into the text. Otherwise somebody else could use the signature.
 

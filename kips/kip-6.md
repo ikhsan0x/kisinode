@@ -2,7 +2,7 @@
 kip: 6
 title: A price for new data, and larger blocks
 kind: Chain
-status: Last Call
+status: Final
 created: 2026-12-25
 ---
 

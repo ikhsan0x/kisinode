@@ -114,7 +114,7 @@ All of these are in the genesis, not in the code. Except for the length of a slo
 | Slot | 6 seconds |
 | Largest block | 100 KB (with the signatures of transactions, without the certificate) |
 | Capacity | 38 transfers per block, 6.3 TPS. The first transaction of an account has its public key: about 25 per block |
-| Gas limit | 30 million per block, with a target of 15 million. 60 million after the next upgrade ([KIP-6](../kips/kip-6.md)). The slowest block takes 0.3 seconds on a server in both cases |
+| Gas limit | 60 million per block, with a target of 15 million, and 30 million before block 286 ([KIP-6](../kips/kip-6.md)). The slowest block takes 0.3 seconds on a server in both cases |
 | Price of size | 300 gas per byte (the gas limit divided by the size of a block) |
 | Lowest base fee | 10^-9 KISI per gas, so a transfer costs about 0.0008 KISI |
 | ML-DSA-44 precompile | 35,000 gas. Others are in [CONTRACTS.md](CONTRACTS.md#built-in-functions) |
@@ -197,7 +197,7 @@ Code: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `c
 | Body (117 bytes for a transfer) | `chain_id`, `nonce`, sender, `gas_limit`, `max_fee_per_gas`, `max_tip_per_gas`, action | Forever |
 | Witness (2,422 bytes) | Signature, and the public key only in the first transaction of an account | Can be pruned once final |
 
-- Actions: `Call` (transfer, or call a contract), `Create` (deploy a contract), `RotateKey` (change the key), `Stake`. From the next upgrade on also `Batch` and `Sponsored` ([KIP-2](../kips/kip-2.md)), and `Session` ([KIP-3](../kips/kip-3.md)).
+- Actions: `Call` (transfer, or call a contract), `Create` (deploy a contract), `RotateKey` (change the key), `Stake`. Since block 286 also `Batch` and `Sponsored` ([KIP-2](../kips/kip-2.md)), and `Session` ([KIP-3](../kips/kip-3.md)).
 - The id of a transaction is a hash of its body alone, and this id is what is signed. Nodes that have pruned the signature can still calculate it.
 - Every transaction has only one valid form in bytes. The public key **must be there** if the ledger does not know it yet, and **must not be there** otherwise, so that nobody else can change the size of a transaction.
 - `chain_id` and `nonce` keep transactions from being used on another network, or twice.
@@ -475,7 +475,7 @@ R8 does not shrink native libraries in Rust. `Cargo.toml` sets their size, and `
 - Never run a validator without a volume. After a restart it would forget its votes and could choose two different blocks. Ordinary nodes (`join-network`) are fine without one, because they can download the chain again.
 - Contracts exist since slot 2498 (December 25, 2026, 01:30 UTC), with the first upgrade of this network.
 - Staking exists since slot 4800 (December 25, 2026, 05:20 UTC), with the second one.
-- The third one is planned for slot 35400 (December 27, 2026, 08:20 UTC): batches, sessions, random numbers and new prices, see [KIP-2](../kips/kip-2.md) to [KIP-6](../kips/kip-6.md).
+- The third one started at slot 35400 (December 27, 2026, 08:20 UTC, first block 286): batches, sessions, random numbers and new prices, see [KIP-2](../kips/kip-2.md) to [KIP-6](../kips/kip-6.md).
 - **Only the Durable Object has the key of the faucet.** Its address is part of the rules of the network, so deleting the object would mean changing the address with an upgrade.
 - **Decide on the final domain before the wallet is released to the public.** Browsers tie data to the address of a website, so moving means that every user has to restore the wallet from its words. Passkeys are tied even more: the old ones cannot be used at all on a new domain, so only the 24 words help.
 

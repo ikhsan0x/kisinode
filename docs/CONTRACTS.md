@@ -94,7 +94,7 @@ await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'tota
 | Limits | 16,777,216 gas per transaction, 30 million per block, 24,576 bytes of code |
 | Time between blocks | 6 seconds, but **there are only blocks when there are transactions**. Use `block.timestamp` to measure time, never `block.number` |
 | `blockhash(n)` | Only the previous block. Older ones are zero, because browsers do not keep them |
-| `block.prevrandao` | Id of the previous block, so **anybody can guess it**. Do not use it for a lottery before the next upgrade |
+| `block.prevrandao` | The random number of the block, see below. Before block 286 it was the id of the previous block, which anybody could guess |
 | `ecrecover` | Exists, but no account of Kisinode can make such a signature |
 | Built-in functions | Some have other prices, and three groups are missing. See below |
 
@@ -133,11 +133,11 @@ function verify(bytes calldata input) external view returns (bool) {
 }
 ```
 
-## New with the next upgrade
+## New since block 286
 
-The public network changes at slot 35400, on December 27, 2026, 08:20 UTC. Contracts that exist already stay as they are.
+The public network changed at slot 35400, on December 27, 2026, 08:20 UTC. Older contracts stayed as they were.
 
-| What | From then on |
+| What | Since then |
 |---|---|
 | `block.prevrandao` | A random number that nobody knew in advance. Good for games, with limits: read [KIP-4](../kips/kip-4.md#what-it-is-good-for-and-what-not) before you use it |
 | `0x4b03` | The random number of one of the last 256 blocks, for 2,100 gas. The input is the height as a word |

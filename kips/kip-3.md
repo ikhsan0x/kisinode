@@ -2,7 +2,7 @@
 kip: 3
 title: Sessions with small signatures
 kind: Chain
-status: Last Call
+status: Final
 created: 2026-12-25
 requires: 2
 ---
