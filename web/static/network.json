@@ -59,7 +59,8 @@
 				"min_base_fee": "0.000000001",
 				"community_percent": 30
 			}
-		}
+		},
+		{ "slot": 67200, "services": true }
 	],
 	"nodes": [
 		"wss://node.kevincode.space",
@@ -68,8 +69,8 @@
 		"wss://node4.kevincode.space"
 	],
 	"checkpoint": {
-		"block": "276:fff90af123fe1a5ae8af17a641c0181653278d99b8f1f8ca3d3b68c9c99bbd73",
-		"seen": 1798360408
+		"block": "314:cfbd0b08789cabe37e96f5a997eedbb65b26ca3c80b08f838392ac0b31852a7e",
+		"seen": 1798363440
 	},
 	"faucet": "https://faucet.kevincode.space",
 	"explorer": "https://kisiscan.kevincode.space",

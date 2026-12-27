@@ -2,7 +2,7 @@
 kip: 7
 title: How websites talk to a wallet
 kind: Interface
-status: Last Call
+status: Final
 created: 2026-12-26
 requires: 3, 5
 ---

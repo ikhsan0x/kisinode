@@ -2,7 +2,7 @@
 kip: 8
 title: RPC methods for developers
 kind: Interface
-status: Last Call
+status: Final
 created: 2026-12-26
 requires: 2, 3, 4
 ---

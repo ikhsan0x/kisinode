@@ -2,7 +2,7 @@
 kip: 12
 title: Scheduled calls
 kind: Chain
-status: Review
+status: Last Call
 created: 2026-12-26
 requires: 10
 ---

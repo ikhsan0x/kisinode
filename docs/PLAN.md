@@ -336,7 +336,7 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 8e | Complete RPC, and a way for other websites to use the wallet | **Done**: `viem`, `ethers`, Foundry and Hardhat work, and a [sample app](../sdk/example/index.html) runs without ever seeing a key ([guide](DAPPS.md)) |
 | 8f | Website for computers at `/desktop` | **Done**: it uses the same node and wallet as the mobile one, and shows the uptime of validators ([KIP-9](../kips/kip-9.md)) |
 | 8g | The upgrade on the public network, Chainlist, TURN, 30 days | The network has run for 30 days with the new rules, and its traffic is known |
-| 8k | Contracts that every network has: automatic calls, random numbers on request, scheduled calls, MultiSend, CreateX, names ([KIP-10 to KIP-14](../kips/README.md)) | Tested, not active |
+| 8k | Contracts that every network has: automatic calls, random numbers on request, scheduled calls, MultiSend, CreateX, names ([KIP-10 to KIP-14](../kips/README.md)) | Tested, planned for slot 67200 |
 | 9 | Audit and evaluation | Critical findings are fixed |
 | 10 | Android app, light nodes | 2 browsers and 1 phone are in sync |
 
@@ -476,6 +476,7 @@ R8 does not shrink native libraries in Rust. `Cargo.toml` sets their size, and `
 - Contracts exist since slot 2498 (December 25, 2026, 01:30 UTC), with the first upgrade of this network.
 - Staking exists since slot 4800 (December 25, 2026, 05:20 UTC), with the second one.
 - The third one started at slot 35400 (December 27, 2026, 08:20 UTC, first block 286): batches, sessions, random numbers and new prices, see [KIP-2](../kips/kip-2.md) to [KIP-6](../kips/kip-6.md).
+- The fourth one is planned for slot 67200 (December 29, 2026, 13:20 UTC): the contracts of [KIP-10](../kips/kip-10.md) to [KIP-14](../kips/kip-14.md).
 - **Only the Durable Object has the key of the faucet.** Its address is part of the rules of the network, so deleting the object would mean changing the address with an upgrade.
 - **Decide on the final domain before the wallet is released to the public.** Browsers tie data to the address of a website, so moving means that every user has to restore the wallet from its words. Passkeys are tied even more: the old ones cannot be used at all on a new domain, so only the 24 words help.
 

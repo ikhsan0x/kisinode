@@ -4,7 +4,7 @@ This is for websites that use contracts on Kisinode. How to write and deploy con
 
 Sessions, batches and the random number of each block exist on the public network since block 286 (December 27, 2026).
 
-**The public network does not have the contracts of the network yet:** random numbers on request, scheduled calls, MultiSend, names and CreateX. They come with a later upgrade, `"services": true`. Until then their addresses hold no code, and KISI that is sent there is lost. Look before you use one:
+**The public network does not have the contracts of the network yet:** random numbers on request, scheduled calls, MultiSend, names and CreateX. They come with the upgrade at slot 67200 (December 29, 2026, 13:20 UTC). Until then their addresses hold no code, and KISI that is sent there is lost. Look before you use one:
 
 ```ts
 import { addresses } from 'https://kisinode.kevincode.space/sdk/0.1/contracts.js';

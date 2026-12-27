@@ -153,7 +153,7 @@ The public network changed at slot 35400, on December 27, 2026, 08:20 UTC. Older
 
 ## Contracts that every network will have
 
-Tested, but not active yet: they come with an upgrade `"services": true`. From then on, blocks make two calls by themselves ([KIP-10](../kips/kip-10.md)), which `eth_getLogs` and receipts show like transactions.
+Not active yet: on the public network, they come at slot 67200 (December 29, 2026, 13:20 UTC), and on others with an upgrade `"services": true`. From then on, blocks make two calls by themselves ([KIP-10](../kips/kip-10.md)), which `eth_getLogs` and receipts show like transactions.
 
 | Address | Contract |
 |---|---|
