@@ -810,7 +810,14 @@ async function checkStakes(browser, site) {
 	await hana.open('validator');
 	await page.getByText('More than 2/3 of the votes accept a block').waitFor();
 	assert.match(await main.innerText(), /Votes\s+\d+(\.\d+)?%[^]*Commission\s+(0|10)%/);
-	await hana.checkLayout(['stake', 'stake/delegate', 'validator', 'history', 'explore/transactions', `transaction?id=${id}`, `address?a=${operator}`, ''], 'stake');
+	// A check-in is free, so it pays less than the base fee
+	await hana.open('explore/transactions');
+	const rows = main.locator('.row').filter({ hasText: 'Validator check-in' });
+	await rows.first().locator('a[href*="transaction?id="]').click();
+	await page.waitForURL('**/transaction?id=*');
+	await main.getByText('Highest gas price').waitFor();
+	const checkIn = new URL(page.url()).searchParams.get('id');
+	await hana.checkLayout(['stake', 'stake/delegate', 'validator', 'history', 'explore/transactions', `transaction?id=${id}`, `transaction?id=${checkIn}`, `address?a=${operator}`, ''], 'stake');
 	await page.context().close();
 }
 

@@ -40,7 +40,8 @@ export function headingOf(tx: TransactionView): string {
 }
 
 export interface FoundTransaction {
-	/** `null` if this node does not know it, and missing until the node has answered. */
+	/** `null` if this node does not know it, and missing until the node has
+	 * answered. While it still catches up, the transaction may be in a block that is on its way. */
 	readonly tx: TransactionView | null | undefined;
 	/** Missing for a moment, while the history already knows the basics. */
 	readonly details: TransactionDetails | undefined;
@@ -56,9 +57,10 @@ export function findTransaction(id: () => string): FoundTransaction {
 	});
 	const details = $derived(found?.id === id() ? found : undefined);
 	const tx = $derived(details ?? app.history.find((tx) => tx.id === id()) ?? found);
+	const isBehind = $derived(!app.status || app.status.syncing);
 	return {
 		get tx() {
-			return tx;
+			return tx === null && isBehind ? undefined : tx;
 		},
 		get details() {
 			return details;

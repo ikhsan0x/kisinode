@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { app } from '#lib/app.svelte.ts';
 	import Facts from '#lib/desktop/Facts.svelte';
 	import Panel from '#lib/desktop/Panel.svelte';
 	import { findTransaction } from '#lib/explorer.svelte.ts';
@@ -22,7 +23,8 @@
 	import SessionFacts from '#lib/ui/SessionFacts.svelte';
 	import { here } from '#lib/view.ts';
 
-	const found = findTransaction(() => page.url.searchParams.get('id') ?? '');
+	const id = $derived(page.url.searchParams.get('id') ?? '');
+	const found = findTransaction(() => id);
 	const tx = $derived(found.tx);
 	const details = $derived(found.details);
 </script>
@@ -88,6 +90,9 @@
 		</div>
 	{:else if tx === null}
 		<p class="muted">{t().transaction.notFound}</p>
+		<ExplorerLink path="/tx/{encodeURIComponent(id)}" />
+	{:else if app.status?.syncing}
+		<p class="muted">{t().home.catchingUp}</p>
 	{/if}
 </Page>
 

@@ -22,7 +22,8 @@
 	import Page from '#lib/ui/Page.svelte';
 	import SessionFacts from '#lib/ui/SessionFacts.svelte';
 
-	const found = findTransaction(() => page.url.searchParams.get('id') ?? '');
+	const id = $derived(page.url.searchParams.get('id') ?? '');
+	const found = findTransaction(() => id);
 	const tx = $derived(found.tx);
 	const details = $derived(found.details);
 	const isOwn = $derived(tx?.from === app.address || tx?.to === app.address);
@@ -71,5 +72,8 @@
 		{/if}
 	{:else if tx === null}
 		<p class="muted">{t().transaction.notFound}</p>
+		<ExplorerLink path="/tx/{encodeURIComponent(id)}" />
+	{:else if app.status?.syncing}
+		<p class="muted">{t().home.catchingUp}</p>
 	{/if}
 </Page>

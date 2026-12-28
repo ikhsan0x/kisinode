@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { formatCost, formatGwei, formatInteger, fromUnits, toUnits } from '#lib/format.ts';
+	import { formatCost, formatGwei, formatInteger, tipOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { TransactionDetails, TransactionView } from '#lib/node/types.ts';
 	import AddressLink from '../AddressLink.svelte';
@@ -7,6 +7,7 @@
 	import GasParts from '../GasParts.svelte';
 
 	let { tx, details }: { tx: TransactionView; details: TransactionDetails | undefined } = $props();
+	const tip = $derived(details?.baseFee && tx.gasPrice ? tipOf(tx.gasPrice, details.baseFee) : null);
 </script>
 
 {#if tx.fee}<Fact label={t().send.fee}>{formatCost(tx.fee)} KISI</Fact>{/if}
@@ -23,11 +24,9 @@
 	<Fact label={t().transaction.gasPrice}>{formatGwei(tx.gasPrice)}</Fact>
 {/if}
 {#if details}
-	{#if details.baseFee && tx.gasPrice}
+	{#if details.baseFee && tip !== null}
 		<Fact label={t().block.baseFee}>{formatGwei(details.baseFee)}</Fact>
-		<Fact label={t().transaction.tip}>
-			{formatGwei(fromUnits(toUnits(tx.gasPrice) - toUnits(details.baseFee)))}
-		</Fact>
+		<Fact label={t().transaction.tip}>{formatGwei(tip)}</Fact>
 	{/if}
 	<Fact label={t().transaction.maxFee}>{formatGwei(details.maxFee)}</Fact>
 {/if}

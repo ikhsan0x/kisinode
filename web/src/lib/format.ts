@@ -19,6 +19,13 @@ export function fromUnits(units: bigint, decimals = DECIMALS): string {
 	return digits.slice(0, split) + (fraction && `.${fraction}`);
 }
 
+/** What the validator got per gas on top of the base fee. `null` for a transaction that paid
+ * less than the base fee, because check-ins and reports of validators are free. */
+export function tipOf(gasPrice: string, baseFee: string): string | null {
+	const tip = toUnits(gasPrice) - toUnits(baseFee);
+	return tip < 0n ? null : fromUnits(tip);
+}
+
 /** Such as `25 KOPI`. */
 export function formatToken({ units, decimals, symbol }: TokenBalance, shown = 4): string {
 	return `${formatAmount(fromUnits(BigInt(units), decimals), shown)} ${symbol}`;
