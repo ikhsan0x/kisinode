@@ -12,6 +12,8 @@ cargo install --path node
 
 Atau unduh program jadi dari halaman [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml): buka proses terbaru yang berhasil, lalu pilih `kisinode-Windows-X64`, `kisinode-Linux-X64`, atau `kisinode-macOS-ARM64`.
 
+Untuk Linux ada juga [rilis jadi](https://github.com/ikhsan0x/kisinode/releases), yang bisa diunduh tanpa akun GitHub.
+
 ## Bergabung ke jaringan uji
 
 ```bash

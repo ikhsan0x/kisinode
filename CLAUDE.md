@@ -42,6 +42,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - `sdk/` is for websites of others, so it must stay compatible. Its result in `web/static/sdk/<version>/` is committed. After changing `sdk/`, run `bun run build` there, and raise the version before breaking anything. See `kips/kip-7.md`.
 - `dashboard/dist` is committed, because the node carries it inside. After changing `dashboard/src` or the colors, icons and shapes that it takes from `web/src`, run `bun run build` there. Nothing in it may ever send KISI to another address or show a secret, see "Validators on servers" in `docs/STAKING.md`.
 - After changing `node/src/dashboard/` or `node/src/cli/cloudflare/`, break each rule on purpose to see that the tests there notice, and run `dashboard/browser.js`.
+- The website shows `docs/`, `kips/` and `sdk/README.md` at `/docs`. The guides for users are in `docs/guide/en` and `docs/guide/id`. Change both, and keep the names of buttons as they are in `web/src/lib/i18n/`. A link that leads nowhere fails the build.
 - A release is a tag `v<version of the workspace>`. Afterwards put `VERSION` and the two hashes from its notes into `web/static/install.sh`, and the version into `web/static/release.json`, then deploy the website. Never change a file of a release.
 - The window at `/connect` never starts a node and only trusts the origin that the browser reports.
 - Never hold the lock of `SharedNode` across an `await` or a sleep.

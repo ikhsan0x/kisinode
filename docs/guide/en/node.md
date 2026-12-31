@@ -12,6 +12,8 @@ cargo install --path node
 
 Or download a ready program from the [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml) page: open the newest successful run and choose `kisinode-Windows-X64`, `kisinode-Linux-X64` or `kisinode-macOS-ARM64`.
 
+For Linux there are also finished [releases](https://github.com/ikhsan0x/kisinode/releases), without an account at GitHub.
+
 ## Join the test network
 
 ```bash

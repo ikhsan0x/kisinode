@@ -338,6 +338,7 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 | 8g | The upgrade on the public network, Chainlist, TURN, 30 days (since December 31, 2026, block 648) | The network has run for 30 days with the new rules, and its traffic is known |
 | 8k | Contracts that every network has: automatic calls, random numbers on request, scheduled calls, MultiSend, CreateX, names ([KIP-10 to KIP-14](../kips/README.md)) | **Done**: active since block 498, and tried on the public network: a name, 17 payments at once, a random number, and a scheduled call in a block without any transaction |
 | 8m | Validators on servers: installer, dashboard, own domain through Cloudflare, tutorial ([STAKING.md](STAKING.md#validators-on-servers)) | The installer passes on real servers with systemd, and a validator is run through the dashboard alone |
+| 8n | Documentation on the website, with guides in English and Indonesian | **Done**: every link is checked by the build |
 | 9 | Audit and evaluation | Critical findings are fixed |
 | 10 | Android app, light nodes | 2 browsers and 1 phone are in sync |
 

@@ -105,5 +105,11 @@ jobs:
             echo "SHA256_AARCH64=$(sed -n '2s/ .*//p' SHA256SUMS)"
             echo '```'
           } >../notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes-file ../notes.md kisinode-linux-x86_64 kisinode-linux-aarch64 SHA256SUMS
+          # The page "Draft a new release" makes the tag and an empty release at once
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file ../notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file ../notes.md
+          fi
+          # Without --clobber, so that a file of a release is never replaced
+          gh release upload "$GITHUB_REF_NAME" kisinode-linux-x86_64 kisinode-linux-aarch64 SHA256SUMS
