@@ -151,9 +151,9 @@ The public network changed at slot 35400, on December 27, 2026, 08:20 UTC. Older
 
 `eth_estimateGas` knows all of these prices. **Do not write gas numbers into contracts or scripts.**
 
-## Contracts that every network will have
+## Contracts that every network has
 
-Not active yet: on the public network, they come at slot 67200 (December 29, 2026, 13:20 UTC), and on others with an upgrade `"services": true`. From then on, blocks make two calls by themselves ([KIP-10](../kips/kip-10.md)), which `eth_getLogs` and receipts show like transactions.
+They exist on the public network since block 498 (December 29, 2026), and on others from an upgrade `"services": true` on. From then on, blocks make two calls by themselves ([KIP-10](../kips/kip-10.md)), which `eth_getLogs` and receipts show like transactions.
 
 | Address | Contract |
 |---|---|

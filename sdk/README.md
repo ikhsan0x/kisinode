@@ -12,7 +12,7 @@ Connects a website with the Kisinode wallet of its visitors. It has no dependenc
 </script>
 ```
 
-A second file knows the contracts that every network has. They exist only after the upgrade with services, which the public network gets on December 29, 2026, 13:20 UTC.
+A second file knows the contracts that every network has. The public network has them since December 29, 2026. Other networks need the upgrade with services first.
 
 ```js
 import { addresses, namesAbi, resolveName } from 'https://kisinode.kevincode.space/sdk/0.1/contracts.js';

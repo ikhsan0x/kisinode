@@ -2,7 +2,7 @@
 kip: 10
 title: Calls that every block makes by itself
 kind: Chain
-status: Last Call
+status: Final
 created: 2026-12-26
 requires: 5
 ---

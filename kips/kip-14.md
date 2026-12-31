@@ -2,7 +2,7 @@
 kip: 14
 title: Names that end in .kisi
 kind: Chain
-status: Last Call
+status: Final
 created: 2026-12-26
 requires: 5
 ---

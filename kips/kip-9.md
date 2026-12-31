@@ -2,7 +2,7 @@
 kip: 9
 title: What a validator runs on
 kind: Interface
-status: Last Call
+status: Final
 created: 2026-12-26
 ---
 

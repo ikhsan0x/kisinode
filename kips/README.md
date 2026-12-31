@@ -12,13 +12,13 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | [6](kip-6.md) | A price for new data, and larger blocks | Chain | Final |
 | [7](kip-7.md) | How websites talk to a wallet | Interface | Final |
 | [8](kip-8.md) | RPC methods for developers | Interface | Final |
-| [9](kip-9.md) | What a validator runs on | Interface | Last Call |
-| [10](kip-10.md) | Calls that every block makes by itself | Chain | Last Call |
-| [11](kip-11.md) | Random numbers on request | Chain | Last Call |
-| [12](kip-12.md) | Scheduled calls | Chain | Last Call |
-| [13](kip-13.md) | Payments to many, and CreateX | Chain | Last Call |
-| [14](kip-14.md) | Names that end in .kisi | Chain | Last Call |
+| [9](kip-9.md) | What a validator runs on | Interface | Final |
+| [10](kip-10.md) | Calls that every block makes by itself | Chain | Final |
+| [11](kip-11.md) | Random numbers on request | Chain | Final |
+| [12](kip-12.md) | Scheduled calls | Chain | Final |
+| [13](kip-13.md) | Payments to many, and CreateX | Chain | Final |
+| [14](kip-14.md) | Names that end in .kisi | Chain | Final |
 
-KIP-10 to KIP-14 start together at slot 67200 (December 29, 2026, 13:20 UTC), with one entry in `upgrades` of `web/static/network.json`.
+KIP-10 to KIP-14 started together at slot 67200 (December 29, 2026, 13:20 UTC), with one entry in `upgrades` of `web/static/network.json`. The first block with these rules is block 498.
 
 KIP-2 to KIP-6 started together at slot 35400 (December 27, 2026, 08:20 UTC), with one entry in `upgrades` of `web/static/network.json`. The first block with these rules is block 286.
