@@ -53,6 +53,10 @@ pub struct Running {
     pub p2p: String,
     /// The same for JSON-RPC.
     pub rpc: String,
+    /// The same for the dashboard, if it is started with a plain `--dashboard`.
+    pub dashboard: String,
+    /// What it printed until all addresses were there.
+    pub printed: Vec<String>,
 }
 
 impl Running {
@@ -86,13 +90,18 @@ impl Running {
         let mut addresses = BTreeMap::new();
         let wanted = [Some("API"), args.contains(&"--p2p").then_some("P2P")]
             .into_iter()
-            .chain([args.contains(&"--rpc").then_some("RPC")]);
+            .chain([args.contains(&"--rpc").then_some("RPC")])
+            .chain([args.contains(&"--dashboard").then_some("Dashboard")]);
         let wanted = wanted.flatten().count();
+        let mut printed = Vec::new();
         while addresses.len() < wanted {
             let line = lines.next().expect("the node stopped early").unwrap();
-            if let Some((name @ ("API" | "P2P" | "RPC"), address)) = line.split_once(": ") {
+            if let Some((name @ ("API" | "P2P" | "RPC" | "Dashboard"), address)) =
+                line.split_once(": ")
+            {
                 addresses.insert(name.to_owned(), address.to_owned());
             }
+            printed.push(line);
         }
         let mut address = |name| addresses.remove(name).unwrap_or_default();
         // Keep reading, or the node blocks once the pipe is full
@@ -102,6 +111,8 @@ impl Running {
             url: address("API"),
             p2p: address("P2P"),
             rpc: address("RPC"),
+            dashboard: address("Dashboard"),
+            printed,
         }
     }
 }

@@ -47,6 +47,7 @@
 		<a class="button line" href={here('/validator/run')}>
 			<Icon name="play" size={18} width={1.8} />{text.start}
 		</a>
+		<a class="server" href={t().runValidator.serverPath}>{t().runValidator.server}</a>
 	</Panel>
 {/if}
 
@@ -61,6 +62,15 @@
 
 	.text {
 		margin-top: 8px;
+		font-size: 14px;
+	}
+
+	.server {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 44px;
+		margin-top: 4px;
 		font-size: 14px;
 	}
 

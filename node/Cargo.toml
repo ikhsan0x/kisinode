@@ -24,15 +24,20 @@ kisi-core.workspace = true
 kisi-net.workspace = true
 rpassword = "7.5"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
-# Not used directly. Picks the cryptography behind `wss://`
+# Picks the cryptography behind `wss://`. The dashboard also takes SHA-256 from it
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
-# Only talks to a node over plain HTTP on the same machine, so no TLS
-ureq = { version = "3.6", default-features = false, features = ["json"] }
+# Plain HTTP to a node on this machine, and TLS for `dashboard connect`. No
+# provider of its own: it takes the one of rustls above, so no second one comes in
+ureq = { version = "3.6", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
 zeroize.workspace = true
+
+# How full the disk is, for the dashboard
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3.27"

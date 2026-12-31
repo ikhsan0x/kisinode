@@ -58,6 +58,12 @@ kisinode stake register validator.kisi 1000 --commission 5
 
 **Never run the same validator wallet on two machines.** They could vote against each other, which costs 5% of the stake. More in [STAKING.md](docs/STAKING.md).
 
+On a Linux server with systemd, one line installs the node as a service with a dashboard, step by step in [Run a validator on a server](https://kisinode.kevincode.space/run-validator) ([in Indonesian](https://kisinode.kevincode.space/id/run-validator)):
+
+```bash
+curl -fsSL https://kisinode.kevincode.space/install.sh | sudo sh
+```
+
 ### Smart contracts
 
 Leave `kisinode join` running, then in another terminal:

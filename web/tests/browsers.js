@@ -926,8 +926,39 @@ function answerRpc({ id, method, params }) {
 	return { jsonrpc: '2.0', id, result };
 }
 
+/** The tutorial for a validator on a server, linked from the landing page. */
+async function checkGuide(browser, site) {
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] });
+	const page = await context.newPage();
+	page.setDefaultTimeout(20_000);
+	page.on('pageerror', (error) => errors.push(`tutorial: ${error}`));
+	page.on('console', (message) => message.type() === 'error' && errors.push(`tutorial: ${message.text()}`));
+	const fits = async (what) => {
+		for (const width of [320, 390, 1280]) {
+			await page.setViewportSize({ width, height: 800 });
+			const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+			assert.ok(wide <= width, `${what} is ${wide} wide on a screen of ${width}`);
+		}
+	};
+	await page.goto(site);
+	await page.getByRole('link', { name: 'Run a validator on your own server' }).click();
+	await page.getByRole('heading', { level: 1, name: 'Run a validator on a server' }).waitFor();
+	await fits('the tutorial');
+	const install = 'curl -fsSL https://kisinode.kevincode.space/install.sh | sudo sh';
+	await page.getByRole('button', { name: `Copy: ${install}`, exact: true }).first().click();
+	await page.getByRole('button', { name: `Copied: ${install}`, exact: true }).waitFor();
+	assert.equal(await page.evaluate(() => navigator.clipboard.readText()), install);
+	await page.getByRole('link', { name: 'Bahasa Indonesia' }).click();
+	await page.waitForURL('**/id/run-validator*');
+	await page.getByRole('heading', { level: 1, name: 'Jalankan validator di server' }).waitFor();
+	assert.equal(await page.locator('html').getAttribute('lang'), 'id');
+	await fits('the Indonesian tutorial');
+	await context.close();
+}
+
 /** The first thing that strangers see: both languages, both themes, all widths. */
 async function checkLanding(browser, site) {
+	await checkGuide(browser, site);
 	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 	const page = await context.newPage();
 	page.setDefaultTimeout(20_000);

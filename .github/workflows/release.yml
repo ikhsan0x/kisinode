@@ -1,0 +1,109 @@
+name: Release
+
+# A tag such as v1.2.3 publishes the programs that web/static/install.sh downloads.
+# Afterwards, VERSION and the two hashes in that file are filled in by hand.
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    # The oldest glibc that the installer accepts, 2.35, so that the program runs
+    # on every system since then
+    container: ubuntu:22.04
+    steps:
+      - name: Tools to build with
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git
+      - uses: actions/checkout@v7
+      - name: The tag is the version of the program
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^$/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but the version in Cargo.toml is $version" >&2
+            exit 1
+          fi
+          if grep -q 'has not been built yet' dashboard/dist/index.html; then
+            echo "dashboard/dist holds no page. Build it and commit it first" >&2
+            exit 1
+          fi
+      # No cache: nothing that another run has made goes into a release
+      - name: Rust, at the version of rust-toolchain.toml
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+      - run: rustup toolchain install
+      - run: cargo build --locked --release -p kisinode
+      - name: Try it
+        run: |
+          test "$(target/release/kisinode --version)" = "kisinode ${GITHUB_REF_NAME#v}"
+          mkdir out
+          cp target/release/kisinode out/kisinode-linux-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kisinode-linux-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  attest:
+    needs: build
+    permissions:
+      # Signs where the files come from: `gh attestation verify FILE --repo ...`
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: out/kisinode-linux-*
+
+  release:
+    needs: attest
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum kisinode-linux-x86_64 kisinode-linux-aarch64 >SHA256SUMS
+          {
+            echo 'For web/static/install.sh:'
+            echo
+            echo '```'
+            echo "VERSION=${GITHUB_REF_NAME#v}"
+            echo "SHA256_X86_64=$(sed -n '1s/ .*//p' SHA256SUMS)"
+            echo "SHA256_AARCH64=$(sed -n '2s/ .*//p' SHA256SUMS)"
+            echo '```'
+          } >../notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file ../notes.md kisinode-linux-x86_64 kisinode-linux-aarch64 SHA256SUMS

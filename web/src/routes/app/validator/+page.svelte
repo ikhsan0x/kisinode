@@ -58,6 +58,12 @@
 					value={isRunning(status.validator) ? t().runValidator.votes : undefined}
 					href={here('/validator/run')}
 				/>
+				<Row
+					icon="node"
+					label={t().runValidator.server}
+					note={t().runValidator.serverNote}
+					href={t().runValidator.serverPath}
+				/>
 			</Group>
 		{/if}
 		<Tiles

@@ -5,6 +5,7 @@
 //! disk, clock, randomness and network.
 
 pub mod api;
+pub mod dashboard;
 mod messages;
 pub mod network;
 pub mod rpc;

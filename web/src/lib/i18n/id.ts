@@ -589,6 +589,9 @@ export const id = {
 		]
 	},
 	runValidator: {
+		server: 'Di server Anda sendiri',
+		serverNote: 'Cara memasangnya, dengan satu perintah',
+		serverPath: '/id/run-validator',
 		title: 'Jalankan validator',
 		intro: 'Browser ini bisa ikut menentukan blok mana yang final, dan mendapat reward untuk itu.',
 		stake: 'Stake sendiri',

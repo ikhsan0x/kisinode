@@ -5,8 +5,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use kisi_chain::{Checkpoint, genesis_file, trusted_slots};
-use kisi_core::{Address, ChainSpec, Genesis, Rules, crypto::tagged_hash};
-use kisinode::{Explain, Node, SharedNode, Store, api, network, random, rpc, unix_time};
+use kisi_core::{Address, ChainSpec, Genesis, Rules, crypto::tagged_hash, wallet::Account};
+use kisinode::{Explain, Node, SharedNode, Store, api, dashboard, network, random, rpc, unix_time};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -139,6 +139,7 @@ pub fn join(
     rpc: Option<SocketAddr>,
     mut network: network::Config,
     start: Start,
+    dashboard: Option<SocketAddr>,
 ) -> Result<()> {
     let public = public_network()?;
     let genesis = genesis_file::parse(public.genesis.get())?;
@@ -160,7 +161,7 @@ pub fn join(
     if network.peers.is_empty() {
         network.peers = public.nodes;
     }
-    run(dir, wallet, listen, rpc, network, start)
+    run(dir, wallet, listen, rpc, network, start, dashboard)
 }
 
 fn read_genesis(path: &Path) -> Result<Genesis> {
@@ -201,14 +202,27 @@ pub fn run(
     rpc: Option<SocketAddr>,
     network: network::Config,
     start: Start,
+    dashboard: Option<SocketAddr>,
 ) -> Result<()> {
-    let key = wallet.map(wallet::open).transpose()?.map(|a| a.into_key());
+    let phrase = wallet.map(wallet::open_phrase).transpose()?;
+    let account = || phrase.as_ref().map(|phrase| Account::new(phrase, 0, 0));
+    let key = account().map(Account::into_key);
+    // The dashboard signs with a copy of its own
+    let dashboard = dashboard.map(|address| (address, account()));
+    drop(phrase);
     let mut node = open(dir)?;
     println!("Newest block: {}", node.tip().height);
     prepare(&mut node, start)?;
     let total = node.validators().keys().len();
     if let Some(key) = key {
         node.vote_with(key, random())?;
+        if dashboard::wants_to_stop(dir) {
+            node.leave();
+            println!(
+                "This validator was told to stop, so it does not check in anymore. \
+                 Start it again in the dashboard."
+            );
+        }
         if node.is_validator() {
             println!("This node is one of {total} validators.");
         } else {
@@ -218,7 +232,8 @@ pub fn run(
     } else {
         println!("Without the wallet of a validator, this node only follows {total} validators.");
     }
-    tokio::runtime::Runtime::new()?.block_on(serve(node, listen, rpc, network))
+    let dashboard = dashboard.map(|(address, account)| (dir.to_owned(), account, address));
+    tokio::runtime::Runtime::new()?.block_on(serve(node, listen, rpc, network, dashboard))
 }
 
 /// Tells the node which chain is the right one.
@@ -274,6 +289,7 @@ async fn serve(
     listen: SocketAddr,
     public: Option<SocketAddr>,
     network: network::Config,
+    dashboard: Option<(PathBuf, Option<Account>, SocketAddr)>,
 ) -> Result<()> {
     let node = SharedNode::new(node);
     let bind = async |address: SocketAddr| {
@@ -293,6 +309,10 @@ async fn serve(
         }
         None => None,
     };
+    // A task of its own, so that no failure of it reaches the node
+    if let Some((dir, account, address)) = dashboard {
+        tokio::spawn(dashboard::serve(node.clone(), dir, account, address));
+    }
     let (shared, proxy_header) = (node.clone(), network.proxy_header.clone());
     let public = async {
         match public {

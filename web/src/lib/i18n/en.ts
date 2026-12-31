@@ -592,6 +592,9 @@ export const en: Messages = {
 		]
 	},
 	runValidator: {
+		server: 'On a server of your own',
+		serverNote: 'How to set one up, with one command',
+		serverPath: '/run-validator',
 		title: 'Run a validator',
 		intro: 'This browser can help to decide which blocks become final, and earn rewards for it.',
 		stake: 'Own stake',

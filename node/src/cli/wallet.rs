@@ -26,6 +26,8 @@ use super::contract;
 /// For scripts. Other programs of the same user can read it, so people should
 /// type the password instead.
 const PASSWORD_VARIABLE: &str = "KISINODE_PASSWORD";
+/// For services: the path of a file with the password, which only they can read.
+const PASSWORD_FILE_VARIABLE: &str = "KISINODE_PASSWORD_FILE";
 
 /// How long `send` waits for the transaction to be included.
 const WAIT: Duration = Duration::from_secs(60);
@@ -129,7 +131,7 @@ fn restore(file: &Path) -> Result<()> {
 fn save(file: &Path, phrase: &SeedPhrase) -> Result<()> {
     // Checked first, so that nobody types a password for nothing
     ensure!(!file.exists(), "{} exists already", file.display());
-    let password = match password_from_environment() {
+    let password = match password_from_environment()? {
         Some(password) => password,
         None => {
             let first = prompt("New password: ")?;
@@ -169,15 +171,27 @@ pub fn open(file: &Path) -> Result<Account> {
 pub fn open_phrase(file: &Path) -> Result<SeedPhrase> {
     let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let vault = Vault::decode(&bytes).map_err(explain_vault)?;
-    let password = match password_from_environment() {
+    let password = match password_from_environment()? {
         Some(password) => password,
         None => prompt(&format!("Password {}: ", file.display()))?,
     };
     vault.open(&password).map_err(explain_vault)
 }
 
-fn password_from_environment() -> Option<Zeroizing<String>> {
-    std::env::var(PASSWORD_VARIABLE).ok().map(Zeroizing::new)
+fn password_from_environment() -> Result<Option<Zeroizing<String>>> {
+    if let Ok(password) = std::env::var(PASSWORD_VARIABLE) {
+        return Ok(Some(Zeroizing::new(password)));
+    }
+    let Some(path) = std::env::var_os(PASSWORD_FILE_VARIABLE).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("cannot read the password in {}", path.display()))?;
+    let text = Zeroizing::new(text);
+    // Editors and `echo` end the file with a new line, which is not meant
+    let line = text.strip_suffix('\n').unwrap_or(&text);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    Ok(Some(Zeroizing::new(line.to_owned())))
 }
 
 fn prompt(text: &str) -> Result<Zeroizing<String>> {

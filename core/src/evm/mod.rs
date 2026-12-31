@@ -540,6 +540,18 @@ where
     }
 }
 
+/// Checks a signature of P-256 over `hash`, as the precompile at 0x100 does. Only
+/// for what comes from elsewhere, such as passkeys: nothing of Kisinode is signed
+/// with it, and nothing may be, see `.cargo/audit.toml`. `signature` is r then s,
+/// `point` is x then y.
+pub fn verify_p256(hash: &Hash, signature: &[u8; 64], point: &[u8; 64]) -> bool {
+    let mut input = [0; 160];
+    input[..32].copy_from_slice(hash);
+    input[32..96].copy_from_slice(signature);
+    input[96..].copy_from_slice(point);
+    revm::precompile::secp256r1::verify_impl(&input)
+}
+
 /// Keccak-256, the hash function that contracts and their tools use.
 pub fn keccak(bytes: &[u8]) -> Hash {
     keccak256(bytes).0

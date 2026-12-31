@@ -6,6 +6,7 @@
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import Page from '#lib/ui/Page.svelte';
+	import Row from '#lib/ui/Row.svelte';
 	import RunValidator from '#lib/ui/RunValidator.svelte';
 	import UptimeFacts from '#lib/ui/UptimeFacts.svelte';
 	import { uptimes } from '#lib/uptimes.svelte.ts';
@@ -30,6 +31,7 @@
 				<ul>
 					{#each t().runValidator.how as line (line)}<li>{line}</li>{/each}
 				</ul>
+				<Row label={t().runValidator.server} note={t().runValidator.serverNote} href={t().runValidator.serverPath} />
 			</Panel>
 		</div>
 	</div>

@@ -1,5 +1,7 @@
 mod bench;
+mod cloudflare;
 mod contract;
+mod dashboard;
 mod export;
 mod serve;
 mod speed;
@@ -61,6 +63,9 @@ enum Command {
     /// Measure this computer: how long it needs to check full blocks. Tells whether it
     /// is fast enough for a validator.
     Speed(speed::Options),
+    /// Login code and public name of the dashboard, see `run --dashboard`.
+    #[command(subcommand)]
+    Dashboard(dashboard::Command),
     /// Deploy, call and read smart contracts.
     #[command(subcommand)]
     Contract(contract::Command),
@@ -107,6 +112,15 @@ struct NetworkOptions {
     /// older blocks.
     #[arg(long)]
     snapshot: bool,
+    /// Serve a page to watch and manage the validator, by default at 127.0.0.1:5476.
+    /// Only addresses of this machine are allowed.
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        num_args = 0..=1,
+        default_missing_value = "127.0.0.1:5476"
+    )]
+    dashboard: Option<SocketAddr>,
 }
 
 impl NetworkOptions {
@@ -118,6 +132,13 @@ impl NetworkOptions {
     }
 
     fn config(self) -> Result<network::Config> {
+        // Anybody who can reach it can try codes, and it speaks plain HTTP
+        ensure!(
+            self.dashboard
+                .is_none_or(|address| address.ip().is_loopback()),
+            "--dashboard only takes an address of this machine, such as 127.0.0.1:5476. \
+             To reach it from elsewhere, use an SSH tunnel or a proxy on this machine"
+        );
         ensure!(
             self.behind_proxy.is_none() || self.p2p.is_some() || self.rpc.is_some(),
             "--behind-proxy is only useful together with --p2p or --rpc"
@@ -139,8 +160,9 @@ pub fn run(cli: Cli) -> Result<()> {
             network,
         } => {
             let (listen, rpc, start) = (network.listen, network.rpc, network.start());
-            let wallet = wallet.as_deref();
-            serve::run(&dir, wallet, listen, rpc, network.config()?, start)
+            let (wallet, dashboard) = (wallet.as_deref(), network.dashboard);
+            let config = network.config()?;
+            serve::run(&dir, wallet, listen, rpc, config, start, dashboard)
         }
         Command::Join {
             dir,
@@ -148,13 +170,15 @@ pub fn run(cli: Cli) -> Result<()> {
             network,
         } => {
             let (listen, rpc, start) = (network.listen, network.rpc, network.start());
-            let wallet = wallet.as_deref();
-            serve::join(&dir, wallet, listen, rpc, network.config()?, start)
+            let (wallet, dashboard) = (wallet.as_deref(), network.dashboard);
+            let config = network.config()?;
+            serve::join(&dir, wallet, listen, rpc, config, start, dashboard)
         }
         Command::Export { dir } => export::run(&dir),
         Command::Bench(options) => bench::run(&options),
         Command::Speed(options) => speed::run(&options),
         Command::Contract(command) => contract::run(command),
+        Command::Dashboard(command) => dashboard::run(command),
         Command::Stake(command) => stake::run(command),
         Command::Wallet(command) => wallet::run(command),
     }

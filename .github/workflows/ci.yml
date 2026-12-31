@@ -70,6 +70,9 @@ jobs:
         working-directory: web
       - run: bun run build
         working-directory: web
+      # Its result is committed, so that the node can be built without Bun
+      - run: bun install --frozen-lockfile && bun run check && bun run test && bun run build && git diff --exit-code dist
+        working-directory: dashboard
 
   browser-check:
     runs-on: ubuntu-latest
@@ -121,6 +124,8 @@ jobs:
         working-directory: contracts
       - name: Browsers, four validators and the signaling room
         run: bun web/tests/browsers.js target/release/kisinode
+      - name: The dashboard of a validator
+        run: NODE_PATH=web/node_modules bun dashboard/browser.js target/release/kisinode
 
   # Ready to download, for people without Rust
   programs:
@@ -141,6 +146,23 @@ jobs:
             target/release/kisinode
             target/release/kisinode.exe
           if-no-files-found: error
+
+  # web/static/install.sh on real servers with systemd, also the oldest ones it takes
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --release -p kisinode
+      - if: matrix.os == 'ubuntu-24.04'
+        run: shellcheck web/static/install.sh deploy/test-install.sh
+      # Installs, updates and removes a validator on this throwaway machine
+      - run: sudo env KISINODE_TEST=1 sh deploy/test-install.sh target/release/kisinode
 
   android-bench:
     runs-on: ubuntu-latest

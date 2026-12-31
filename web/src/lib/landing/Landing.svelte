@@ -121,6 +121,7 @@
 				<div>
 					{@render head(texts.staking.title, texts.staking.text)}
 					{@render points(texts.staking.points)}
+					<p class="more"><a href={texts.staking.serverPath}>{texts.staking.server}</a></p>
 				</div>
 				<Supply {texts} {language} />
 			</div>
@@ -303,40 +304,6 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 12px;
-	}
-
-	:global(.landing .press) {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		min-height: 52px;
-		padding: 0 22px;
-		border-radius: 12px;
-		background: var(--fill);
-		color: var(--on-fill);
-		font-size: 17px;
-		font-weight: 600;
-		text-decoration: none;
-		transition: transform 0.16s ease-out;
-	}
-
-	:global(.landing .press:active) {
-		transform: scale(0.97);
-	}
-
-	:global(.landing .press:disabled) {
-		opacity: 0.7;
-	}
-
-	:global(.landing .press.small) {
-		min-height: 44px;
-		padding: 0 16px;
-		font-size: 15px;
-	}
-
-	:global(.landing .press.quiet) {
-		background: var(--cell);
-		color: var(--text);
 	}
 
 	.note {

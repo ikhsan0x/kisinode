@@ -1,12 +1,17 @@
 <script lang="ts">
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { here } from '#lib/view.ts';
+	import Group from '#lib/ui/Group.svelte';
 	import Page from '#lib/ui/Page.svelte';
+	import Row from '#lib/ui/Row.svelte';
 	import RunValidator from '#lib/ui/RunValidator.svelte';
 </script>
 
 <Page title={t().runValidator.title} back={here('/validator')} tab="explore">
 	<RunValidator />
+	<Group>
+		<Row label={t().runValidator.server} note={t().runValidator.serverNote} href={t().runValidator.serverPath} />
+	</Group>
 	<section class="card stack">
 		<h2>{t().validator.howTitle}</h2>
 		<ul class="stack">

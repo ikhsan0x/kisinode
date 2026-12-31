@@ -1,0 +1,182 @@
+@import '../../web/src/colors.css';
+
+/* Only Latin, because the whole page is one file */
+@font-face {
+	font-family: 'Atkinson';
+	font-weight: 200 800;
+	src: url('@fontsource-variable/atkinson-hyperlegible-next/files/atkinson-hyperlegible-next-latin-wght-normal.woff2')
+		format('woff2-variations');
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+:root {
+	font-family: 'Atkinson', system-ui, sans-serif;
+	font-size: 16px;
+	line-height: 1.45;
+	background: var(--ground);
+	color: var(--text);
+	-webkit-text-size-adjust: 100%;
+}
+
+body,
+h1,
+h2,
+p,
+ul,
+ol,
+dl,
+dd {
+	margin: 0;
+	padding: 0;
+}
+
+ul,
+ol {
+	list-style: none;
+}
+
+p {
+	max-width: 62ch;
+	text-wrap: pretty;
+}
+
+h2 {
+	font-size: 18px;
+	font-weight: 650;
+}
+
+button,
+input,
+select {
+	font: inherit;
+	color: inherit;
+}
+
+button {
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+:focus-visible {
+	outline: 2px solid var(--text);
+	outline-offset: 2px;
+}
+
+a {
+	color: var(--accent);
+}
+
+code {
+	font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+	font-size: 14px;
+}
+
+dd,
+.numeric {
+	font-variant-numeric: tabular-nums;
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.small {
+	font-size: 14px;
+}
+
+.bad {
+	color: var(--red);
+}
+
+.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 9px;
+	min-height: 46px;
+	padding: 0 20px;
+	border-radius: 10px;
+	background: var(--fill);
+	color: var(--on-fill);
+	font-weight: 650;
+	line-height: 1.2;
+	text-decoration: none;
+}
+
+.button.quiet {
+	background: var(--cell);
+	color: var(--text);
+}
+
+.button:disabled {
+	background: var(--line);
+	color: var(--muted);
+	cursor: not-allowed;
+}
+
+.field {
+	width: 100%;
+	min-height: 48px;
+	padding: 0 14px;
+	border: 1px solid var(--edge);
+	border-radius: 10px;
+	background: var(--panel);
+}
+
+.panel {
+	min-width: 0;
+	padding: 22px 24px;
+	border-radius: 14px;
+	background: var(--panel);
+	box-shadow: inset 0 0 0 1px var(--rim);
+}
+
+.columns {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 16px;
+}
+
+.facts {
+	margin: 8px 0;
+}
+
+.facts div {
+	display: flex;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 8px 0;
+}
+
+.facts dt {
+	color: var(--muted);
+}
+
+.facts dd {
+	text-align: right;
+	font-weight: 600;
+}
+
+@media (max-width: 1100px) {
+	.columns {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+@media (max-width: 880px) {
+	.panel {
+		padding: 18px 16px;
+	}
+
+	.columns {
+		gap: 12px;
+	}
+}

@@ -84,7 +84,9 @@ const en = {
 			'Delegate in the wallet. Your KISI stay yours.',
 			'Up to 16 validators, elected every hour by their stake.',
 			'A validator that votes twice loses 5%.'
-		]
+		],
+		server: 'Run a validator on your own server',
+		serverPath: '/run-validator'
 	},
 	contracts: {
 		title: 'Solidity, as you know it',
@@ -212,7 +214,9 @@ const id: LandingTexts = {
 			'Titipkan lewat wallet. KISI-nya tetap milik Anda.',
 			'Paling banyak 16 validator, dipilih setiap jam menurut stake.',
 			'Validator yang memberi dua suara kehilangan 5%.'
-		]
+		],
+		server: 'Jalankan validator di server Anda sendiri',
+		serverPath: '/id/run-validator'
 	},
 	contracts: {
 		title: 'Solidity seperti biasa',

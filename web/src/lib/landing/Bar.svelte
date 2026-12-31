@@ -5,14 +5,26 @@
 	import { landing, type LandingTexts } from './texts.ts';
 	import { wallet } from './wallet.svelte.ts';
 
-	/** The header, and the way back to the top. */
-	let { texts, language }: { texts: LandingTexts; language: SettingsLanguage } = $props();
+	/** The header, and the way back to the top. Other pages than the landing page give their
+	 * address in both languages, and where the logo leads. They have no links to sections. */
+	interface Props {
+		texts: Pick<LandingTexts, 'language' | 'theme' | 'toTop' | 'open' | 'menu'> & {
+			nav?: LandingTexts['nav'];
+		};
+		language: SettingsLanguage;
+		pages?: Record<SettingsLanguage, string>;
+		home?: string;
+	}
 
-	const links = $derived(
-		(['how', 'quantum', 'staking', 'contracts', 'questions'] as const).map(
-			(id) => [`#${id}`, texts.nav[id]] as const
-		)
-	);
+	let { texts, language, pages, home }: Props = $props();
+
+	const links = $derived.by(() => {
+		const { nav } = texts;
+		if (!nav) return [];
+		return (['how', 'quantum', 'staking', 'contracts', 'questions'] as const).map(
+			(id) => [`#${id}`, nav[id]] as const
+		);
+	});
 
 	let scrolled = $state(0);
 	/** From 0 to 1, for the ring around the button. */
@@ -76,7 +88,7 @@
 	<span class="languages" role="group" aria-label={texts.language}>
 		{#each ['en', 'id'] as const as choice (choice)}
 			<a
-				href={landing[choice].path}
+				href={pages ? pages[choice] : landing[choice].path}
 				hreflang={choice}
 				lang={choice}
 				aria-label={choice === 'en' ? 'English' : 'Bahasa Indonesia'}
@@ -90,7 +102,7 @@
 
 <header class={{ stuck: scrolled > 16 }}>
 	<div>
-		<a class="brand" href="#top" onclick={toTop}>
+		<a class="brand" href={home ?? '#top'} onclick={home ? undefined : toTop}>
 			<img src={logo} alt="" width="32" height="32" />Kisinode
 		</a>
 		<nav>
@@ -127,6 +139,41 @@
 </a>
 
 <style>
+	/* Also for the buttons of the page below */
+	:global(.landing .press) {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 52px;
+		padding: 0 22px;
+		border-radius: 12px;
+		background: var(--fill);
+		color: var(--on-fill);
+		font-size: 17px;
+		font-weight: 600;
+		text-decoration: none;
+		transition: transform 0.16s ease-out;
+	}
+
+	:global(.landing .press:active) {
+		transform: scale(0.97);
+	}
+
+	:global(.landing .press:disabled) {
+		opacity: 0.7;
+	}
+
+	:global(.landing .press.small) {
+		min-height: 44px;
+		padding: 0 16px;
+		font-size: 15px;
+	}
+
+	:global(.landing .press.quiet) {
+		background: var(--cell);
+		color: var(--text);
+	}
+
 	header {
 		position: fixed;
 		z-index: 10;
@@ -189,6 +236,10 @@
 
 	nav + .languages {
 		margin-left: 0;
+	}
+
+	nav:empty + .languages {
+		margin-left: auto;
 	}
 
 	.languages a {
