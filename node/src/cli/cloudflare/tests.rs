@@ -941,6 +941,8 @@ fn the_link_fills_in_the_permissions() {
     }
 }
 
+/// Windows writes paths with backslashes, and has no systemd to read them.
+#[cfg(unix)]
 #[test]
 fn the_unit_keeps_the_token_off_the_command_line() {
     let text = unit_text(&Paths::default());
