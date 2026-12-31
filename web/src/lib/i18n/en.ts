@@ -776,6 +776,8 @@ export const en: Messages = {
 	help: {
 		title: 'Help',
 		frequent: 'Common questions',
+		docs: 'Documentation',
+		docsNote: 'Guides, and how everything works',
 		questions: [
 			['What do the hexagons mean?', 'One hexagon is one slot, which is 6 seconds of the network. Filled means that there is a block, violet that the block holds a transaction of yours, and dim that nothing happened at that time.'],
 			['When is my transfer recorded?', 'Usually within 2 to 10 seconds, and it cannot be undone from then on. If you close the tab before that, it continues when you open Kisinode again.'],

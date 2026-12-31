@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { docsPath } from '#lib/docs/paths.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { settings } from '#lib/settings.svelte.ts';
 	import { REPOSITORY } from '#lib/source.ts';
 	import { here } from '#lib/view.ts';
 	import Disclosure from '#lib/ui/Disclosure.svelte';
@@ -18,6 +20,13 @@
 		{/each}
 	</Group>
 	<Group>
+		<Row
+			icon="file"
+			label={t().help.docs}
+			note={t().help.docsNote}
+			href={docsPath(settings.language)}
+			newTab
+		/>
 		<Row
 			icon="bug"
 			label={t().help.report}

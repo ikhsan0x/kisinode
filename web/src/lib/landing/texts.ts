@@ -15,7 +15,7 @@ const en = {
 	again: 'Play again',
 	copy: 'Copy',
 	copied: 'Copied',
-	nav: { how: 'How it works', quantum: 'Post-quantum', staking: 'Staking', contracts: 'Contracts', questions: 'Questions' },
+	nav: { how: 'How it works', quantum: 'Post-quantum', staking: 'Staking', contracts: 'Contracts', questions: 'Questions', docs: 'Docs' },
 	hero: {
 		title: 'Post-quantum blockchain in your hand',
 		text: 'Open a page, and your browser becomes a node that checks every block itself.',
@@ -145,7 +145,7 @@ const id: LandingTexts = {
 	again: 'Putar lagi',
 	copy: 'Salin',
 	copied: 'Tersalin',
-	nav: { how: 'Cara kerja', quantum: 'Post-quantum', staking: 'Staking', contracts: 'Kontrak', questions: 'Tanya jawab' },
+	nav: { how: 'Cara kerja', quantum: 'Post-quantum', staking: 'Staking', contracts: 'Kontrak', questions: 'Tanya jawab', docs: 'Dokumen' },
 	hero: {
 		title: 'Blockchain post-quantum di tangan Anda',
 		text: 'Buka satu halaman, dan browser Anda menjadi node yang memeriksa setiap blok sendiri.',

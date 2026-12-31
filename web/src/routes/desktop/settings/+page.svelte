@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { docsPath } from '#lib/docs/paths.ts';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { app } from '#lib/app.svelte.ts';
@@ -127,6 +128,9 @@
 			<Panel title={text.about}>
 				<Facts>
 					<Fact label={text.version}><span class="mono">{commit.slice(0, 8)}</span></Fact>
+					<Fact label={t().help.docs}>
+						<a href={docsPath(settings.language)} target="_blank" rel="noreferrer">{t().help.docsNote}</a>
+					</Fact>
 					<Fact label={t().about.source}>
 						<a href={SOURCE} target="_blank" rel="noreferrer">GitHub</a>
 					</Fact>

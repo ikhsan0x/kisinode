@@ -4,6 +4,8 @@
 
 **Post-quantum blockchain in your hand**
 
+[Documentation](https://kisinode.kevincode.space/docs) ([in Indonesian](https://kisinode.kevincode.space/id/docs))
+
 Kisinode (KISI) is a post-quantum blockchain for education, with nodes that run in browsers and on phones. It is not an investment.
 
 **Status:** The public test network runs at [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app) with four validators. More than two thirds of the votes accept every block before it is recorded, so transactions are final at once. Browsers are nodes that connect to each other directly, and send coins with a wallet of their own. Anybody can deploy Solidity contracts from the website, create ERC-20 tokens without writing code, delegate stake, or become a validator. There is no Android app yet.

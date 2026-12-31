@@ -10,12 +10,14 @@
 		value?: string;
 		href?: string;
 		onclick?: () => void;
+		/** For links that would otherwise leave the wallet, and stop its node. */
+		newTab?: boolean;
 		/** Replaces the value and the arrow. */
 		end?: Snippet;
 	}
 
-	let { label, icon, note, value, href, onclick, end }: Props = $props();
-	const external = $derived(href?.startsWith('http'));
+	let { label, icon, note, value, href, onclick, newTab, end }: Props = $props();
+	const external = $derived(newTab || href?.startsWith('http'));
 </script>
 
 {#snippet content()}

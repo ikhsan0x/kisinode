@@ -138,6 +138,7 @@ const en = {
 	footer: {
 		home: 'Kisinode home',
 		staking: 'All rules of staking',
+		docs: 'Documentation',
 		faucet: 'Faucet',
 		code: 'Source code'
 	}
@@ -278,6 +279,7 @@ const id: typeof en = {
 	footer: {
 		home: 'Beranda Kisinode',
 		staking: 'Semua aturan staking',
+		docs: 'Dokumentasi',
 		faucet: 'Faucet',
 		code: 'Kode sumber'
 	}

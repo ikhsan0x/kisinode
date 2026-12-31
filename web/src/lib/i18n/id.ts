@@ -773,6 +773,8 @@ export const id = {
 	help: {
 		title: 'Bantuan',
 		frequent: 'Sering ditanyakan',
+		docs: 'Dokumentasi',
+		docsNote: 'Panduan, dan cara kerja semuanya',
 		questions: [
 			['Apa arti warna heksagon?', 'Satu heksagon adalah satu slot, yaitu 6 detik di jaringan. Terisi berarti ada blok, ungu berarti blok itu memuat transaksi Anda, dan redup berarti tidak ada transaksi pada saat itu.'],
 			['Kapan kiriman saya tercatat?', 'Biasanya dalam 2 sampai 10 detik, dan sejak itu tidak bisa dibatalkan. Kalau Anda menutup tab sebelum itu, kirimannya dilanjutkan saat Kisinode dibuka lagi.'],

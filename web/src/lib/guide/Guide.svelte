@@ -5,6 +5,7 @@
 	import Bar from '../landing/Bar.svelte';
 	import { wallet } from '../landing/wallet.svelte.ts';
 	import { settings, type SettingsLanguage } from '../settings.svelte.ts';
+	import { docsPath } from '../docs/paths.ts';
 	import { SOURCE } from '../source.ts';
 	import Command from './Command.svelte';
 	import { guide } from './texts.ts';
@@ -218,7 +219,8 @@
 		<img src={logo} alt="" width="56" height="56" loading="lazy" />
 		<ul>
 			<li><a href={texts.home}>{texts.footer.home}</a></li>
-			<li><a href="{SOURCE}/docs/STAKING.md">{texts.footer.staking}</a></li>
+			<li><a href={docsPath(language, 'spec/staking')}>{texts.footer.staking}</a></li>
+			<li><a href={docsPath(language)}>{texts.footer.docs}</a></li>
 			<li><a href="{FAUCET}?l={language}">{texts.footer.faucet}</a></li>
 			<li><a href={SOURCE}>{texts.footer.code}</a></li>
 		</ul>

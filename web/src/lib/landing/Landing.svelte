@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { docsPath } from '#lib/docs/paths.ts';
 	import { SOURCE } from '#lib/source.ts';
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
@@ -131,7 +132,7 @@
 			<div class="wrap">
 				{@render head(texts.contracts.title, texts.contracts.text)}
 				<Contract {texts} {language} />
-				<p class="more"><a href="{SOURCE}/docs/CONTRACTS.md">{texts.contracts.guide}</a></p>
+				<p class="more"><a href={docsPath(language, 'spec/contracts')}>{texts.contracts.guide}</a></p>
 			</div>
 		</section>
 
@@ -187,7 +188,7 @@
 			<a class="press" href={wallet.href}>{texts.open}</a>
 			<ul>
 				<li><a href={SOURCE}>{texts.end.code}</a></li>
-				<li><a href="{SOURCE}/docs">{texts.end.docs}</a></li>
+				<li><a href={docsPath(language)}>{texts.end.docs}</a></li>
 				<li><a href={targets[1]}>{texts.end.faucet}</a></li>
 				<li><a href={resolve('/bench')}>{texts.end.speed}</a></li>
 			</ul>

@@ -4,7 +4,8 @@
 	import { formatAmount, formatCost, formatInteger } from '#lib/format.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { randomRequest, randomState, type RandomRequest } from '#lib/services.ts';
-	import { CONTRACTS_GUIDE } from '#lib/source.ts';
+	import { docsPath } from '#lib/docs/paths.ts';
+	import { settings } from '#lib/settings.svelte.ts';
 	import AddressLink from '#lib/ui/AddressLink.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Facts from '../Facts.svelte';
@@ -71,7 +72,7 @@ contract Draw is KisiVrfConsumer {
 	</Panel>
 	<Panel title={text.sample} flex="2 1 420px">
 		{#snippet aside()}
-			<a class="link" href={CONTRACTS_GUIDE} target="_blank" rel="noreferrer">{text.guide}</a>
+			<a class="link" href="{docsPath(settings.language, 'spec/contracts')}#contracts-that-every-network-has" target="_blank" rel="noreferrer">{text.guide}</a>
 		{/snippet}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex (scrolls with the keys) -->
 		<div class="scroller" role="region" aria-label={text.sample} tabindex="0">

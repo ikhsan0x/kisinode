@@ -13,7 +13,8 @@
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { rpc } from '#lib/rpc.ts';
-	import { KIPS } from '#lib/source.ts';
+	import { docsPath } from '#lib/docs/paths.ts';
+	import { settings } from '#lib/settings.svelte.ts';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Facts from '../Facts.svelte';
 	import Panel from '../Panel.svelte';
@@ -51,7 +52,7 @@
 		].filter((part) => part !== false && part !== null);
 </script>
 
-{#snippet aside()}<a class="link" href={KIPS} target="_blank" rel="noreferrer">KIPs</a>{/snippet}
+{#snippet aside()}<a class="link" href={docsPath(settings.language, 'kips')} target="_blank" rel="noreferrer">KIPs</a>{/snippet}
 
 <Panel title={text.rules} {aside} {flex}>
 	{#if rules}

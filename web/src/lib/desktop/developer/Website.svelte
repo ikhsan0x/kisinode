@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { app } from '#lib/app.svelte.ts';
-	import { GUIDE } from '#lib/source.ts';
+	import { docsPath } from '#lib/docs/paths.ts';
+	import { settings } from '#lib/settings.svelte.ts';
 	import Panel from '../Panel.svelte';
 	import * as texts from '../texts/developer.ts';
 	import { pick } from '../texts/index.ts';
@@ -12,7 +13,7 @@
 </script>
 
 <Panel title={text.website} flex="2 1 340px">
-	{#snippet aside()}<a class="link" href={GUIDE} target="_blank" rel="noreferrer">{text.guide}</a>{/snippet}
+	{#snippet aside()}<a class="link" href={docsPath(settings.language, 'spec/dapps')} target="_blank" rel="noreferrer">{text.guide}</a>{/snippet}
 	{#await app.call('readAddress', app.address) then { hex }}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex (scrolls with the keys) -->
 		<div class="scroller" role="region" aria-label={text.website} tabindex="0">

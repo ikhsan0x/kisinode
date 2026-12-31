@@ -1,12 +1,16 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { afterNavigate } from '$app/navigation';
 	import logo from '../assets/logo.svg';
+	import { docsPath } from '../docs/paths.ts';
 	import { settings, type SettingsLanguage } from '../settings.svelte.ts';
 	import { wantsCalm } from './motion.ts';
 	import { landing, type LandingTexts } from './texts.ts';
 	import { wallet } from './wallet.svelte.ts';
 
 	/** The header, and the way back to the top. Other pages than the landing page give their
-	 * address in both languages, and where the logo leads. They have no links to sections. */
+	 * address in both languages, and where the logo leads. They have no links to sections.
+	 * `tools` adds buttons, and `drawer` replaces what the menu of small screens shows. */
 	interface Props {
 		texts: Pick<LandingTexts, 'language' | 'theme' | 'toTop' | 'open' | 'menu'> & {
 			nav?: LandingTexts['nav'];
@@ -14,22 +18,29 @@
 		language: SettingsLanguage;
 		pages?: Record<SettingsLanguage, string>;
 		home?: string;
+		tools?: Snippet;
+		drawer?: Snippet;
 	}
 
-	let { texts, language, pages, home }: Props = $props();
+	let { texts, language, pages, home, tools, drawer }: Props = $props();
 
 	const links = $derived.by(() => {
 		const { nav } = texts;
 		if (!nav) return [];
-		return (['how', 'quantum', 'staking', 'contracts', 'questions'] as const).map(
+		const sections = (['how', 'quantum', 'staking', 'contracts', 'questions'] as const).map(
 			(id) => [`#${id}`, nav[id]] as const
 		);
+		return [...sections, [docsPath(language), nav.docs] as const];
 	});
 
 	let scrolled = $state(0);
 	/** From 0 to 1, for the ring around the button. */
 	let progress = $state(0);
 	let menu = $state<HTMLDetailsElement>();
+
+	afterNavigate(() => {
+		if (menu) menu.open = false;
+	});
 
 	function follow() {
 		scrolled = scrollY;
@@ -100,7 +111,7 @@
 	</span>
 {/snippet}
 
-<header class={{ stuck: scrolled > 16 }}>
+<header class={{ stuck: scrolled > 16, many: links.length > 0 }}>
 	<div>
 		<a class="brand" href={home ?? '#top'} onclick={home ? undefined : toTop}>
 			<img src={logo} alt="" width="32" height="32" />Kisinode
@@ -109,6 +120,7 @@
 			{#each links as [href, label] (href)}<a {href}>{label}</a>{/each}
 		</nav>
 		{@render languages()}
+		{@render tools?.()}
 		<button type="button" class="round" aria-label={texts.theme} onclick={switchTheme}>
 			<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
 				<path class="sun" d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M18.700 5.300l-1.400 1.400M6.700 17.300l-1.400 1.400" />
@@ -120,11 +132,12 @@
 			<summary class="round" aria-label={texts.menu}>
 				<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 8h16M4 16h16" /></svg>
 			</summary>
-			<div class="menu">
+			<div class={['menu', drawer && 'long']}>
 				{#each links as [href, label] (href)}
 					<a {href} onclick={() => menu && (menu.open = false)}>{label}</a>
 				{/each}
 				<a href={wallet.href}>{texts.open}</a>
+				{@render drawer?.()}
 			</div>
 		</details>
 	</div>
@@ -210,6 +223,10 @@
 	nav {
 		display: flex;
 		margin: 0 auto;
+	}
+
+	nav a {
+		white-space: nowrap;
 	}
 
 	nav a,
@@ -300,6 +317,13 @@
 		box-shadow: 0 16px 48px rgb(0 0 0 / 0.35), 0 0 0 1px var(--line);
 	}
 
+	.long {
+		width: min(320px, calc(100vw - 32px));
+		max-height: calc(100dvh - 88px);
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+
 	.up {
 		position: fixed;
 		z-index: 9;
@@ -354,6 +378,22 @@
 		}
 
 		details {
+			display: block;
+		}
+	}
+
+	/* With links to sections, a wide screen is needed to keep them on one line */
+	@media (min-width: 1041px) and (max-width: 1160px) {
+		.many nav,
+		.many > div > :global(.press) {
+			display: none;
+		}
+
+		.many nav + .languages {
+			margin-left: auto;
+		}
+
+		.many details {
 			display: block;
 		}
 	}

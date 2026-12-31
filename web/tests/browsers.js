@@ -956,9 +956,106 @@ async function checkGuide(browser, site) {
 	await context.close();
 }
 
+/** The documentation: menu, search, both languages, and nothing too wide on any page. */
+async function checkDocs(browser, site) {
+	const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] });
+	const page = await context.newPage();
+	page.setDefaultTimeout(20_000);
+	page.on('pageerror', (error) => errors.push(`documentation: ${error}`));
+	page.on('console', (message) => message.type() === 'error' && errors.push(`documentation: ${message.text()}`));
+	const heading = (name) => page.getByRole('heading', { level: 1, name, exact: true }).waitFor();
+	const menu = () => page.locator('aside').getByRole('navigation', { name: 'Documentation' });
+
+	await page.goto(`${site}/docs`);
+	await heading('What Kisinode is');
+	await menu().getByRole('link', { name: 'Start with a wallet' }).click();
+	await page.waitForURL('**/docs/wallet');
+	await heading('Start with a wallet');
+	assert.equal(await menu().locator('[aria-current=page]').textContent(), 'Start with a wallet');
+	await page.getByRole('navigation', { name: 'On this page' }).getByRole('link', { name: 'Keep a backup' }).click();
+	await page.waitForURL('**/docs/wallet#keep-a-backup');
+	await page.getByRole('link', { name: 'Next Get, send and receive KISI' }).click();
+	await heading('Get, send and receive KISI');
+
+	// Only now is the index loaded. The keyboard is enough to get to a result
+	const loaded = () => page.evaluate(() => performance.getEntriesByType('resource').some(({ name }) => name.endsWith('search.json')));
+	assert.equal(await loaded(), false);
+	await page.keyboard.press('/');
+	const field = page.getByRole('combobox', { name: 'Search the documentation' });
+	await field.fill('PÉNALTY');
+	await page.getByRole('option').filter({ hasText: 'The 5% penalty' }).first().waitFor();
+	assert.equal(await loaded(), true);
+	await page.keyboard.press('ArrowDown');
+	await page.keyboard.press('ArrowUp');
+	const first = await page.getByRole('option', { selected: true }).getAttribute('href');
+	await page.keyboard.press('Enter');
+	await page.waitForURL(`${site}${first}`);
+	assert.equal(await page.getByRole('dialog').count(), 0);
+	await page.keyboard.press('Control+k');
+	await field.fill('qqqzzz');
+	await page.getByText('Nothing found.').waitFor();
+	await page.keyboard.press('Escape');
+
+	// A technical page and a KIP, with their links between the files
+	await menu().getByRole('link', { name: 'Consensus' }).click();
+	await heading('Consensus');
+	await menu().getByText('Proposals (KIPs)').click();
+	await menu().getByRole('link', { name: 'KIP-12: Scheduled calls' }).click();
+	await heading('KIP-12: Scheduled calls');
+	await page.locator('article dl').getByRole('link', { name: 'KIP-10' }).click();
+	await page.waitForURL('**/docs/kips/kip-10');
+
+	// The other language stays on the same page
+	await page.goto(`${site}/docs/staking`);
+	await page.getByRole('link', { name: 'Bahasa Indonesia' }).click();
+	await page.waitForURL('**/id/docs/staking');
+	await heading('Titipkan stake');
+	assert.equal(await page.locator('html').getAttribute('lang'), 'id');
+	await page.getByRole('button', { name: 'Cari' }).click();
+	await page.getByRole('combobox').fill('denda');
+	await page.getByRole('option').filter({ hasText: 'Denda 5%' }).first().click();
+	await page.waitForURL('**/id/docs/staking#denda-5');
+	await page.goto(`${site}/id/docs/spec/consensus`);
+	await page.getByText('Halaman ini hanya tersedia dalam bahasa Inggris.').waitFor();
+	await page.getByRole('link', { name: 'English' }).click();
+	await page.waitForURL('**/docs/spec/consensus');
+
+	await page.goto(`${site}/docs/node`);
+	await page.getByRole('button', { name: 'Copy', exact: true }).first().click();
+	await page.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+	assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'cargo install --path node');
+
+	// On a phone the menu opens from the header
+	await page.setViewportSize({ width: 390, height: 800 });
+	await page.locator('header').getByLabel('Menu').click();
+	await page.locator('header').getByRole('link', { name: 'Names that end in .kisi' }).click();
+	await heading('Names that end in .kisi');
+	assert.equal(await page.locator('header details[open]').count(), 0);
+
+	await page.setViewportSize({ width: 1280, height: 800 });
+	const paths = await menu().locator('a[href^="/docs"]').evaluateAll((links) => links.map((a) => a.getAttribute('href')));
+	assert.ok(paths.length > 30, `${paths.length} pages`);
+	for (const path of paths.flatMap((path) => [path, `/id${path}`])) {
+		await page.goto(`${site}${path}`);
+		for (const width of [320, 390, 1280]) {
+			await page.setViewportSize({ width, height: 800 });
+			const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+			assert.ok(wide <= width, `${path} is ${wide} wide on a screen of ${width}`);
+			const cut = await page.evaluate(() =>
+				[...document.querySelectorAll('header a, header button, header summary')]
+					.filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth)
+					.map((e) => e.textContent.trim())
+			);
+			assert.deepEqual(cut, [], `cut off in the header of ${path} on a screen of ${width}`);
+		}
+	}
+	await context.close();
+}
+
 /** The first thing that strangers see: both languages, both themes, all widths. */
 async function checkLanding(browser, site) {
 	await checkGuide(browser, site);
+	await checkDocs(browser, site);
 	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 	const page = await context.newPage();
 	page.setDefaultTimeout(20_000);
