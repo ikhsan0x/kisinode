@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
-/// Names that end in .kisi, see kips/kip-14.md. A name is a word of 32 bytes: its
+/// Names that end in .kisi, see kips/kip-14.md and kips/kip-20.md. A name is a word of 32 bytes: its
 /// characters without ".kisi", then zeros. Nobody owns this contract. The network installs
-/// this code without running a constructor, and writes the community pool into slot 0.
+/// this code without running a constructor, and writes the community pool into slot 0. It has
+/// replaced `first/KisiNames.sol`, whose storage it goes on with, so nothing may move.
 contract KisiNames {
     uint256 private constant YEAR = 365 days;
     uint256 private constant MOST_YEARS = 10;
     uint256 private constant GRACE = 30 days;
     uint256 private constant COMMITMENT_LASTS = 1 days;
+    /// Age of a commitment that counts. Whoever builds a block sees the name in a waiting
+    /// `register`, and would have to keep it out of all blocks for this long to take it.
+    uint256 private constant COMMITMENT_AGE = 60 seconds;
 
     struct Record {
         address owner;
@@ -43,6 +47,7 @@ contract KisiNames {
     error BadOwner();
     error AlreadyCommitted();
     error NoCommitment();
+    error CommitmentTooNew(uint256 readyAt);
     error Taken();
     error NotRegistered();
     error TooFarAhead();
@@ -108,6 +113,7 @@ contract KisiNames {
         if (c.time == 0 || c.height >= block.number || block.timestamp > c.time + COMMITMENT_LASTS) {
             revert NoCommitment();
         }
+        if (block.timestamp < c.time + COMMITMENT_AGE) revert CommitmentTooNew(c.time + COMMITMENT_AGE);
         if (!available(name)) revert Taken();
 
         delete _commitments[commitment];

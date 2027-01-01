@@ -77,6 +77,7 @@ export const NAMES_ABI = parseAbi([
 	'error BadOwner()',
 	'error AlreadyCommitted()',
 	'error NoCommitment()',
+	'error CommitmentTooNew(uint256 readyAt)',
 	'error Taken()',
 	'error NotRegistered()',
 	'error TooFarAhead()',

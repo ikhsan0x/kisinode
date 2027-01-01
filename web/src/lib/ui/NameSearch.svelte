@@ -107,6 +107,8 @@
 	{#if failure}<p class="error">{failure}</p>{/if}
 	{#if registration.step === 'commit'}
 		<p>{t().names.committing(fullName(registration.label!))}</p>
+	{:else if registration.step === 'wait'}
+		<p>{t().names.waiting(fullName(registration.label!))}</p>
 	{:else if registration.step === 'register'}
 		<p>{t().names.registering(fullName(registration.label!))}</p>
 	{:else if registration.failure}

@@ -10,10 +10,10 @@ import { settings } from './settings.svelte';
 import { fromUnits } from './format';
 
 const key = {} as Key;
-const refusal = (errorName: string) => ({
+const refusal = (errorName: string, args?: unknown[]) => ({
 	answer: {
 		success: false,
-		output: encodeErrorResult({ abi: NAMES_ABI, errorName } as any).slice(2)
+		output: encodeErrorResult({ abi: NAMES_ABI, errorName, args } as any).slice(2)
 	}
 });
 const fine = { answer: { success: true, output: '' }, fee: '0.01' };
@@ -24,6 +24,8 @@ let sent: string[];
 let closedAfter: number;
 let committed: boolean;
 let taken: boolean;
+/** How often the second step is still too early. */
+let early: number;
 const calls: Call[] = [];
 
 beforeEach(() => {
@@ -31,13 +33,16 @@ beforeEach(() => {
 	sent = [];
 	calls.length = 0;
 	closedAfter = 9;
+	early = 0;
 	committed = taken = false;
 	app.status = { network: 'test', available: '1000' } as Status;
 	fakeNode({
 		quote: ([call]: Call[]) => {
 			const { functionName } = decodeFunctionData({ abi: NAMES_ABI, data: call.input as Hex });
 			if (functionName === 'commit') return fine;
-			return taken ? refusal('Taken') : committed ? fine : refusal('NoCommitment');
+			if (taken) return refusal('Taken');
+			if (!committed) return refusal('NoCommitment');
+			return early-- > 0 ? refusal('CommitmentTooNew', [1_800_000_060n]) : fine;
 		},
 		send: (_: Key, [call]: Call[]) => {
 			const { functionName } = decodeFunctionData({ abi: NAMES_ABI, data: call.input as Hex });
@@ -80,6 +85,24 @@ test('a closed tab goes on with the second step, and does not pay for the first 
 	await register(key, unfinished()[0]);
 	expect(sent).toEqual(['commit', 'register']);
 	expect(registration.done).toBe('budi.kisi');
+});
+
+test('the second step waits until the first one is old enough', async () => {
+	early = 2;
+	const done = register(key, newRegistration('budi', 1));
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	expect([sent, registration.step]).toEqual([['commit'], 'wait']);
+	await done;
+	expect(sent).toEqual(['commit', 'register']);
+	expect(registration.done).toBe('budi.kisi');
+});
+
+test('a closed tab does not send the first step again while that one is too new', async () => {
+	closedAfter = 1;
+	await register(key, newRegistration('budi', 1));
+	[closedAfter, early] = [9, 2];
+	await register(key, unfinished()[0]);
+	expect(sent).toEqual(['commit', 'register']);
 });
 
 test('a second step that was sent already is not sent again', async () => {

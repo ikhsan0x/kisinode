@@ -25,7 +25,7 @@ const POLL_MS = 500;
 /** Both steps together cost about twice the first one. The rest is room for a higher price. */
 const FEE_ROOM = 4n;
 
-export type Step = 'commit' | 'register';
+export type Step = 'commit' | 'wait' | 'register';
 
 export const registration = $state<{ label?: string; step?: Step; done?: string; failure?: string }>({});
 
@@ -123,7 +123,8 @@ async function probe(call: Call): Promise<string | null> {
 /** The first step, unless it was sent already. */
 async function commit(key: Key, wanted: Registration): Promise<void> {
 	const refused = await probe(await registerCall(wanted));
-	if (refused === null) return;
+	// The first step is in a block already
+	if (refused === null || refused === 'CommitmentTooNew') return;
 	if (refused === 'Taken') throw new Error(t().names.takenNow(fullName(wanted.label)));
 	if (refused !== 'NoCommitment') throw new Error(t().names.failed);
 	const sent = wanted.commit ? await app.call('transaction', wanted.commit) : null;
@@ -136,9 +137,22 @@ async function commit(key: Key, wanted: Registration): Promise<void> {
 	await included(wanted.commit!);
 }
 
+/** Waits until the first step is old enough, see kips/kip-20.md. */
+async function ripened(wanted: Registration): Promise<void> {
+	const call = await registerCall(wanted);
+	for (;;) {
+		const refused = await probe(call);
+		if (refused !== 'CommitmentTooNew') return;
+		registration.step = 'wait';
+		await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+	}
+}
+
 async function finish(key: Key, wanted: Registration): Promise<void> {
 	const sent = wanted.register ? await app.call('transaction', wanted.register) : null;
 	if (!sent) {
+		await ripened(wanted);
+		registration.step = 'register';
 		wanted.register = await app.call('send', key, [await registerCall(wanted)]);
 		keep(wanted);
 	}

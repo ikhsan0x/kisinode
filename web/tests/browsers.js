@@ -1846,7 +1846,7 @@ async function checkNames(browser, site) {
 	cli('init', 'svc', '--wallet', 'v0.kisi', '--slot-seconds', '2');
 	const genesis = JSON.parse(readFileSync(join(dir, 'svc/genesis.json'), 'utf8'));
 	const rules = { ...genesis.rules, gas_limit: 60_000_000 };
-	const upgrades = [{ slot: 1, contracts: true, extended: true, services: true, rules }];
+	const upgrades = [{ slot: 1, contracts: true, extended: true, services: true, revised: true, rules }];
 	writeFileSync(join(dir, 'svc/upgrades.json'), JSON.stringify(upgrades));
 	writeFileSync(join(dir, 'svc.kisi'), readFileSync(join(dir, 'v0.kisi')));
 	const { api, url, rpc } = await startNode('svc', []);
@@ -1899,7 +1899,10 @@ async function checkNames(browser, site) {
 	await mira.picture('names-unfinished');
 	await mira.button('Finish it').click();
 	await sign(mira, 'Register');
-	await mira.page.getByText(`${name} is yours.`).waitFor({ timeout: 40_000 });
+	// A minute has to pass in between (kips/kip-20.md)
+	await mira.page.getByText(`${name} is reserved.`).waitFor();
+	await mira.picture('names-waiting');
+	await mira.page.getByText(`${name} is yours.`).waitFor({ timeout: 100_000 });
 	const own = mira.page.getByRole('region', { name });
 	await own.getByRole('button', { name: 'Show this name for my address' }).click();
 	await sign(mira, 'Send now');

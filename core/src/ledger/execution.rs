@@ -273,6 +273,12 @@ impl<'a, S: StateStore> Execution<'a, S> {
         if spec.services_at(slot) && !spec.services_at(parent.slot) {
             execution.install_services()?;
         }
+        if spec.revised_at(slot) && !spec.revised_at(parent.slot) {
+            // Their storage and their KISI stay as they are
+            for (address, code) in system::revised() {
+                execution.codes.insert(address, code);
+            }
+        }
         execution.open_stakes()?;
         if spec.services_at(slot)
             && let Some(shown) = shown

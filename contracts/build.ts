@@ -27,12 +27,14 @@ const libraries = ['KisiRandom', 'KisiVrfConsumer'];
 /** Installed by the network itself, so `core` holds their final code. */
 const system = (file: string) => join(root, '../core/src/system', `${file}.hex`);
 const builtIn = {
-	KisiNames: system('kisi_names'),
+	KisiNames: system('kisi_names_2'),
 	KisiScheduler: system('kisi_scheduler'),
 	KisiVrf: system('kisi_vrf'),
 	MultiSend: system('multi_send'),
 	WrappedKisi: system('wrapped_kisi')
 };
+/** The code that KIP-20 has replaced. Nodes need it for the blocks before. */
+const replaced = { KisiNames: system('kisi_names') };
 /** Newer contracts, with a newer compiler. The network has installed the others with the
  * code of theirs, so that one must stay. */
 const kit = ['KisiCollection', 'KisiFactory', 'KisiProofs', 'KisiToken', 'SharedWallet', 'SharedWalletFactory'];
@@ -78,7 +80,7 @@ function compile(compiler: typeof solc, files: string[], settings = {}) {
 }
 const output = compile(
 	solc,
-	[...names, ...libraries].map((name) => `${name}.sol`)
+	[...[...names, ...libraries].map((name) => `${name}.sol`), ...Object.keys(replaced).map((name) => `first/${name}.sol`)]
 );
 const newOutput = compile(
 	newSolc,
@@ -108,6 +110,10 @@ for (const name of names) {
 		console.log(name, 'installed', evm.deployedBytecode.object.length / 2, 'bytes', keccak256(`0x${evm.deployedBytecode.object}`));
 	}
 	console.log(name, evm.bytecode.object.length / 2, 'bytes');
+}
+
+for (const [name, path] of Object.entries(replaced)) {
+	keep(path, output[`first/${name}.sol`][name].evm.deployedBytecode.object + '\n');
 }
 
 for (const name of kit) {

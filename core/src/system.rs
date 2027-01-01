@@ -94,6 +94,9 @@ const SERVICE_CODES: [(Address, &str); 5] = [
     (CREATEX, include_str!("system/createx.hex")),
 ];
 
+/// The code that KIP-20 puts in place of the one above, at the same addresses.
+const REVISED_CODES: [(Address, &str); 1] = [(KISI_NAMES, include_str!("system/kisi_names_2.hex"))];
+
 /// All of the first upgrade with their code.
 pub(crate) fn contracts() -> impl Iterator<Item = (Address, Arc<Code>)> {
     load(&CODES)
@@ -102,6 +105,11 @@ pub(crate) fn contracts() -> impl Iterator<Item = (Address, Arc<Code>)> {
 /// All of the upgrade with services with their code.
 pub(crate) fn services() -> impl Iterator<Item = (Address, Arc<Code>)> {
     load(&SERVICE_CODES)
+}
+
+/// Those that the upgrade with KIP-20 replaces, with their new code.
+pub(crate) fn revised() -> impl Iterator<Item = (Address, Arc<Code>)> {
+    load(&REVISED_CODES)
 }
 
 fn load(codes: &'static [(Address, &str)]) -> impl Iterator<Item = (Address, Arc<Code>)> {

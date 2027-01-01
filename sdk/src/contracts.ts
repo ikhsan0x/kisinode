@@ -145,6 +145,7 @@ export const namesAbi = [
 	{ type: 'error', name: 'BadName', inputs: [] },
 	{ type: 'error', name: 'BadOwner', inputs: [] },
 	{ type: 'error', name: 'BadYears', inputs: [] },
+	{ type: 'error', name: 'CommitmentTooNew', inputs: [{ name: 'readyAt', type: 'uint256' }] },
 	{ type: 'error', name: 'NoCommitment', inputs: [] },
 	{ type: 'error', name: 'NoPool', inputs: [] },
 	{ type: 'error', name: 'NotOwner', inputs: [] },

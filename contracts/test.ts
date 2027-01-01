@@ -54,7 +54,7 @@ run('wallet', 'create', 'a.kisi');
 run('init', 'net', '--wallet', 'a.kisi', '--slot-seconds', '1');
 // The rules of the public network after its next upgrade
 const { rules } = JSON.parse(readFileSync(join(dir, 'net/genesis.json'), 'utf8'));
-const upgrade = { slot: 1, contracts: true, extended: true, services: true, rules: { ...rules, gas_limit: 60_000_000 } };
+const upgrade = { slot: 1, contracts: true, extended: true, services: true, revised: true, rules: { ...rules, gas_limit: 60_000_000 } };
 writeFileSync(join(dir, 'net/upgrades.json'), JSON.stringify([upgrade]));
 const node = spawn(
 	program,
@@ -492,6 +492,10 @@ async function guide(viem: ReturnType<typeof createPublicClient>, api: string[],
 	const commitment = await viem.readContract({ ...names, functionName: 'commitmentOf', args: [budiWord, alice, secret] });
 	send(names.address, namesAbi, 'commit', [commitment]);
 	const value = await viem.readContract({ ...names, functionName: 'price', args: [budiWord, 1] });
+	// The second step only works after a minute (kips/kip-20.md)
+	const register = { ...names, account: alice, functionName: 'register', args: [budiWord, alice, 1, secret], value } as const;
+	await rejects(viem.simulateContract(register), /CommitmentTooNew/);
+	while (await viem.simulateContract(register).then(() => false, () => true)) await Bun.sleep(1_000);
 	send(names.address, namesAbi, 'register', [budiWord, alice, 1, secret], value);
 	send(names.address, namesAbi, 'setPrimary', [budiWord]);
 	const found = (await sdk.resolveName('Budi.kisi', rpc))!;

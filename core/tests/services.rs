@@ -2433,3 +2433,131 @@ impl Chain {
         u64::from_be_bytes(queue[16..24].try_into().unwrap()).into()
     }
 }
+
+fn commit_name(who: u32, secret: Hash) -> Vec<u8> {
+    let parts = [name("budiman"), address_word(address(who)), secret].concat();
+    call("commit(bytes32)", &[keccak(&parts)])
+}
+
+fn register_name(who: u32, secret: Hash) -> Vec<u8> {
+    call(
+        "register(bytes32,address,uint8,bytes32)",
+        &[name("budiman"), address_word(address(who)), word(1), secret],
+    )
+}
+
+#[test]
+fn nobody_takes_a_name_while_somebody_registers_it() {
+    let mut chain = Chain::new();
+    let secret = [7; 32];
+    let rent = kisi_units("5");
+    chain.ok(USER, KISI_NAMES, 0, commit_name(USER, secret));
+    let ready = chain.now() + 60;
+    if is_revised() {
+        let early = chain.run_tx(USER, KISI_NAMES, rent, register_name(USER, secret));
+        assert!(!early.receipt.success);
+        assert_eq!(
+            early.output,
+            call("CommitmentTooNew(uint256)", &[word(ready.into())])
+        );
+        chain.add_in(chain.tip.slot + 7, vec![]);
+        // One slot is missing
+        let early = chain.run_tx(USER, KISI_NAMES, rent, register_name(USER, secret));
+        assert!(!early.receipt.success);
+        assert_eq!(chain.now(), ready - 6);
+    }
+    // The registration waits, and a thief leaves it out of one block
+    let waiting = register_name(USER, secret);
+    chain.ok(USER + 1, KISI_NAMES, 0, commit_name(USER + 1, secret));
+    let thief = chain.invoke(USER + 1, KISI_NAMES, rent, register_name(USER + 1, secret));
+    let waiting = chain.invoke(USER, KISI_NAMES, rent, waiting);
+    let (_, result) = chain.add(vec![thief, waiting]);
+    let won: Vec<_> = result.outcomes.iter().map(|o| o.receipt.success).collect();
+    assert_eq!(won, [!is_revised(), is_revised()]);
+}
+
+/// The upgrade comes while names, a commitment and requests are there. None is lost, and
+/// every block before it is the same as without it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn nothing_is_lost_at_the_upgrade() {
+    if !is_revised() {
+        return;
+    }
+    const AT: u64 = 2 * PERIOD + 60;
+    let run = |revised: Option<u64>| {
+        let spec = spec_with(60_000_000, true, revised).unwrap();
+        let mut chain = Chain::elected_on(spec, None);
+        let recorder = chain.deploy(&forwarder(KISI_VRF, RECORD));
+        let burner = chain.deploy(&forwarder(KISI_VRF, BURN));
+        let secret = [7; 32];
+        let price = chain.base_fee() * 8_000_000;
+        chain.ok(USER, KISI_NAMES, 0, commit_name(USER, secret));
+        chain.ok(
+            USER,
+            KISI_NAMES,
+            kisi_units("5"),
+            register_name(USER, secret),
+        );
+        // Decided before, but the callbacks are too large for one block
+        let asks = (0..9).map(|i| chain.invoke(USER + i, burner, price, request(1, 2_500_000, 2)));
+        let asks = asks.collect();
+        chain.add_by(0, asks);
+        // Nobody can decide these yet
+        let asks = (0..3).map(|i| chain.invoke(USER + i, recorder, price, request(2, 30_000, 4)));
+        let asks = asks.collect();
+        chain.add_by(0, asks);
+        chain.add_by(1, vec![]);
+        assert!(chain.tip.slot < AT);
+        let waiting = chain.waiting();
+        let held = chain.balance(KISI_VRF);
+        (chain, waiting, held)
+    };
+    let (mut chain, waiting, held) = run(Some(AT));
+    let (old, ..) = run(None);
+    assert_eq!(chain.tip, old.tip, "the same until the upgrade");
+    assert!(waiting > 3 && held > 0);
+
+    // Somebody is between the two steps
+    let secret = [8; 32];
+    let parts = [name("sari"), address_word(address(USER)), secret].concat();
+    chain.ok(
+        USER,
+        KISI_NAMES,
+        0,
+        call("commit(bytes32)", &[keccak(&parts)]),
+    );
+    let code = |chain: &Chain, at| keccak(&chain.ledger().code(at).unwrap().unwrap());
+    let waiting = chain.waiting();
+    let before = [KISI_VRF, KISI_NAMES].map(|at| code(&chain, at));
+    let mut done = BTreeMap::new();
+    let mut asked = 0;
+    let mut crossed = false;
+    while chain.waiting() > 0 {
+        let slot = if crossed { chain.tip.slot + 1 } else { AT };
+        let (block, result) = chain.add_in(slot, vec![]);
+        crossed = true;
+        assert!(logs_of(&result, KISI_VRF, EXPIRED).is_empty());
+        for log in logs_of(&result, KISI_VRF, FULFILLED) {
+            let decided = number(&log.data[..32]) as u64;
+            assert_eq!(log.data[32..64], chain.mixes[&decided]);
+            done.insert(id_of(log), (decided, block.header.height));
+            asked += 1;
+        }
+    }
+    assert_eq!(asked, waiting);
+    let after = [KISI_VRF, KISI_NAMES].map(|at| code(&chain, at));
+    assert!(before[0] != after[0] && before[1] != after[1]);
+    // The first ones belong to a block from before the upgrade
+    let (decided, delivered) = done.iter().find(|(id, _)| **id >> 64 == 2).unwrap().1;
+    assert!(decided < delivered);
+    assert_eq!(chain.balance(KISI_VRF), 0);
+    let owner = chain.read(KISI_NAMES, call("resolve(bytes32)", &[name("budiman")]));
+    assert_eq!(owner, address_word(address(USER)));
+    chain.add_in(chain.tip.slot + 10, vec![]);
+    let register = call(
+        "register(bytes32,address,uint8,bytes32)",
+        &[name("sari"), address_word(address(USER)), word(1), secret],
+    );
+    chain.ok(USER, KISI_NAMES, kisi_units("100"), register);
+}
