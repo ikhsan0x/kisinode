@@ -51,6 +51,7 @@ pub enum Work {
     TransientStore,
     ReadSlot,
     ReadAccount,
+    ReadBlockId,
     NewSlot,
     ChangeSlot,
     ClearSlot,
@@ -73,7 +74,7 @@ pub enum Work {
 }
 
 impl Work {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::Transfers,
         Self::SessionPayments,
         Self::Add,
@@ -88,6 +89,7 @@ impl Work {
         Self::TransientStore,
         Self::ReadSlot,
         Self::ReadAccount,
+        Self::ReadBlockId,
         Self::NewSlot,
         Self::ChangeSlot,
         Self::ClearSlot,
@@ -604,6 +606,8 @@ fn code(work: Work) -> Vec<u8> {
         Work::TransientStore => looped(&[0x80, 0x80, 0x5d], 50, 30_000),
         Work::ReadSlot => looped(&[0x80, 0x54, 0x50], 5, 40_000),
         Work::ReadAccount => looped(&[0x80, 0x31, 0x50], 5, 40_000),
+        // BLOCKHASH(NUMBER - 2), since the last one needs no slot
+        Work::ReadBlockId => looped(&[0x60, 2, 0x43, 0x03, 0x40, 0x50], 100, 30_000),
         Work::NewSlot => looped(&[0x80, 0x80, 0x55], 1, 260_000),
         // Both use the contract of `fill`
         Work::ChangeSlot | Work::ClearSlot => vec![],

@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -176,6 +177,9 @@ pub(super) struct Execution<'a, S> {
     keys: BTreeMap<Address, PublicKey>,
     codes: BTreeMap<Address, Arc<Code>>,
     storage: BTreeMap<(Address, Hash), Hash>,
+    /// Ids of old blocks that were read already. `BLOCKHASH` costs far less than a slot,
+    /// so a block can ask for the same few ones more than a million times.
+    old_ids: RefCell<BTreeMap<Hash, Hash>>,
     /// `None` as long as there are no stakes.
     stakes: Option<Book<'a, S>>,
     /// `None` before the upgrade with batches, sessions and random numbers.
@@ -217,6 +221,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             keys: BTreeMap::new(),
             codes: BTreeMap::new(),
             storage: BTreeMap::new(),
+            old_ids: RefCell::default(),
             stakes: None,
             random: None,
             sessions: BTreeMap::new(),
@@ -967,10 +972,19 @@ impl<S: StateStore> World for Execution<'_, S> {
     }
 
     fn storage(&self, address: Address, slot: Hash) -> anyhow::Result<Hash> {
-        match self.storage.get(&(address, slot)) {
-            Some(value) => Ok(*value),
-            None => self.state.storage(address, slot),
+        if let Some(value) = self.storage.get(&(address, slot)) {
+            return Ok(*value);
         }
+        if address != system::HISTORY {
+            return self.state.storage(address, slot);
+        }
+        // Nothing but the start of a block writes to this contract
+        if let Some(id) = self.old_ids.borrow().get(&slot) {
+            return Ok(*id);
+        }
+        let id = self.state.storage(address, slot)?;
+        self.old_ids.borrow_mut().insert(slot, id);
+        Ok(id)
     }
 
     fn key(&self, address: Address) -> anyhow::Result<Option<PublicKey>> {
