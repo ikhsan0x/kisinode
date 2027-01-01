@@ -29,6 +29,7 @@ export const en = {
 		mine: 'You',
 		private: 'Name, only for you'
 	},
+	balance: 'Balance',
 	missing: 'This network has no contracts for this yet.',
 	wait: {
 		close: 'You can leave this page. It goes on by itself.'
@@ -65,6 +66,7 @@ export const id: typeof en = {
 		mine: 'Anda',
 		private: 'Nama, hanya untuk Anda'
 	},
+	balance: 'Saldo',
 	missing: 'Jaringan ini belum punya kontrak untuk ini.',
 	wait: {
 		close: 'Halaman ini boleh ditutup. Prosesnya tetap berjalan.'

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { decodeFunctionData, encodeAbiParameters, encodeErrorResult, encodeEventTopics, encodeFunctionResult, keccak256, stringToBytes, type Abi, type Hex } from 'viem';
+import { decodeFunctionData, encodeAbiParameters, encodeErrorResult, encodeEventTopics, encodeFunctionData, encodeFunctionResult, erc20Abi, keccak256, stringToBytes, type Abi, type Hex } from 'viem';
 import { address, fakeNode, freshSettings, hexAddress } from '../../../scripts/fake-node';
 import { app } from '../app.svelte';
 import { t } from '../i18n/index.svelte';
 import type { Call, Status } from '../node/types';
 import { rpc } from '../rpc';
-import { ABIS, read } from './contracts';
+import { ABIS, events, forgetEvents, read } from './contracts';
 import * as proofs from './proofs';
 import * as shared from './shared';
 import * as tokens from './tokens';
@@ -44,6 +44,7 @@ const decode = (abi: Abi, { input }: Call) => decodeFunctionData({ abi, data: in
 
 beforeEach(() => {
 	freshSettings();
+	forgetEvents();
 	fakeNode();
 	Object.defineProperty(app, 'kit', { value: kit, configurable: true });
 	app.status = { syncing: false } as Status;
@@ -156,6 +157,7 @@ describe('a shared wallet', () => {
 		expect(await found()).toEqual([address('e')]);
 		// The device remembers what the server does not say
 		expect(await found([address('f'), address('e')])).toEqual([address('e'), address('f')]);
+		forgetEvents();
 		ask.mockRejectedValue(new Error('offline'));
 		expect(await found([address('f')])).toEqual([address('f')]);
 		owners = [hexAddress('2')];
@@ -178,6 +180,7 @@ describe('a shared wallet', () => {
 		expect(await shared.proposalsOf(wallet)).toEqual([
 			{ id: 1n, state: 'open', by: address('3'), deadline: 1_800_000_060, approved: [address('1'), address('3')], calls: pay }
 		]);
+		forgetEvents();
 		server(ABIS.SharedWallet, 'Proposed', [claim(steal)]);
 		expect((await shared.proposalsOf(wallet))[0]).toMatchObject({ by: '', calls: null });
 	});
@@ -186,6 +189,45 @@ describe('a shared wallet', () => {
 		contracts(ABIS.SharedWallet, proposal(6, pay));
 		server(ABIS.SharedWallet, 'Proposed', [claim(pay)]);
 		expect((await shared.proposalsOf(wallet))[0]).toMatchObject({ state: 'outdated', approved: [] });
+	});
+
+	test('asks a server only for blocks that it has not seen yet', async () => {
+		const ask = server(ABIS.SharedWallet, 'Proposed', [claim(pay)], 12_000);
+		ask.mockClear();
+		const look = (age?: number) => events(hexAddress('e'), ABIS.SharedWallet, 'Proposed', {}, age);
+		const ranges = () => ask.mock.calls.filter(([method]) => method === 'eth_getLogs').map(([, filter]: any) => [Number(filter.fromBlock), Number(filter.toBlock)]);
+		// Two who ask at the same time share the answer
+		const [one, two] = await Promise.all([look(), look()]);
+		expect([one.length, two.length]).toEqual([2, 2]);
+		expect(ranges()).toEqual([[0, 9_999], [10_000, 12_000]]);
+		await look(30);
+		expect(ranges()).toHaveLength(2);
+		await look();
+		expect(ranges()).toHaveLength(2);
+		ask.mockImplementation((async (method: string) => (method === 'eth_blockNumber' ? '0x2ee5' : [])) as any);
+		expect(await look()).toHaveLength(2);
+		expect(ranges()[2]).toEqual([12_001, 12_005]);
+	});
+
+	test('calls it a payment only if nothing else can happen', async () => {
+		const token = { address: address('7'), name: 'Kopi', symbol: 'KOPI', decimals: 2 };
+		const node = { account: (at: string) => ({ token: at === token.address ? token : null }) };
+		fakeNode(node);
+		const deed = (call: Partial<shared.RawCall>) => shared.deedOf(wallet.address, { to: hexAddress('9'), value: 0n, data: '0x', ...call });
+		expect(await deed({ value: 5n })).toEqual({ kind: 'pay', to: address('9'), amount: '0.000000000000000005', token: null });
+		const transfer = await shared.paymentOf(address('9'), '1.5', token);
+		expect(transfer.to).toBe(hexAddress('7'));
+		expect(await deed(transfer)).toEqual({ kind: 'pay', to: address('9'), amount: '1.5', token });
+		// KISI that go along, bytes that are left over, or a contract that is no token
+		expect(await deed({ ...transfer, value: 1n })).toMatchObject({ kind: 'other', value: '0.000000000000000001' });
+		expect(await deed({ ...transfer, data: `${transfer.data}00` })).toMatchObject({ kind: 'other' });
+		expect(await deed({ ...transfer, to: hexAddress('8') })).toMatchObject({ kind: 'other', to: address('8') });
+		const approve = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [hexAddress('9'), 5n] });
+		expect(await deed({ to: hexAddress('7'), data: approve })).toMatchObject({ kind: 'other', input: approve });
+		const change = await shared.ownersCall(wallet.address, [address('1'), address('4')], 2);
+		expect(await deed(change)).toEqual({ kind: 'people', owners: [address('1'), address('4')], threshold: 2 });
+		// Another shared wallet, which this one would not change
+		expect(await deed({ ...change, to: hexAddress('d') })).toMatchObject({ kind: 'other' });
 	});
 
 	test('proposes what was typed, for as long as the contract allows', async () => {

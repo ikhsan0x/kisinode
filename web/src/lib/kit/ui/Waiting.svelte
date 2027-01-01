@@ -4,6 +4,7 @@
 	import { findTransaction } from '#lib/explorer.svelte.ts';
 	import TransactionFailure from '#lib/ui/details/TransactionFailure.svelte';
 	import TransactionProgress from '#lib/ui/details/TransactionProgress.svelte';
+	import type { TransactionDetails } from '#lib/node/types.ts';
 	import Note from '#lib/ui/Note.svelte';
 	import * as common from '../texts/common.ts';
 	import Result from './Result.svelte';
@@ -14,7 +15,7 @@
 		title: string;
 		note?: string;
 		/** Runs once, when it is in a block and has worked. */
-		ondone: () => void;
+		ondone: (tx: TransactionDetails) => void;
 		/** Goes back to where it can be tried again. */
 		onagain: () => void;
 	}
@@ -25,9 +26,10 @@
 	const found = findTransaction(() => id);
 	let told = false;
 	$effect(() => {
-		if (told || !found.tx || found.tx.height === null || found.tx.failed) return;
+		const { details } = found;
+		if (told || !details || details.height === null || details.failed) return;
 		told = true;
-		ondone();
+		ondone(details);
 	});
 </script>
 

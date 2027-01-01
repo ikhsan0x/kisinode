@@ -1,5 +1,6 @@
 <script lang="ts">
 	/** Somebody from the address book, a name such as `budi.kisi`, or any address. */
+	import { untrack } from 'svelte';
 	import { readReceiver } from '#lib/contacts.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { Receiver } from '#lib/nameService.ts';
@@ -13,6 +14,8 @@
 		label: string;
 		/** Who it is. Missing while the field cannot be read. */
 		receiver?: Receiver;
+		/** What the field says at first. */
+		initial?: string;
 		/** For lists: takes everybody that is found, and empties the field. Gives why
 		 * somebody cannot be taken. */
 		onadd?: (receiver: Receiver) => string | undefined;
@@ -20,13 +23,13 @@
 		without?: string[];
 	}
 
-	let { label, receiver = $bindable(), onadd, without = [] }: Props = $props();
+	let { label, receiver = $bindable(), initial = '', onadd, without = [] }: Props = $props();
 
 	const MOST_OFFERED = 6;
 	const canScan = 'BarcodeDetector' in window;
 	const uid = $props.id();
 
-	let value = $state('');
+	let value = $state(untrack(() => initial));
 	let problem = $state('');
 	let scanning = $state(false);
 	const offered = $derived(
@@ -52,6 +55,8 @@
 			if (typed === value) problem = (error as Error).message;
 		}
 	}
+
+	if (untrack(() => initial)) void read();
 
 	function use(text: string) {
 		scanning = false;

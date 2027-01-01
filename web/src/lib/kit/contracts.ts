@@ -56,6 +56,8 @@ export const written = async (hex: string): Promise<string> => (await app.call('
 
 export interface Seen<T> {
 	args: T;
+	/** Where it comes from. */
+	address: Hex;
 	/** Of the transaction. */
 	id: Hex;
 	height: number;
@@ -64,30 +66,67 @@ export interface Seen<T> {
 /** The most blocks that a node searches at once. */
 const RANGE = 10_000;
 
+/** What has been read already. Blocks never change, so only the newest are missing. */
+interface Memory {
+	all: Seen<unknown>[];
+	next: number;
+	/** When it was read last, in milliseconds. */
+	at: number;
+	running?: Promise<void>;
+}
+const memories = new Map<string, Memory>();
+/** Only for tests, where another network begins with each of them. */
+export const forgetEvents = () => memories.clear();
+
 /** Events of a contract that a server knows, the oldest first. `filter` names indexed
- * values. They are only hints: a server could leave some out, or make them up. */
+ * values, and without an address it can be any contract. They are only hints: a server could leave some out, or make them up. Does not ask
+ * again if the last answer is younger than `age` seconds. */
 export async function events<T>(
-	address: string,
+	address: string | undefined,
 	abi: Abi,
 	eventName: string,
-	filter: Record<string, unknown> = {}
+	filter: Record<string, unknown> = {},
+	age = 0
 ): Promise<Seen<T>[]> {
 	const topics = encodeEventTopics({ abi, eventName, args: filter } as never);
+	const key = JSON.stringify([rpc.url, address, topics]);
+	const memory: Memory = memories.get(key) ?? { all: [], next: 0, at: 0 };
+	memories.set(key, memory);
+	if (!memory.at || Date.now() - memory.at >= age * 1000) {
+		memory.running ??= readOn(memory, address, abi, topics).finally(() => (memory.running = undefined));
+		await memory.running;
+	}
+	return [...memory.all] as Seen<T>[];
+}
+
+async function readOn(memory: Memory, address: string | undefined, abi: Abi, topics: unknown): Promise<void> {
 	const newest = Number(await rpc.ask<Hex>('eth_blockNumber'));
-	const all: Seen<T>[] = [];
-	for (let from = 0; from <= newest; from += RANGE) {
+	for (let from = memory.next; from <= newest; from += RANGE) {
 		const range = { fromBlock: `0x${from.toString(16)}`, toBlock: `0x${Math.min(from + RANGE - 1, newest).toString(16)}` };
-		type Log = { topics: [Hex, ...Hex[]]; data: Hex; transactionHash: Hex; blockNumber: Hex };
+		type Log = { address: Hex; topics: [Hex, ...Hex[]]; data: Hex; transactionHash: Hex; blockNumber: Hex };
+		const found: Seen<unknown>[] = [];
 		for (const log of await rpc.ask<Log[]>('eth_getLogs', { address, topics, ...range })) {
 			try {
 				const { args } = decodeEventLog({ abi, topics: log.topics, data: log.data });
-				all.push({ args: args as T, id: log.transactionHash, height: Number(log.blockNumber) });
+				found.push({ args, address: log.address, id: log.transactionHash, height: Number(log.blockNumber) });
 			} catch {
 				// Not what it claims to be
 			}
 		}
+		memory.all.push(...found);
+		memory.next = Math.min(from + RANGE - 1, newest) + 1;
 	}
-	return all;
+	memory.at = Date.now();
+}
+
+const times = new Map<number, number>();
+/** When a block was made, in seconds, as far as the server knows. */
+export async function timeOf(height: number): Promise<number> {
+	const known = times.get(height);
+	if (known !== undefined) return known;
+	const block = await rpc.ask<{ timestamp: Hex }>('eth_getBlockByNumber', `0x${height.toString(16)}`, false);
+	times.set(height, Number(block.timestamp));
+	return Number(block.timestamp);
 }
 
 /** Any number, so that the same person can make the same thing again. */
