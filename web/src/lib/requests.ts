@@ -72,7 +72,9 @@ export async function read(origin: string, method: string, params: any): Promise
 				return { kind: 'send', calls: await Promise.all(calls) };
 			}
 			case 'signMessage': {
-				const raw = params.message as string;
+				// Anything else could look like one text and be hashed as another
+				const raw: unknown = params.message;
+				if (typeof raw !== 'string') return fail();
 				const message = isHex(raw) ? { raw } : raw;
 				return { kind: 'message', text: readable(raw), hash: hashMessage(message) };
 			}
