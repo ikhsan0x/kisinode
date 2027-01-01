@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { decodeFunctionData, encodeAbiParameters, encodeErrorResult, encodeEventTopics, encodeFunctionData, encodeFunctionResult, erc20Abi, keccak256, concat, hexToBytes, stringToBytes, type Abi, type Hex } from 'viem';
 import { address, fakeNode, freshSettings, hexAddress } from '../../../scripts/fake-node';
 import { app } from '../app.svelte';
@@ -175,6 +175,25 @@ describe('a shared wallet', () => {
 		expect(await found([address('f')])).toEqual([address('f')]);
 		owners = [hexAddress('2')];
 		expect(await found([address('f')])).toEqual([]);
+	});
+
+	test('is not searched for among hundreds that strangers have made', async () => {
+		const abi = [...ABIS.SharedWallet, ...ABIS.SharedWalletFactory] as Abi;
+		const own = [hexAddress('1'), hexAddress('2')];
+		const isWallet = mock(() => true);
+		contracts(abi, { isWallet, owners: own, threshold: 2, version: 1 });
+		const made = (wallet: string, people: Hex[]) => ({
+			indexed: { wallet },
+			data: [['address[]', people], ['uint8', 1]] as [string, unknown][]
+		});
+		const many = Array.from({ length: 300 }, (_, i) => made(`0x${(i + 1).toString(16).padStart(40, '0')}`, own));
+		// The oldest of all, but with somebody whom the user knows
+		server(ABIS.SharedWalletFactory, 'WalletCreated', [made(hexAddress('e'), [...own, hexAddress('3')]), ...many]);
+		settings.stored.contacts = [{ name: 'Dewi', address: address('3') }];
+		const found = (await shared.ownWallets([address('f')])).map((wallet) => wallet.address);
+		expect(found).toContain(address('e'));
+		expect(found).toContain(address('f'));
+		expect(isWallet.mock.calls.length).toBeLessThan(25);
 	});
 
 	const proposal = (state: number, calls: shared.RawCall[]) => ({

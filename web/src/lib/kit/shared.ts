@@ -13,6 +13,7 @@ import {
 import { app } from '../app.svelte';
 import { fromUnits, toUnits } from '../format';
 import type { Call, Key, TokenView, TransactionDetails } from '../node/types';
+import { settings } from '../settings.svelte';
 import { tokenOf } from '../tokens';
 import { ABIS, encode, events, hexOf, randomWord, read, timeOf, written } from './contracts';
 
@@ -87,8 +88,11 @@ export async function walletAt(address: string): Promise<SharedWallet | null> {
 	return { address: await written(address), owners: await Promise.all(owners.map(written)), threshold, version };
 }
 
-/** All that this wallet belongs to, the newest first. `known` are addresses that this
- * device remembers, because a server could leave some out. */
+/** Shared wallets to look for at most, besides those that this device remembers. */
+const MOST_WALLETS = 20;
+
+/** Those that this wallet belongs to: first `known`, the addresses that this device
+ * remembers because a server could leave some out, then those with a contact, then the newest. */
 export async function ownWallets(known: string[] = []): Promise<SharedWallet[]> {
 	if (!app.kit) return [];
 	const own = (await hexOf(app.address)).toLowerCase();
@@ -98,8 +102,13 @@ export async function ownWallets(known: string[] = []): Promise<SharedWallet[]> 
 		// Without the server, those that the device knows are better than nothing
 		() => []
 	);
-	const named = seen.filter(({ args }) => args.owners.some((owner) => owner.toLowerCase() === own));
-	const addresses = await Promise.all(named.reverse().map(({ args }) => written(args.wallet)));
+	const named = seen.filter(({ args }) => args.owners.some((owner) => owner.toLowerCase() === own)).reverse();
+	// Strangers can name anybody as an owner, and each one is asked about with every block
+	const contacts = await Promise.all(settings.stored.contacts.map(({ address }) => hexOf(address).catch(() => '')));
+	const people = new Set(contacts.map((hex) => hex.toLowerCase()));
+	const knows = ({ args }: (typeof named)[number]) => args.owners.some((owner) => people.has(owner.toLowerCase()));
+	const first = [...named.filter(knows), ...named].slice(0, MOST_WALLETS);
+	const addresses = await Promise.all(named.filter((one) => first.includes(one)).map(({ args }) => written(args.wallet)));
 	const all = await Promise.all([...new Set([...addresses, ...known])].map(walletAt));
 	// The owners may have changed since then
 	return all.filter((wallet): wallet is SharedWallet => !!wallet && wallet.owners.includes(app.address));
