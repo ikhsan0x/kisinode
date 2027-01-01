@@ -93,6 +93,7 @@ export const vrfAbi = [
 	{ type: 'error', name: 'NothingToClaim', inputs: [] },
 	{ type: 'error', name: 'PaidTooLittle', inputs: [{ name: 'price', type: 'uint256' }] },
 	{ type: 'error', name: 'PaymentRefused', inputs: [] },
+	{ type: 'error', name: 'TooManyRequests', inputs: [] },
 	{ type: 'event', name: 'Claimed', inputs: [{ name: 'requester', type: 'address', indexed: true }, { name: 'to', type: 'address', indexed: true }, { name: 'amount', type: 'uint256', indexed: false }] },
 	{ type: 'event', name: 'Expired', inputs: [{ name: 'id', type: 'uint256', indexed: true }, { name: 'requester', type: 'address', indexed: true }, { name: 'price', type: 'uint256', indexed: false }] },
 	{ type: 'event', name: 'Fulfilled', inputs: [{ name: 'id', type: 'uint256', indexed: true }, { name: 'decidedBy', type: 'uint256', indexed: false }, { name: 'mix', type: 'bytes32', indexed: false }, { name: 'success', type: 'bool', indexed: false }] },
@@ -102,7 +103,8 @@ export const vrfAbi = [
 	{ type: 'function', name: 'refunds', inputs: [{ name: 'requester', type: 'address' }], outputs: [{ name: '', type: 'uint256' }], stateMutability: 'view' },
 	{ type: 'function', name: 'requestPrice', inputs: [{ name: 'numWords', type: 'uint32' }, { name: 'callbackGasLimit', type: 'uint32' }], outputs: [{ name: '', type: 'uint256' }], stateMutability: 'view' },
 	{ type: 'function', name: 'requestRandomWords', inputs: [{ name: 'numWords', type: 'uint32' }, { name: 'callbackGasLimit', type: 'uint32' }, { name: 'validators', type: 'uint8' }], outputs: [{ name: 'id', type: 'uint256' }], stateMutability: 'payable' },
-	{ type: 'function', name: 'waiting', inputs: [], outputs: [{ name: '', type: 'uint256' }], stateMutability: 'view' }
+	{ type: 'function', name: 'waiting', inputs: [], outputs: [{ name: '', type: 'uint256' }], stateMutability: 'view' },
+	{ type: 'function', name: 'waitingOf', inputs: [{ name: 'requester', type: 'address' }], outputs: [{ name: '', type: 'uint256' }], stateMutability: 'view' }
 ] as const;
 
 export const schedulerAbi = [

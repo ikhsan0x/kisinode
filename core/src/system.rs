@@ -95,7 +95,10 @@ const SERVICE_CODES: [(Address, &str); 5] = [
 ];
 
 /// The code that KIP-20 puts in place of the one above, at the same addresses.
-const REVISED_CODES: [(Address, &str); 1] = [(KISI_NAMES, include_str!("system/kisi_names_2.hex"))];
+const REVISED_CODES: [(Address, &str); 2] = [
+    (KISI_VRF, include_str!("system/kisi_vrf_2.hex")),
+    (KISI_NAMES, include_str!("system/kisi_names_2.hex")),
+];
 
 /// All of the first upgrade with their code.
 pub(crate) fn contracts() -> impl Iterator<Item = (Address, Arc<Code>)> {
@@ -190,6 +193,19 @@ mod tests {
         );
         assert_eq!(&KISI_NAMES.as_bytes()[..4], b"KISI");
         assert_eq!(KISI_NAMES.as_bytes()[19], 5);
+    }
+
+    #[test]
+    fn the_code_of_kip_20_never_changes() {
+        assert_eq!(
+            hashes(revised()),
+            [
+                "edb7b0dfc0cfd406907e4c4c9542f9f31a93e5cac89c9db580991b41ab4e8a95",
+                "c5abe61983ab2ca98d039194c522826dd825c8da1395c2403687a6cfe666fafc",
+            ]
+        );
+        let addresses: Vec<Address> = revised().map(|(address, _)| address).collect();
+        assert_eq!(addresses, [KISI_VRF, KISI_NAMES]);
     }
 
     /// The first three are the same on Ethereum, Base and BNB Chain, and the last one is

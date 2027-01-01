@@ -2424,6 +2424,77 @@ fn tagged(tag: &[u8], data: &[u8]) -> Hash {
     sha3_256(&[&sha3_256(&[tag]), data])
 }
 
+/// Fills the queue for two validators with the heaviest callbacks there are.
+#[cfg(not(target_arch = "wasm32"))]
+fn fill(chain: &mut Chain, requesters: &[Address], count: u64, more: Vec<Transaction>) {
+    let value = chain.base_fee() * 8_000_000;
+    let nonce = chain.nonce(USER + 1);
+    let mut txs: Vec<_> = (0..count)
+        .map(|i| {
+            let to = requesters[(nonce + i) as usize % requesters.len()];
+            let action = Action::Call {
+                to,
+                value: Amount::from_units(value),
+                input: request(1, 2_500_000, 2),
+            };
+            chain.sign(USER + 1, nonce + i, 4_000_000, action)
+        })
+        .collect();
+    txs.extend(more);
+    let (_, result) = chain.add(txs);
+    let ok = |outcome: &Outcome| outcome.receipt.success;
+    assert!(result.outcomes.iter().all(ok));
+}
+
+/// Before KIP-20, somebody who did not like the result could fill the queue until the
+/// request was over.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_result_that_is_known_is_always_delivered() {
+    let mut chain = Chain::elected();
+    let burner = forwarder(KISI_VRF, BURN);
+    let mut requesters = Vec::new();
+    for _ in 0..3 {
+        requesters.extend(chain.deploy_all(&[&burner, &burner, &burner, &burner]));
+    }
+    while chain.waiting() < 560 {
+        fill(&mut chain, &requesters, 12, vec![]);
+    }
+    let value = chain.base_fee() * 8_000_000;
+    let bet = chain.invoke(USER, KISI_VRF, value, request(1, 20_000, 2));
+    fill(&mut chain, &requesters, 8, vec![bet]);
+    let asked = chain.tip.height;
+    let id = (2 << 64) | (chain.newest_request(2) - 1);
+    let mut builders = BTreeSet::new();
+    let mut known = None;
+    loop {
+        let slot = chain.tip.slot + 1;
+        builders.insert(chain.proposer(slot));
+        let (block, result) = chain.add_in(slot, vec![]);
+        let height = block.header.height;
+        if builders.len() == 2 && known.is_none() {
+            known = Some(height);
+        }
+        let of = |event: &str| {
+            let logs = logs_of(&result, KISI_VRF, event);
+            logs.into_iter().find(|log| id_of(log) == id).cloned()
+        };
+        if let Some(log) = of(FULFILLED) {
+            assert!(is_revised());
+            assert!(height > asked + 255, "the queue was too short");
+            assert_eq!(number(&log.data[..32]) as u64, known.unwrap());
+            assert_eq!(log.data[32..64], chain.mixes[&known.unwrap()]);
+            break;
+        }
+        if of(EXPIRED).is_some() {
+            // This is the reason for the rule
+            assert!(!is_revised());
+            break;
+        }
+        assert!(height < asked + 400);
+    }
+}
+
 impl Chain {
     /// How many requests this queue has had so far.
     fn newest_request(&self, validators: u8) -> u128 {
@@ -2432,6 +2503,140 @@ impl Chain {
         let queue = self.ledger().storage(KISI_VRF, keccak(&key)).unwrap();
         u64::from_be_bytes(queue[16..24].try_into().unwrap()).into()
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn one_requester_cannot_fill_the_queue() {
+    if !is_revised() {
+        return;
+    }
+    let mut chain = Chain::elected();
+    let quiet = chain.deploy(&forwarder(KISI_VRF, QUIET));
+    let price = chain.base_fee() * 8_000_000;
+    let ask =
+        |chain: &Chain, user: u32, k: u8| chain.invoke(user, quiet, price, request(1, 20_000, k));
+    let waiting = |chain: &Chain| {
+        let input = call("waitingOf(address)", &[address_word(quiet)]);
+        number(&chain.read(KISI_VRF, input))
+    };
+    // Only one validator builds, so nothing is decided
+    for round in 0..4u32 {
+        let txs = (0..16)
+            .map(|i| ask(&chain, USER + i, 2 + ((i + round) % 3) as u8))
+            .collect();
+        chain.add_by(1, txs);
+    }
+    assert_eq!(waiting(&chain), 64);
+    let tx = ask(&chain, USER, 2);
+    let (_, result) = chain.add_by(1, vec![tx]);
+    let refused = result.outcomes.last().unwrap();
+    assert!(!refused.receipt.success);
+    assert_eq!(refused.output, selector("TooManyRequests()"));
+    // Others still can, and so can this one once it has its answers
+    let other = chain.invoke(USER, KISI_VRF, price, request(1, 20_000, 2));
+    assert!(chain.add_by(1, vec![other]).1.outcomes[0].receipt.success);
+    for builder in [0, 2, 3, 0, 1, 2, 3] {
+        chain.add_by(builder, vec![]);
+    }
+    assert_eq!((waiting(&chain), chain.waiting()), (0, 0));
+    let tx = ask(&chain, USER, 2);
+    assert!(chain.add_by(1, vec![tx]).1.outcomes[0].receipt.success);
+    assert_eq!(waiting(&chain), 1);
+}
+
+/// Every block adds decisions to all three queues, whose oldest callbacks are the largest
+/// ones. In the smallest block, `run` still has to get through them.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn new_decisions_never_hold_up_the_queue() {
+    if !is_revised() {
+        return;
+    }
+    let mut chain = Chain::elected();
+    let burners: Vec<_> = (0..6)
+        .map(|_| chain.deploy(&forwarder(KISI_VRF, BURN)))
+        .collect();
+    let price = chain.base_fee() * 8_000_000;
+    // By somebody who shows a link
+    let run = call("run(bool,uint256)", &[word(1), word(4)]);
+    let share = smallest_block() / 10;
+    let mut most = 0;
+    for round in 0..16u32 {
+        let txs = (0..12u32)
+            .map(|i| {
+                let to = burners[((i + round) % 6) as usize];
+                let k = 2 + (i % 3) as u8;
+                chain.invoke(USER + i, to, price, request(16, 2_500_000, k))
+            })
+            .collect();
+        chain.add_by(round % 4, txs);
+        // The next block by everybody who could build it
+        for _ in 0..8 {
+            chain.tip.slot += 1;
+            // Too little for any callback, so this is only what is written down
+            let kept = chain.attempt(KISI_VRF, &run, 2_500_000, None);
+            assert!(kept.receipt.success);
+            most = most.max(kept.receipt.gas_used - 21_000);
+            let served = chain.attempt(KISI_VRF, &run, share, None);
+            assert!(
+                round < 4 || !served.receipt.logs.is_empty(),
+                "round {round}"
+            );
+        }
+    }
+    println!("writing down decisions costs at most {most} of {share}");
+    assert!(most > 900_000, "this should be the worst case");
+    chain.never_fails(KISI_VRF, &run, 1_700_000, 6_100_000, 1_999);
+}
+
+/// If there are fewer validators than before, a block without a link could decide with a
+/// number that is known already.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_block_without_a_link_decides_nothing() {
+    let mut chain = Chain::elected();
+    let price = chain.base_fee() * 8_000_000;
+    let ask = chain.invoke(USER, KISI_VRF, price, request(1, 20_000, 3));
+    chain.add_by(0, vec![ask]);
+    chain.add_by(1, vec![]);
+    chain.add_by(1, vec![]);
+    let answers = |fresh, validators| {
+        let run = call("run(bool,uint256)", &[word(fresh), word(validators)]);
+        let outcome = chain.attempt(KISI_VRF, &run, 6_000_000, None);
+        outcome.receipt.logs.len()
+    };
+    // One of three builders is enough if there is only one validator left
+    assert_eq!((answers(1, 4), answers(1, 1)), (0, 1));
+    assert_eq!(answers(0, 1), usize::from(!is_revised()));
+}
+
+/// A new slot costs 30 times as much as a used one. Once the contract has what it needs, an
+/// answer must not need any more of them.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn answers_use_the_same_places_again() {
+    if !is_revised() {
+        // The old code writes a ring of 256 places first
+        return;
+    }
+    let mut chain = Chain::elected();
+    let quiet = chain.deploy(&forwarder(KISI_VRF, QUIET));
+    let mut costs = Vec::new();
+    for _ in 0..6 {
+        let price = chain.base_fee() * 8_000_000;
+        let ask = chain.invoke(USER, quiet, price, request(1, 20_000, 2));
+        chain.add_by(0, vec![ask]);
+        let mut cost = 0;
+        for builder in [1, 2, 3] {
+            let (_, result) = chain.add_by(builder, vec![]);
+            cost += result.automatic.map_or(0, |a| a.receipt.gas_used);
+        }
+        assert_eq!(chain.waiting(), 0);
+        costs.push(cost);
+    }
+    println!("{costs:?}");
+    assert!(costs[1..].iter().all(|cost| *cost < 200_000), "{costs:?}");
 }
 
 fn commit_name(who: u32, secret: Hash) -> Vec<u8> {

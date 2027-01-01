@@ -29,12 +29,12 @@ const system = (file: string) => join(root, '../core/src/system', `${file}.hex`)
 const builtIn = {
 	KisiNames: system('kisi_names_2'),
 	KisiScheduler: system('kisi_scheduler'),
-	KisiVrf: system('kisi_vrf'),
+	KisiVrf: system('kisi_vrf_2'),
 	MultiSend: system('multi_send'),
 	WrappedKisi: system('wrapped_kisi')
 };
 /** The code that KIP-20 has replaced. Nodes need it for the blocks before. */
-const replaced = { KisiNames: system('kisi_names') };
+const replaced = { KisiNames: system('kisi_names'), KisiVrf: system('kisi_vrf') };
 /** Newer contracts, with a newer compiler. The network has installed the others with the
  * code of theirs, so that one must stay. */
 const kit = ['KisiCollection', 'KisiFactory', 'KisiProofs', 'KisiToken', 'SharedWallet', 'SharedWalletFactory'];
