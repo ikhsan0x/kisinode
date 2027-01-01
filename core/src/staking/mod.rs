@@ -39,6 +39,9 @@ pub const COMMUNITY_PERCENT: u8 = 30;
 pub const PENALTY_PERCENT: u8 = 5;
 /// Share of the penalty for whoever reported it, in percent.
 pub const REPORTER_PERCENT: u8 = 10;
+/// An absent validator with less than one part in this many of the stake that its votes
+/// stand for counts as leaving.
+pub const LEAVING_PART: u64 = 2;
 
 /// Limits that may differ between networks, or change with an upgrade.
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize)]

@@ -6,10 +6,10 @@ use std::{
 use anyhow::{Context, Result};
 
 use super::{
-    COMMUNITY_PERCENT, DoubleVote, MAX_CANDIDATES, MAX_COMMISSION, MAX_ENTRIES, MIN_DELEGATION,
-    Newcomer, Overview, PENALTY_PERCENT, Pot, REGISTRATION_FEE, REPORTER_PERCENT, StakeAction,
-    StakeError, Staker, StakingRules, Unbonding, Validator, Waiting, join, mul_div, percent_of,
-    waiting::give,
+    COMMUNITY_PERCENT, DoubleVote, LEAVING_PART, MAX_CANDIDATES, MAX_COMMISSION, MAX_ENTRIES,
+    MIN_DELEGATION, Newcomer, Overview, PENALTY_PERCENT, Pot, REGISTRATION_FEE, REPORTER_PERCENT,
+    StakeAction, StakeError, Staker, StakingRules, Unbonding, Validator, Waiting, join, mul_div,
+    percent_of, waiting::give,
 };
 use crate::{
     Address, Amount, ValidatorSet,
@@ -183,7 +183,14 @@ impl<'a, S: StateStore> Book<'a, S> {
             if !self.is_present(&validator) || validator.stake.shares == 0 {
                 continue;
             }
-            let earned = Amount::from_units(mul_div(shared.units(), weight.into(), total));
+            let mut earned = mul_div(shared.units(), weight.into(), total);
+            if self.is_revised {
+                // Votes that have lost their stake earn nothing
+                let one = Amount::ONE_KISI.units();
+                let backed = (u128::from(weight) * one).min(validator.stake.money.units());
+                earned = mul_div(shared.units(), backed, total * one);
+            }
+            let earned = Amount::from_units(earned);
             let commission = percent_of(validator.commission, earned);
             let growth = earned.checked_sub(commission).context(CORRUPT)?;
             let stake = &mut validator.stake;
@@ -229,10 +236,17 @@ impl<'a, S: StateStore> Book<'a, S> {
     /// somebody who keeps check-ins out of the blocks could get rid of the others.
     fn can_leave(&mut self, current: &ValidatorSet) -> Result<bool> {
         let mut agreed = Vec::new();
-        for (number, address) in (0..).zip(current.addresses()) {
+        for (number, (address, weight)) in (0..).zip(current.members()) {
             let validator = self.validator(address)?.context(CORRUPT)?;
             let stake = self.total_stake(address, &validator)?;
-            let leaves = validator.banned || stake < self.rules.min_stake;
+            let mut leaves = validator.banned || stake < self.rules.min_stake;
+            if self.is_revised {
+                // Else it could take back almost everything and keep its votes by staying
+                // absent. The limit is not higher, because anybody can delegate to somebody
+                // else and take that back to make them fall below it
+                let weight = u128::from(weight) * Amount::ONE_KISI.units();
+                leaves |= stake.units() < weight.div_ceil(LEAVING_PART.into());
+            }
             if leaves || self.is_present(&validator) {
                 agreed.push(number);
             }

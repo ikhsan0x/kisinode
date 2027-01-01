@@ -1043,6 +1043,50 @@ impl Chain {
 }
 
 #[test]
+fn nobody_keeps_votes_after_taking_back_the_stake() {
+    // Exactly half is still enough
+    for (taken, leaves) in [("200000", false), ("200000.000001", true), ("399000", true)] {
+        let mut chain = Chain::with_a_large_one();
+        assert_eq!(chain.weight(0), Some(400_000));
+        let back = vec![(WHALE, undelegate(0, Some(taken)))];
+        chain.add(chain.tip.slot + 1, back);
+        for _ in 0..3 {
+            chain.check_in_without(0);
+            chain.next_period(vec![(WHALE, delegate(1, "1"))]);
+        }
+        let expected = (!leaves || !is_revised()).then_some(400_000);
+        assert_eq!(chain.weight(0), expected, "{taken} are gone");
+    }
+}
+
+#[test]
+fn votes_without_stake_earn_nothing() {
+    let mut chain = Chain::with_a_large_one();
+    chain.add(
+        chain.tip.slot + 1,
+        vec![(WHALE, undelegate(0, Some("399000")))],
+    );
+    let (small, large) = (chain.stake(0), chain.stake(1));
+    chain.check_in_all();
+    let before = chain.overview().emitted;
+    chain.next_period(vec![(WHALE, delegate(2, "1"))]);
+    let gained = |index, before: Amount| chain.stake(index).units() - before.units();
+    let (small_gain, large_gain) = (gained(0, small), gained(1, large));
+    if is_revised() {
+        // Each KISI earns the same
+        let expected = large_gain / 100;
+        assert!(
+            small_gain.abs_diff(expected) < expected / 1_000,
+            "{small_gain} {expected}"
+        );
+    } else {
+        assert!(small_gain > 3 * large_gain);
+    }
+    // And the pool gets what is left
+    assert!(chain.overview().emitted > before);
+}
+
+#[test]
 fn new_stake_earns_from_the_next_election_on() {
     let mut chain = Chain::elected();
     chain.check_in_all();
