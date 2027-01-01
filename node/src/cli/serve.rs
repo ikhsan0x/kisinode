@@ -73,7 +73,8 @@ pub struct InitOptions {
     /// Balances and nonces of an older network, from `kisinode export`.
     #[arg(long, conflicts_with = "owner")]
     state: Option<PathBuf>,
-    /// Number of the network.
+    /// Number of the network. A transaction counts on every network with the same number, so
+    /// one that replaces another network needs a new one.
     #[arg(long, default_value_t = 5474)]
     chain_id: u64,
     /// Length of one slot in seconds.

@@ -138,7 +138,7 @@ kisinode export old-network > balances.json     # while its node is not running
 kisinode init new-network --wallet mine.kisi --state balances.json
 ```
 
-The nonces move too, so nobody can repeat old transactions on the new network. The history does not move.
+The nonces move too, so nobody can repeat old transactions on the new network. If it replaces the old one for good, also give it a number of its own with `--chain-id`: then no old transaction counts there, also not of an account that is missing in the file. The history does not move.
 
 ### The wallet in a browser
 
