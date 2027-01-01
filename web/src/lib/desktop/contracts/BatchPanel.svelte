@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { signatureOf } from '#lib/abi.ts';
-	import { formatAmount } from '#lib/format.ts';
+	import { formatAmount, nameOf } from '#lib/format.ts';
 	import Execute from '#lib/ui/Execute.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Panel from '../Panel.svelte';
@@ -15,12 +15,12 @@
 {#snippet list()}
 	<ol>
 		{#each batch.calls as collected (collected)}
-			{const { contract, item, call } = collected}
+			{const { item, call } = collected}
 			<li>
 				<span class="what">
 					<span class="mono" title={signatureOf(item)}>{item.name}({collected.texts.join(', ')})</span>
 					<span class="muted small">
-						{contract}{#if call.value !== '0'}, {formatAmount(call.value!, 18)} KISI{/if}
+						{nameOf(call.to!)}{#if call.value !== '0'}, {formatAmount(call.value!, 18)} KISI{/if}
 					</span>
 				</span>
 				{#if !sending}

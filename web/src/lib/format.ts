@@ -224,3 +224,13 @@ export function parsePaymentLink(text: string): { address: string; amount?: stri
 	const match = /^kisi:([a-z0-9]+)(?:\?amount=(\d+(?:\.\d{1,18})?))?$/i.exec(text.trim());
 	return match ? { address: match[1], amount: match[2] } : { address: text.trim() };
 }
+
+/** Shows characters that nobody sees, or that turn a text around, so that what somebody reads
+ * is what they sign. Joined pictures stay as they are. */
+export const visible = (text: string): string =>
+	text.replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, (c, at: number, all: string) => {
+		const before = all.slice(Math.max(0, at - 6), at);
+		if (c === '\u200d' && /\p{Extended_Pictographic}[\ufe0f\u{1f3fb}-\u{1f3ff}]*$/u.test(before)) return c;
+		const code = c.codePointAt(0)!.toString(16);
+		return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, '0')}`;
+	});

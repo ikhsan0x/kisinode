@@ -4,7 +4,7 @@
 	import { explainCall, signatureOf, type Call as Explained } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import logo from '#lib/assets/logo.svg';
-	import { formatAmount, formatCost, fromUnits, nameOf, toUnits } from '#lib/format.ts';
+	import { formatAmount, formatCost, fromUnits, nameOf, toUnits, visible } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { Call, Key, Prepared } from '#lib/node/types.ts';
 	import {
@@ -39,6 +39,10 @@
 	 * under a double click. */
 	let seen = $state(false);
 	let asked = $state.raw<Asked>();
+	/** What each call of it does, as soon as all are known. `null` for one that nobody knows. */
+	let explained = $state.raw<(Explained | null)[]>();
+	/** Who has opened the session that is to be closed. */
+	let opened = $state<string>();
 	let prepared = $state.raw<Prepared>();
 	/** Why the network would refuse it. */
 	let refusal = $state('');
@@ -61,16 +65,34 @@
 		app.openWallet().then(
 			(hasWallet) => {
 				stage = hasWallet ? 'waiting' : 'no-wallet';
-				// Nothing secret, and nobody knows yet who has opened this window
-				if (hasWallet) opener?.postMessage({ kisinode: 1, type: 'ready' }, '*');
+				// Nobody knows yet who has opened this window. So it does not tell whether there
+				// is a wallet
+				opener?.postMessage({ kisinode: 1, type: 'ready' }, '*');
 			},
 			(error) => {
 				console.error(error);
 				refusal = t().errors.unexpected;
 			}
 		);
-		return () => removeEventListener('message', hear);
+		const events = ['focus', 'blur', 'visibilitychange'];
+		events.forEach((name) => addEventListener(name, look));
+		look();
+		return () => {
+			removeEventListener('message', hear);
+			events.forEach((name) => removeEventListener(name, look));
+			clearTimeout(timer);
+		};
 	});
+
+	let timer: ReturnType<typeof setTimeout> | undefined;
+
+	/** Starts again whenever the window comes to the front. */
+	function look() {
+		seen = false;
+		clearTimeout(timer);
+		if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+		timer = setTimeout(() => (seen = true), 600);
+	}
 
 	async function hear({ source, origin: from, data }: MessageEvent) {
 		if (source !== opener || data?.kisinode !== 1 || data.type !== 'request' || stage !== 'waiting') return;
@@ -79,7 +101,7 @@
 			return;
 		}
 		stage = 'asked';
-		setTimeout(() => (seen = true), 600);
+		look();
 		origin = from;
 		id = data.id;
 		try {
@@ -87,6 +109,8 @@
 		} catch (error) {
 			return fail(error);
 		}
+		if (asked.kind === 'send') void explain(asked.calls);
+		if (asked.kind === 'close') opened = await app.call('sessionName', asked.number);
 		const wish = wishOf(asked);
 		if (!wish) return;
 		try {
@@ -95,6 +119,13 @@
 			// The website may have made a mistake, or the balance is too low
 			refusal = error instanceof RpcError ? error.message : t().errors.unexpected;
 		}
+	}
+
+	async function explain(calls: Call[]) {
+		const all = calls.map(({ to, input }) =>
+			input && input !== '0x' ? explainCall(to!, input.replace(/^0x/, '')).catch(() => null) : null
+		);
+		explained = await Promise.all(all);
 	}
 
 	function answer(reply: { result: unknown } | { error: { code: number; message: string } }): void {
@@ -148,18 +179,23 @@
 	<meta name="robots" content="noindex" />
 </svelte:head>
 
-{#snippet step(call: Call)}
+{#snippet step(call: Call, known: Explained | null | undefined)}
 	<div class="card stack">
 		{#if call.input && call.input !== '0x'}
-			{#await explainCall(call.to!, call.input.replace(/^0x/, '')) then known}
-				<p class="mono wrap">
-					<b>{known ? functionOf(known) : text.unknown(call.input.slice(0, 10))}</b>
-				</p>
-				{#each known?.args ?? [] as { name, text }, i (i)}
-					<p class="small wrap"><span class="muted">{name}</span> {text}</p>
+			<p class="mono wrap">
+				<b>{known ? functionOf(known) : text.unknown(call.input.slice(0, 10))}</b>
+			</p>
+			{#if known}
+				{#each known.args as { name, text }, i (i)}
+					<p class="small wrap"><span class="muted">{name}</span> {visible(text)}</p>
 				{/each}
-				{#if !known && call.input.length > 10}<p class="small wrap mono muted">{call.input.slice(0, 200)}</p>{/if}
-			{/await}
+				{#if known.namedBy === 'guessed'}<p class="small muted">{t().call.guessed}</p>{/if}
+			{:else if known === undefined}
+				<p class="small muted">{t().common.loading}</p>
+			{:else}
+				<p class="small muted">{text.allBytes(call.input.length / 2 - 1)}</p>
+				<pre class="small muted">{call.input}</pre>
+			{/if}
 			{#if call.value !== '0'}<p class="numeric"><b>{formatAmount(call.value!, 18)} KISI</b></p>{/if}
 			<p class="small muted">{t().contracts.contract}: {nameOf(call.to!)}</p>
 		{:else}
@@ -202,21 +238,21 @@
 		{:else}
 			{#if asked.kind === 'send'}
 				{#if asked.calls.length > 1}<p class="muted">{text.steps(asked.calls.length)}</p>{/if}
-				{#each asked.calls as call, i (i)}{@render step(call)}{/each}
+				{#each asked.calls as call, i (i)}{@render step(call, explained?.[i])}{/each}
 			{:else if asked.kind === 'message'}
 				<pre class="card">{asked.text}</pre>
 				<p class="small muted">{text.messageNote}</p>
 			{:else if asked.kind === 'typed'}
 				<Group>
-					<Fact label={text.type}>{asked.type}</Fact>
-					<Fact label={text.app}>{asked.domain.name || '–'}</Fact>
-					<Fact label={text.version}>{asked.domain.version ?? '–'}</Fact>
+					<Fact label={text.type}>{visible(asked.type)}</Fact>
+					<Fact label={text.app}>{visible(String(asked.domain.name || '–'))}</Fact>
+					<Fact label={text.version}>{visible(String(asked.domain.version ?? '–'))}</Fact>
 					<Fact label={text.chain}>{asked.domain.chainId ?? '–'}</Fact>
 					<Fact label={t().contracts.contract}>
 						{#if asked.contract}<AddressText address={asked.contract} />{:else}–{/if}
 					</Fact>
 					{#each otherFields(asked.domain) as [label, value] (label)}
-						<Fact {label}>{JSON.stringify(value)}</Fact>
+						<Fact label={visible(label)}>{visible(JSON.stringify(value))}</Fact>
 					{/each}
 				</Group>
 				<pre class="card">{asked.fields}</pre>
@@ -224,6 +260,9 @@
 			{:else if asked.kind === 'open'}
 				<Group><SessionFacts permissions={asked.permissions} /></Group>
 				<Note>{text.sessionNote}</Note>
+			{:else if asked.kind === 'close'}
+				<Group><Fact label={text.session}>{asked.number}</Fact></Group>
+				{#if opened && opened !== host}<p class="error">{text.otherSite(opened)}</p>{/if}
 			{/if}
 
 			{#if prepared}
@@ -236,7 +275,7 @@
 			{/if}
 			{#if refusal}
 				<p class="error" role="alert">{text.refused} <span class="wrap">{refusal}</span></p>
-			{:else if prepared || !wishOf(asked)}
+			{:else if (prepared || !wishOf(asked)) && (explained || asked.kind !== 'send')}
 				<Unlock submit={text.confirm} working={t().send.working} onunlock={unlock} />
 			{/if}
 		{/if}

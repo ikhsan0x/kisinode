@@ -52,6 +52,26 @@ describe('compiled code', () => {
 		expect(readAbi('')).toBeNull();
 	});
 
+	test('has an interface that every page can work with', () => {
+		const [move] = functionsOf(readAbi('function move(uint256 a)')!);
+		const text = (item: unknown) => JSON.stringify([move, item]);
+		expect(readAbi(text({ type: 'fallback' }))).toHaveLength(2);
+		for (const item of [
+			null,
+			5,
+			{},
+			{ type: 'function' },
+			{ type: 'function', name: 'x', inputs: {}, outputs: [] },
+			{ type: 'function', name: 'x', inputs: [null], outputs: [] },
+			{ type: 'function', name: 'x', inputs: [], outputs: 'x' },
+			{ type: 'function', name: 'x', inputs: [{ name: 'a', type: 'tuple' }], outputs: [] },
+			{ type: 'event', name: 'x' },
+			{ type: 'event', name: 5, inputs: [] }
+		]) {
+			expect(readAbi(text(item))).toBeNull();
+		}
+	});
+
 	test('comes before the arguments of the constructor', () => {
 		const code = encodeCreate(TOKEN, ['Kopi', 'KOPI', 5n]);
 		expect(code.startsWith(TOKEN.bytecode)).toBe(true);
@@ -85,6 +105,16 @@ describe('what people type', () => {
 			['(uint256 a)', '5']
 		]) {
 			expect(values(`${type} x`, text)).rejects.toBeInstanceOf(BadValue);
+		}
+	});
+
+	test('is refused if a part of it would be left out', async () => {
+		const pay = item('function pay((address to, uint256 amount) p)');
+		const [to, amount] = [hexAddress('2'), '5'];
+		expect(await parseValues(pay.inputs, [JSON.stringify({ to, amount })])).toHaveLength(1);
+		expect(await parseValues(pay.inputs, [JSON.stringify([to, amount])])).toHaveLength(1);
+		for (const value of [{ to, amount, limit: '1' }, [to, amount, '1']]) {
+			await expect(parseValues(pay.inputs, [JSON.stringify(value)])).rejects.toThrow(BadValue);
 		}
 	});
 

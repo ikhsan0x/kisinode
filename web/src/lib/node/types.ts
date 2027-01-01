@@ -434,6 +434,8 @@ export interface NodeApi {
 	signHash(key: Key, hash: string, withKey: boolean): string;
 	/** Remembers which website has the keys of a session. */
 	noteSession(number: number, name: string, expires: number): Promise<void>;
+	/** Who has asked for a session, if this device knows it. Works without a node. */
+	sessionName(number: number): string | undefined;
 	/** Names a block that belongs to the chain for sure, see `Checkpoint`. */
 	trust(checkpoint: string, seen: number, mostMissing?: number): Promise<void>;
 	newPhrase(): string;
@@ -455,10 +457,11 @@ export interface NodeApi {
 
 	/** Reads an address in either format. */
 	readAddress(text: string): { address: string; hex: string };
-	send(key: Key, calls: Call[]): string;
+	/** `shown` is the fee that the user has seen. Fails with `fee_risen` if it is far higher now. */
+	send(key: Key, calls: Call[], shown?: string): string;
 	quote(calls: Call[]): Quote;
 	/** Signs with a session of this device, so without the password. */
-	sendInSession(number: number, calls: Call[]): string;
+	sendInSession(number: number, calls: Call[], shown?: string): string;
 	/** Sessions of this wallet, also those of other devices. */
 	sessions(): SessionView[];
 	openSession(key: Key, permissions: Permissions, name?: string): string;

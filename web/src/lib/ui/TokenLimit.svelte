@@ -2,6 +2,7 @@
 	import { movesTokens, nameFunction } from '#lib/abi.ts';
 	import { formatToken } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import type { TokenView } from '#lib/node/types.ts';
 	import { limitOf, type Target } from '#lib/sessionTargets.ts';
 	import { tokenOf } from '#lib/tokens.ts';
 
@@ -9,7 +10,19 @@
 	 * does not cover. */
 	let { targets, index }: { targets: Target[]; index: number } = $props();
 	const target = $derived(targets[index]);
-	const shown = $derived(limitOf(targets, index, movesTokens));
+	/** What the contract says about itself. In the window for websites, a server tells it. */
+	let token = $state.raw<TokenView | null>(null);
+	$effect(() => {
+		const { contract } = target;
+		let outdated = false;
+		token = null;
+		void tokenOf(contract).then(
+			(found) => !outdated && (token = found),
+			() => {}
+		);
+		return () => (outdated = true);
+	});
+	const shown = $derived(limitOf(targets, index, movesTokens, token !== null));
 </script>
 
 {#if shown.all}
@@ -30,12 +43,11 @@
 {/if}
 
 {#snippet limited(units: string)}
-	{#await tokenOf(target.contract) then token}
-		<p>
-			<span class="muted">{t().sessions.tokens}</span>
-			{token ? formatToken({ ...token, units }, 18) : BigInt(units)}
-		</p>
-	{/await}
+	<p>
+		<span class="muted">{t().sessions.tokens}</span>
+		{#if token}{formatToken({ ...token, units }, 18)}{/if}
+		<span class={{ muted: token !== null }}>{t().sessions.units(BigInt(units).toString())}</span>
+	</p>
 	<p class="small muted">{t().sessions.nft}</p>
 {/snippet}
 

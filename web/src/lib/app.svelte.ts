@@ -267,7 +267,7 @@ class App {
 			disconnected: (peer: number) => this.tell('disconnected', peer),
 			changed: () => (this.links = this.network?.list() ?? [])
 		};
-		return new Links(this.config!, network, events, settings.stored.onMap);
+		return new Links(this.config!, network, events, settings.stored.onMap, settings.stored.direct);
 	}
 
 	async createWallet(words: string, password: string): Promise<void> {
@@ -305,13 +305,18 @@ class App {
 		this.history = [];
 		this.address = '';
 		this.passkey = undefined;
-		settings.set({ wordsSeen: false });
+		settings.forgetWallet();
 		this.phase = 'welcome';
 	}
 
 	setOnMap(onMap: boolean): void {
 		settings.set({ onMap });
 		this.network?.setOnMap(onMap);
+	}
+
+	setDirect(direct: boolean): void {
+		settings.set({ direct });
+		this.network?.setDirect(direct);
 	}
 
 	private replaceHistory(all: TransactionView[]): void {

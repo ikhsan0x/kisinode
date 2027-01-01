@@ -2,7 +2,7 @@
  * in `sdk/src/popup.ts`, and the rules are in kips/kip-7.md. */
 import { hashMessage, hexToString, isHex, type Hex } from 'viem';
 import { app } from './app.svelte';
-import { fromUnits } from './format';
+import { fromUnits, visible } from './format';
 import type { Call, Key, Permissions, Prepared, Wish } from './node/types';
 import { RpcError, rpc } from './rpc';
 import { Refused, readTargets } from './sessionTargets';
@@ -77,7 +77,7 @@ export async function read(origin: string, method: string, params: any): Promise
 				const raw: unknown = params.message;
 				if (typeof raw !== 'string') return fail();
 				const message = isHex(raw) ? { raw } : raw;
-				return { kind: 'message', text: readable(raw), hash: hashMessage(message) };
+				return { kind: 'message', text: visible(readable(raw)), hash: hashMessage(message) };
 			}
 			case 'signTypedData': {
 				const { type, domain, message, hash } = signedTypedData(JSON.parse(params.data));
@@ -89,7 +89,7 @@ export async function read(origin: string, method: string, params: any): Promise
 					type,
 					domain,
 					contract: verifyingContract === undefined ? undefined : await toKisi(String(verifyingContract)),
-					fields: JSON.stringify(message, null, 2),
+					fields: visible(JSON.stringify(message, null, 2)),
 					hash
 				};
 			}

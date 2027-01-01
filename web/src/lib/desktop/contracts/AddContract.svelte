@@ -4,9 +4,11 @@
 	import { app } from '#lib/app.svelte.ts';
 	import { shortAddress } from '#lib/format.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
+	import { cleanText } from '#lib/kit/contracts.ts';
 	import { kisiscan } from '#lib/kisiscan.svelte.ts';
 	import type { AccountView } from '#lib/node/types.ts';
 	import { settings } from '#lib/settings.svelte.ts';
+	import { SYSTEM_NAMES } from '#lib/system.ts';
 	import AbiForm from '#lib/ui/AbiForm.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import { here } from '#lib/view.ts';
@@ -24,8 +26,18 @@
 	/** Set if nobody else can tell what this contract does. */
 	let unknown = $state.raw<AccountView>();
 
-	const nameFor = ({ address, token }: AccountView) =>
-		typedName.trim() || settings.nameOf(address) || token?.name || shortAddress(address);
+	const nameFor = ({ address }: AccountView) =>
+		typedName.trim() || settings.nameOf(address) || shortAddress(address);
+
+	/** Whether the name is that of somebody else, whose payments would look the same. */
+	const isTaken = (address: string) => {
+		const { contacts, shared, contracts } = settings.stored;
+		const system = Object.entries(SYSTEM_NAMES).map(([address, name]) => ({ address, name }));
+		const wanted = typedName.trim().toLowerCase();
+		return [...contacts, ...shared, ...contracts, ...system].some(
+			(known) => known.address !== address && known.name.toLowerCase() === wanted
+		);
+	};
 
 	async function add(event: SubmitEvent) {
 		event.preventDefault();
@@ -37,6 +49,17 @@
 				return;
 			}
 			const { address } = account;
+			const suggested = cleanText(account.token?.name ?? '', 40);
+			if (!typedName.trim() && !settings.nameOf(address) && suggested) {
+				// Anybody can call a token like something else, so the user has to agree
+				typedName = suggested;
+				failure = text.nameFromChain;
+				return;
+			}
+			if (isTaken(address)) {
+				failure = t().contacts.exists;
+				return;
+			}
 			await kisiscan.ask(address);
 			const abi = abiFor(address) ?? (account.token ? TOKEN.abi : undefined);
 			if (!abi) {

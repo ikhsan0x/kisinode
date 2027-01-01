@@ -19,6 +19,7 @@ import scheduler from '../../../contracts/build/KisiScheduler.json';
 import vrf from '../../../contracts/build/KisiVrf.json';
 import multiSend from '../../../contracts/build/MultiSend.json';
 import token from '../../../contracts/build/Token.json';
+import { isItem } from './abiItem';
 import { app } from './app.svelte';
 import { t } from './i18n/index.svelte';
 import type { Answer, LogView, TransactionView } from './node/types';
@@ -66,7 +67,7 @@ export function readCompiled(text: string): Compiled | null {
 export function readAbi(text: string): Abi | null {
 	const json = parseJson(text);
 	const list = Array.isArray(json) ? json : json?.abi;
-	if (Array.isArray(list)) return list as Abi;
+	if (Array.isArray(list)) return list.every(isItem) ? (list as Abi) : null;
 	const lines = text.split(/[\n;]/).map((line) => line.trim());
 	try {
 		const abi = parseAbi(lines.filter(Boolean)) as Abi;
@@ -109,6 +110,12 @@ async function parseOne(param: AbiParameter, value: unknown): Promise<unknown> {
 	}
 	if (param.type === 'tuple' && 'components' in param) {
 		if (typeof value !== 'object' || value === null) throw new BadValue(param);
+		// What is left out of the call must not look like a part of it
+		const names = param.components.map(({ name }) => name);
+		const fits = Array.isArray(value)
+			? value.length === names.length
+			: Object.keys(value).every((key) => names.includes(key));
+		if (!fits) throw new BadValue(param);
 		const parts = param.components.map((part, i) => {
 			const found = Array.isArray(value) ? value[i] : (value as Record<string, unknown>)[part.name!];
 			return parseOne(part, found);

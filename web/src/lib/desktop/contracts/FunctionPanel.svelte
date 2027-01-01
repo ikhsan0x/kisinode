@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { isRead, selectorOf, type Abi, type AbiFunction, type Shown } from '#lib/abi.ts';
+	import { isRead, readInput, selectorOf, type Abi, type AbiFunction, type Shown } from '#lib/abi.ts';
 	import { app } from '#lib/app.svelte.ts';
 	import { askContract, readCall, tryOut } from '#lib/contracts.ts';
 	import { formatCost, formatInteger } from '#lib/format.ts';
@@ -18,14 +18,12 @@
 	/** The fields of one function, and what it would do with these values. */
 	interface Props {
 		address: string;
-		/** Name of the contract. */
-		contract: string;
 		item: AbiFunction;
 		abi: Abi;
 		filled: string[];
 	}
 
-	let { address, contract, item, abi, filled }: Props = $props();
+	let { address, item, abi, filled }: Props = $props();
 
 	/** So that not every letter runs the contract. */
 	const PAUSE_MS = 250;
@@ -75,10 +73,10 @@
 	});
 
 	/** Gives the call to `use`, if everything can be read. */
-	async function read(use: (call: { input: string; value: string }) => void) {
+	async function read(use: (call: { input: string; value: string }) => void | Promise<void>) {
 		failure = '';
 		try {
-			use(await readCall(item, typed, amount));
+			await use(await readCall(item, typed, amount));
 		} catch (error) {
 			failure = (error as Error).message;
 		}
@@ -86,12 +84,14 @@
 
 	const send = (event: SubmitEvent) => {
 		event.preventDefault();
-		if (!reads) void read((ready) => (call = ready));
+		if (!reads) void read((ready) => void (call = ready));
 	};
 	const collect = () =>
-		read(({ input, value }) =>
-			batch.add({ contract, item, abi, texts: [...typed], call: { to: address, value, input } })
-		);
+		read(async ({ input, value }) => {
+			const values = (await readInput(item, input.replace(/^0x/, ''))) ?? [];
+			const texts = values.map(({ text }) => text);
+			batch.add({ item, abi, texts, call: { to: address, value, input } });
+		});
 </script>
 
 <div class="head">
@@ -160,7 +160,7 @@
 		returns
 		onclose={() => (call = undefined)}
 	>
-		<CallValues {item} texts={typed} />
+		<CallValues {item} input={call.input} />
 	</Execute>
 {/if}
 

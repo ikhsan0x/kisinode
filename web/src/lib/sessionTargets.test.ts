@@ -53,6 +53,10 @@ describe('the token limit of a session', () => {
 		expect(of([transfer, approveAll], '0x0')).toEqual({ all: false, limit: '0x0', uncounted: [approveAll] });
 		expect(of([approveAll], '0x0')).toEqual({ all: false, limit: null, uncounted: [approveAll] });
 		expect(of([transfer], null)).toEqual({ all: true, limit: null, uncounted: [] });
+		// A name such as `multicall` says nothing about tokens
+		const other = [{ contract: 'a', functions: [approveAll], tokens: null }];
+		expect(limitOf(other, 0, () => false).all).toBe(false);
+		expect(limitOf(other, 0, () => false, true).all).toBe(true);
 		const twice = [
 			{ contract: 'a', functions: [transfer], tokens: null },
 			{ contract: 'a', functions: [transfer], tokens: '0x0' }

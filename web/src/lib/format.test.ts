@@ -14,7 +14,8 @@ import {
 	paymentLink,
 	shortAddress,
 	tipOf,
-	toUnits
+	toUnits,
+	visible
 } from './format';
 import type { TransactionView } from './node/types';
 
@@ -149,4 +150,11 @@ describe('what a transaction has moved', () => {
 			incoming: true
 		});
 	});
+});
+
+test('shows what nobody would see in a text that gets signed', () => {
+	for (const text of ['Masuk ke game\nKode: 7', 'Dewi 👩‍🏫 👩🏽‍🏫 🏳️‍🌈', 'José, 東京, سلام']) expect(visible(text)).toBe(text);
+	expect(visible('a\u202eb\u200bc\u2028d\ufeff')).toBe('a\\u202eb\\u200bc\\u2028d\\ufeff');
+	expect(visible('a\u200db')).toBe('a\\u200db');
+	expect(visible('x\u{e0041}')).toBe('x\\u{e0041}');
 });

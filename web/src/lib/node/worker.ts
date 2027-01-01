@@ -19,6 +19,7 @@ import init, {
 	suggestWords
 } from '../wasm/kisi';
 import { Receipts } from '../net/backlog';
+import { compareFee } from './fee';
 import { Storage, type StoredSession, type StoredWallet, type Writes } from './storage';
 import type {
 	Call,
@@ -325,6 +326,9 @@ const handlers: Handlers = {
 	encodeWish: (wish) => toHex(encodeWish(JSON.stringify(wish))),
 	signHash: (key, hash, withKey) =>
 		toHex(signHash(vault(), passwordOf(key), fromHex(hash), withKey, random(32))),
+	async sessionName(number) {
+		return (await storage.sessions()).find((session) => session.number === number)?.name;
+	},
 	noteSession: (number, name, expires) => remember({ number, name, expires, used: {} }),
 
 	async trust(...checkpoint) {
@@ -380,9 +384,14 @@ const handlers: Handlers = {
 	tokens: () => JSON.parse(running().tokens()),
 	tokenBalance: (address) => JSON.parse(running().token_balance(address)),
 
-	send: (key, calls) =>
-		sent(running().send(vault(), passwordOf(key), JSON.stringify(calls), random(32))),
-	async sendInSession(number, calls) {
+	send(key, calls, shown) {
+		const { fee } = JSON.parse(running().quote(JSON.stringify(calls))) as Quote;
+		compareFee(fee, shown);
+		return sent(running().send(vault(), passwordOf(key), JSON.stringify(calls), random(32)));
+	},
+	async sendInSession(number, calls, shown) {
+		const offer = await offerFor(calls);
+		if (offer?.number === number) compareFee(offer.fee, shown);
 		const session = (await storage.sessions()).find((session) => session.number === number);
 		if (!session?.seed) throw new Error('session_over');
 		const seed = await unseal(session);

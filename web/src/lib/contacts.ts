@@ -16,12 +16,19 @@ export async function readAddress(text: string): Promise<Receiver> {
 	});
 }
 
-/** The same, but the name of a contact works too. */
-export async function readReceiver(text: string): Promise<Receiver> {
-	const wanted = text.trim().toLowerCase();
-	const contact = settings.stored.contacts.find(({ name }) => name.toLowerCase() === wanted);
-	return readAddress(contact?.address ?? text);
+export function contactNamed(text: string): Contact | undefined {
+	const wanted = text.trim();
+	const { contacts } = settings.stored;
+	return (
+		// Older versions allowed two names that only differ in capital letters
+		contacts.find(({ name }) => name === wanted) ??
+		contacts.find(({ name }) => name.toLowerCase() === wanted.toLowerCase())
+	);
 }
+
+/** The same, but the name of a contact works too. */
+export const readReceiver = async (text: string): Promise<Receiver> =>
+	readAddress(contactNamed(text)?.address ?? text);
 
 export function findContacts(query: string): Contact[] {
 	const wanted = query.trim().toLowerCase();
@@ -35,7 +42,9 @@ export async function addContact(name: string, text: string): Promise<void> {
 	const { address } = await readAddress(text);
 	const { contacts } = settings.stored;
 	const contact = { name: name.trim(), address };
-	if (contacts.some((other) => other.name === contact.name || other.address === address)) {
+	const isSame = (other: Contact) =>
+		other.name.toLowerCase() === contact.name.toLowerCase() || other.address === address;
+	if (contacts.some(isSame)) {
 		throw new Error(t().contacts.exists);
 	}
 	settings.set({ contacts: [...contacts, contact].sort((a, b) => a.name.localeCompare(b.name)) });

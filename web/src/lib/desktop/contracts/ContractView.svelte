@@ -53,7 +53,6 @@
 				{#key selector}
 					<FunctionPanel
 						{address}
-						contract={name}
 						item={chosen}
 						{abi}
 						filled={selector === filled.selector ? filled.values : []}

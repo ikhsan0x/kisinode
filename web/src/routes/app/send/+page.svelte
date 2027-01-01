@@ -246,7 +246,7 @@
 		{#if status.peers === 0}<Note>{t().send.offline}</Note>{/if}
 		<NameCheck payments={[{ name, address }]} bind:ok={namesSeen} />
 		{#if namesSeen}
-			<Approve {calls} {session} submit={t().send.confirm} check={stillThere} onsent={sent} />
+			<Approve {calls} {fee} {session} submit={t().send.confirm} check={stillThere} onsent={sent} />
 		{/if}
 		<p class="small muted center">{t().send.final}</p>
 	</Dialog>

@@ -41,6 +41,8 @@ interface Stored {
 	hideBalance: boolean;
 	/** Whether the city of this node may be on the map. Off until asked for. */
 	onMap: boolean;
+	/** Whether the node connects with other browsers, and not only with servers. */
+	direct: boolean;
 	notifyReceived: boolean;
 	notifyIncluded: boolean;
 	/** Whether the words of this wallet were shown at least once. */
@@ -100,6 +102,7 @@ const DEFAULTS: Stored = {
 	decimal: '.',
 	hideBalance: false,
 	onMap: false,
+	direct: true,
 	notifyReceived: false,
 	notifyIncluded: false,
 	wordsSeen: false,
@@ -162,6 +165,17 @@ class Settings {
 		}
 		this.applyTheme();
 		return saved;
+	}
+
+	/** Forgets everything that belongs to the wallet. How the site looks stays. */
+	forgetWallet(): void {
+		const { contacts, contracts, sites, paidNames, ownNames, registrations, shared, proofs } = DEFAULTS;
+		const { wordsSeen, onMap } = DEFAULTS;
+		this.set(
+			structuredClone({
+				contacts, contracts, sites, paidNames, ownNames, registrations, shared, proofs, wordsSeen, onMap
+			})
+		);
 	}
 
 	/** Changes the theme. What dark looks like is kept for later. */

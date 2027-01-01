@@ -5,6 +5,7 @@
 	import { formatAmount, formatInteger, nameOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { waitDays } from '#lib/stakes.ts';
+	import AddressText from './AddressText.svelte';
 	import Fact from './Fact.svelte';
 	import StakeDialog from './StakeDialog.svelte';
 
@@ -29,5 +30,6 @@
 			<Fact label={t().stake.reward}>{t().stake.perDay(formatAmount(daily, 2))}</Fact>
 		{/if}
 	{/snippet}
+	{#if chosen.length === 1}<AddressText address={chosen[0]} />{/if}
 	<p class="small muted">{t().stake.risk(waitDays(stakes))}</p>
 </StakeDialog>

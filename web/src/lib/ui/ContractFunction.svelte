@@ -104,7 +104,7 @@
 		returns
 		onclose={() => (call = undefined)}
 	>
-		<CallValues {item} {texts} />
+		<CallValues {item} input={call.input} />
 	</Execute>
 {/if}
 

@@ -6,10 +6,8 @@ export const MOST_CALLS = 16;
 
 /** A call that waits for others, to be signed together with them. */
 export interface Collected {
-	/** Name of the contract. */
-	contract: string;
 	item: AbiFunction;
-	/** What the user has typed. */
+	/** The values as the contract will read them. */
 	texts: string[];
 	call: Call;
 	abi: Abi;

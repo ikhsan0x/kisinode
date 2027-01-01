@@ -141,6 +141,7 @@ export const id = {
 		follow: 'Ikuti',
 		note: 'Hanya untuk 1.000 blok terakhir. Node publik menjalankannya sekali lagi.',
 		gas: (used: string) => `${used} gas`,
+		left: (count: string) => `${count} panggilan lain tidak ditampilkan.`,
 		creates: 'kontrak baru',
 		tree: 'Panggilan di dalam transaksi'
 	},
@@ -290,6 +291,7 @@ export const en: typeof id = {
 		follow: 'Follow',
 		note: 'Only for the last 1,000 blocks. The public node runs it once more.',
 		gas: (used) => `${used} gas`,
+		left: (count) => `${count} more calls are not shown.`,
 		creates: 'new contract',
 		tree: 'Calls inside of the transaction'
 	},

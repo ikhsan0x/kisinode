@@ -25,11 +25,16 @@ export function ownFunctions(targets: Target[], index: number): string[] {
 export function limitOf(
 	targets: Target[],
 	index: number,
-	movesTokens: (selector: string) => boolean
+	movesTokens: (selector: string) => boolean,
+	/** Whether the contract is a token, as far as anybody knows. */
+	isToken = false
 ): { all: boolean; limit: string | null; uncounted: string[] } {
 	const { tokens } = targets[index];
 	const own = ownFunctions(targets, index);
-	if (tokens === null) return { all: own.some(movesTokens), limit: null, uncounted: [] };
+	// Every function of a token may move some, such as `multicall`, whatever its name is
+	if (tokens === null) {
+		return { all: own.some(movesTokens) || (isToken && own.length > 0), limit: null, uncounted: [] };
+	}
 	return {
 		all: false,
 		// Only next to a function that the limit holds back

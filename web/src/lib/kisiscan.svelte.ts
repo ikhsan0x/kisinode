@@ -3,6 +3,7 @@
  * and everything that somebody signs always come from the node in this browser. */
 import type { Abi } from 'viem';
 import { SvelteMap } from 'svelte/reactivity';
+import { isItem } from './abiItem';
 
 const TIMEOUT_MS = 5_000;
 const OPTIONS = (): RequestInit => ({
@@ -115,7 +116,7 @@ class KisiScan {
 			const response = await fetch(`${this.site}/api?${query}`, OPTIONS());
 			const { status, result } = (await response.json()) as { status: string; result: string };
 			const abi = status === '1' ? (JSON.parse(result) as unknown) : null;
-			this.known.set(address, Array.isArray(abi) ? (abi as Abi) : null);
+			this.known.set(address, Array.isArray(abi) && abi.every(isItem) ? (abi as Abi) : null);
 		} catch {
 			// Try again next time
 			this.asked.delete(address);

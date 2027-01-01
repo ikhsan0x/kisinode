@@ -7,6 +7,8 @@
 
 	interface Props {
 		calls: Call[];
+		/** What the user has seen. Nothing is signed if it costs much more by now. */
+		fee: string;
 		/** Signs without the password, if there is one. */
 		session?: SessionOffer;
 		/** Text of the button. */
@@ -17,7 +19,7 @@
 		onsent: (id: string) => Promise<void>;
 	}
 
-	let { calls, session, submit, check, onsent }: Props = $props();
+	let { calls, fee, session, submit, check, onsent }: Props = $props();
 
 	let busy = $state(false);
 	let failure = $state('');
@@ -25,7 +27,7 @@
 	async function unlock(key: Key) {
 		failure = (await check?.()) ?? '';
 		if (failure) return;
-		await onsent(await app.call('send', key, calls));
+		await onsent(await app.call('send', key, calls, fee));
 	}
 
 	async function sign({ number }: SessionOffer) {
@@ -34,7 +36,7 @@
 		try {
 			failure = (await check?.()) ?? '';
 			if (failure) return;
-			await onsent(await app.call('sendInSession', number, calls));
+			await onsent(await app.call('sendInSession', number, calls, fee));
 		} catch (error) {
 			failure = explain((error as Error).message);
 			// The password always works
