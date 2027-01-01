@@ -127,16 +127,9 @@ pub async fn serve_public(
     listener: TcpListener,
     proxy_header: Option<HeaderName>,
 ) -> Result<()> {
-    let guard = Guard {
-        limiter: Mutex::new(Limiter::default()),
-        waiting: Places::new(MAX_WAITING, MAX_WAITING_EACH),
-        connections: Places::new(socket::MAX_CONNECTIONS, socket::MAX_CONNECTIONS_EACH),
-        started: Instant::now(),
-        proxy_header,
-    };
     let server = Server {
         node,
-        guard: Some(Arc::new(guard)),
+        guard: Some(Arc::new(Guard::new(proxy_header))),
         filters: Arc::default(),
     };
     let router = Router::new()
@@ -246,6 +239,16 @@ async fn answer_visitor(
 }
 
 impl Guard {
+    fn new(proxy_header: Option<HeaderName>) -> Self {
+        Self {
+            limiter: Mutex::new(Limiter::default()),
+            waiting: Places::new(MAX_WAITING, MAX_WAITING_EACH),
+            connections: Places::new(socket::MAX_CONNECTIONS, socket::MAX_CONNECTIONS_EACH),
+            started: Instant::now(),
+            proxy_header,
+        }
+    }
+
     fn visitor(&self, headers: &HeaderMap, address: IpAddr) -> IpAddr {
         let named = self.proxy_header.as_ref();
         let named = named.and_then(|name| address_in(headers, name));

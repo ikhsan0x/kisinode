@@ -114,9 +114,13 @@ fn respond(
             subscriptions.retain(|known| params.0[0] != known.id.as_str());
             Ok((subscriptions.len() < before).into())
         }
-        _ => return (answer(server, text, pay), subscriptions),
+        _ => {
+            let reply = answer(server, text, &mut pay);
+            let _ = pay();
+            return (reply, subscriptions);
+        }
     };
-    // The next request pays for this one
+    // Nothing else counts the time of the last request
     let _ = pay();
     let id = &request["id"];
     let reply = match result {
@@ -178,3 +182,34 @@ fn news(
 pub const MAX_CONNECTIONS: usize = 200;
 /// The same for one visitor.
 pub const MAX_CONNECTIONS_EACH: usize = 20;
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Instant};
+
+    use super::*;
+
+    #[test]
+    fn every_request_is_paid() {
+        let (server, guard) = super::super::tests::public();
+        let visitor = IpAddr::from([10, 0, 0, 1]);
+        let to = format!("0x{}", "11".repeat(20));
+        // Code that jumps back to its start until its gas is used up
+        let changes = json!({ &to: { "code": "0x5b5f56" } });
+        let call =
+            json!({ "id": 1, "method": "eth_call", "params": [{ "to": to }, "latest", changes] });
+        let text = call.to_string();
+        let asked = Instant::now();
+        let mut done = 0;
+        loop {
+            let (reply, _) = respond(&server, visitor, text.as_bytes(), Vec::new());
+            if reply["error"]["code"] == LIMIT_EXCEEDED {
+                break;
+            }
+            done += 1;
+            assert!(asked.elapsed() < Duration::from_secs(20), "{done} requests");
+        }
+        assert!(done > 0);
+        assert!(!Arc::clone(&guard).may_ask(visitor));
+    }
+}

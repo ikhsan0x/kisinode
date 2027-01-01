@@ -216,6 +216,17 @@ fn asked(body: &Value) -> Value {
     super::answer(&server, &serde_json::to_vec(body).unwrap(), || Ok(()))
 }
 
+/// A server for visitors, and what limits them.
+pub fn public() -> (super::Server, std::sync::Arc<super::Guard>) {
+    let guard = std::sync::Arc::new(super::Guard::new(None));
+    let server = super::Server {
+        node: SharedNode::new(node()),
+        guard: Some(guard.clone()),
+        filters: std::sync::Arc::default(),
+    };
+    (server, guard)
+}
+
 #[test]
 fn answers_have_a_longest_length() {
     let to = address(Address::from_bytes([0x11; 20]));
