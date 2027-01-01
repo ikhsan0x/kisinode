@@ -13,6 +13,9 @@
 	import { settings } from '#lib/settings.svelte.ts';
 
 	const text = $derived(pick(texts));
+	const other = $derived(
+		pick({ en: { code: 'id', name: 'Bahasa Indonesia' }, id: { code: 'en', name: 'English' } } as const)
+	);
 	/** Missing while the network is looked up. */
 	let network = $state.raw<{ contract?: `0x${string}`; server: string }>();
 	let failed = $state(false);
@@ -42,6 +45,8 @@
 	<header>
 		<img src={logo} alt="" width="28" height="28" />
 		<h1>{text.list.check}</h1>
+		<!-- Whoever gets a certificate has no wallet, and so no settings -->
+		<button type="button" lang={other.code} onclick={() => settings.set({ language: other.code })}>{other.name}</button>
 	</header>
 	<main class="stack">
 		<div>
@@ -80,6 +85,14 @@
 	h1 {
 		font-size: 18px;
 		font-weight: 600;
+	}
+
+	header button {
+		min-height: 44px;
+		margin-left: auto;
+		color: var(--accent);
+		font-size: 14px;
+		font-weight: 500;
 	}
 
 	.title {

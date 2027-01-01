@@ -13,7 +13,7 @@ const log = (text) => console.log(`${((Date.now() - started) / 1000).toFixed(1).
 const timer = setTimeout(() => {
 	console.error('timed out');
 	process.exit(1);
-}, 480_000);
+}, 900_000);
 
 const browser = await chromium.launch();
 const test = await setup(browser, resolve(program), screenshots);

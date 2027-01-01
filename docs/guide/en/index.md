@@ -18,8 +18,9 @@ Kisinode is a blockchain for learning. Its coin is called KISI. It signs with ML
 4. [Delegate stake](staking.md) and share the rewards of a validator.
 5. Run a validator [in your browser](validator.md) or [on a server](server.md).
 6. [Look after money together](shared.md) with a shared wallet.
-7. [Make a token, or use smart contracts](contracts.md).
-8. [Run your own node](node.md) on a computer.
+7. [Issue or check a proof](proofs.md), such as a certificate.
+8. [Make a token, or use smart contracts](contracts.md).
+9. [Run your own node](node.md) on a computer.
 
 The wallet is at [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app). On a large screen there is also a wider version at [kisinode.kevincode.space/desktop](https://kisinode.kevincode.space/desktop). Both use the same wallet and the same node.
 

@@ -54,13 +54,16 @@ export function looksLikeName(topic: string, names: string[]): boolean {
 export const namesOf = (receiver: Receiver, typed = ''): string[] =>
 	[typed, settings.nameOf(receiver.address) ?? ''].filter((name) => name && !name.startsWith('kisi'));
 
+/** The name of a file only helps to find it, and the link has to stay short. */
+const shorter = (name: string) => [...name].slice(0, MOST_TOPIC).join('');
+
 /** A claim with a new secret for each one. */
 export const claimFor = (
 	issuer: Hex,
 	topic: string,
-	content: Pick<Claim, 'text' | 'print' | 'file'>,
+	{ text, print, file }: Pick<Claim, 'text' | 'print' | 'file'>,
 	subject?: Receiver
-): Claim => ({ issuer, topic, subject: subject?.hex.toLowerCase() as Hex | undefined, secret: newSecret(), ...content });
+): Claim => ({ issuer, topic, subject: subject?.hex.toLowerCase() as Hex | undefined, secret: newSecret(), text, print, file: file && shorter(file) });
 
 /** The end of a day such as `2027-06-30` on this device, as a Unix time. */
 export const endOfDay = (day: string): number => Math.floor(new Date(`${day}T23:59:59`).getTime() / 1000);
