@@ -1,4 +1,5 @@
 import { answerCheckpoint, type Sources } from './checkpoint';
+import { household } from './household';
 import type { Env } from './room';
 
 export { Room } from './room';
@@ -28,8 +29,8 @@ export default {
 			if (origin && URL.parse(origin)?.host !== url.host) {
 				return new Response('Forbidden', { status: 403 });
 			}
-			const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-			const { success } = await env.CONNECTS.limit({ key: ip });
+			const key = household(request.headers.get('CF-Connecting-IP'));
+			const { success } = await env.CONNECTS.limit({ key });
 			if (!success) return new Response('Too many requests', { status: 429 });
 			return room.fetch(request);
 		}

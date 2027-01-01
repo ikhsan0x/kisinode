@@ -6,6 +6,7 @@ import {
 	type Place,
 	type ToRoom
 } from '../src/lib/net/signal';
+import { household } from './household';
 
 export interface Env {
 	ROOMS: DurableObjectNamespace<Room>;
@@ -51,7 +52,7 @@ export class Room extends DurableObject<Env> {
 		const kind = NODE_KINDS.find((kind) => kind === params.get('kind'));
 		if (!kind) return new Response('Bad request', { status: 400 });
 
-		const ipTag = `ip:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`;
+		const ipTag = `ip:${household(request.headers.get('CF-Connecting-IP'))}`;
 		const full =
 			this.ctx.getWebSockets().length >= MAX_MEMBERS ||
 			this.ctx.getWebSockets(ipTag).length >= MAX_PER_IP;
