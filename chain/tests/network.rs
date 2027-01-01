@@ -2843,6 +2843,78 @@ fn a_proposal_with_other_ids_leaves_room_for_the_right_one() {
     assert_eq!(network.members[0].node.round_block(), Some(id));
 }
 
+/// Whoever announces something first must not decide whether this node gets it.
+#[test]
+fn a_peer_that_keeps_transactions_back_is_not_waited_for() {
+    const OTHER: PeerId = 667;
+    let asks = |output: &[Output], peer| {
+        let mut output = output.iter();
+        output.any(|action| {
+            matches!(action, Output::Send(id, Message::GetBlockTransactions { .. }) if *id == peer)
+        })
+    };
+    let tick = |network: &mut Network, pause| {
+        network.now += pause;
+        network.with(0, |engine, chain, now| engine.tick(chain, now))
+    };
+    // The other one sends the proposal, only offers it, or is the only one left
+    for case in 0..3 {
+        let (mut network, slot) = listener();
+        introduce(&mut network, 0, OTHER, hello_of(&spec(1), 0, 0xdd));
+        let (new, block) = propose(&network, slot, 0);
+        let proposal = Message::Proposal(new);
+        let output = tell(&mut network, 0, EVIL, &proposal);
+        assert!(asks(&output, EVIL), "{output:?}");
+        let offer = Message::HaveVotes(vec![sha3_256(&[&proposal.encode()])]);
+        let second = if case == 1 { &offer } else { &proposal };
+        let output = tell(&mut network, 0, OTHER, second);
+        assert_eq!(output, []);
+        let output = if case == 2 {
+            network.with(0, |engine, chain, now| {
+                engine.disconnected(EVIL, chain, now)
+            })
+        } else {
+            assert!(!asks(&tick(&mut network, 1_000), OTHER));
+            tick(&mut network, 1_500)
+        };
+        assert!(asks(&output, OTHER), "case {case}: {output:?}");
+        let answer = Message::BlockTransactions {
+            block: block.header.id(),
+            transactions: block.transactions,
+        };
+        tell(&mut network, 0, OTHER, &answer);
+        let node = &network.members[0].node;
+        assert_eq!(node.round_block(), Some(block.header.id()));
+    }
+
+    // The same for a final block, also if the first one sends wrong transactions
+    for lies in [false, true] {
+        let mut attack = Attack::new().introduce();
+        let new = attack.announcement();
+        let block = attack.next_block().0;
+        let network = &mut attack.network;
+        introduce(network, 0, OTHER, hello_of(&spec(1), 0, 0xdd));
+        tell(network, 0, EVIL, &Message::NewBlock(new.clone()));
+        tell(network, 0, OTHER, &Message::NewBlock(new));
+        let answer = |transactions: &[Transaction]| Message::BlockTransactions {
+            block: block.header.id(),
+            transactions: transactions.to_vec(),
+        };
+        let output = if lies {
+            let wrong = answer(&[transfer(2, 0, 0)]);
+            tell(network, 0, EVIL, &wrong);
+            let output = tell(network, 0, EVIL, &wrong);
+            assert!(misbehaved(&output));
+            output
+        } else {
+            tick(network, 2_500)
+        };
+        assert!(asks(&output, OTHER), "{output:?}");
+        tell(network, 0, OTHER, &answer(&block.transactions));
+        assert_eq!(network.heights(), [4]);
+    }
+}
+
 /// Blocks that were asked for need the proof first.
 #[test]
 fn a_download_has_to_match_its_proof() {

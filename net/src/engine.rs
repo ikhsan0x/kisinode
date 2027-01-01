@@ -55,6 +55,9 @@ const VOTE_TIMEOUT_MS: u64 = 1_000;
 /// How long a peer may take for a block it claims to have. A 100 KB block needs
 /// up to 5 seconds on a very bad connection, see docs/PHASE-0B.md.
 const ANSWER_TIMEOUT_MS: u64 = 10_000;
+/// If the transactions of a proposal or new block take longer than this, somebody else who
+/// has them is asked too, and a third one after twice as long. Votes are due soon.
+const ASK_ANOTHER_AFTER_MS: u64 = 2_000;
 /// A download has this much time for each of its blocks, on top of the time above.
 const PER_BLOCK_MS: u64 = 5_000;
 /// The same for a part of a snapshot. The other node may have to read its whole state
@@ -345,13 +348,19 @@ struct Download {
 /// A block whose transactions are being collected. `T` is the message that
 /// announced it.
 struct Assembly<T> {
-    peer: PeerId,
+    /// Who was asked for them, and when to give up on each.
+    asked: BTreeMap<PeerId, u64>,
+    /// Who else has announced the same block. Otherwise whoever is first could keep this
+    /// node from getting it, by not answering.
+    others: VecDeque<PeerId>,
+    /// When to ask the next one of them, and how long to wait after that.
+    next_at: u64,
+    pause: u64,
     announced: T,
     id: Hash,
     transactions: Vec<Option<Transaction>>,
     /// Whether all of them were requested, instead of only the missing ones.
     everything: bool,
-    deadline: u64,
 }
 
 /// A message that names the transactions of a block.
@@ -380,16 +389,53 @@ impl Announcement for NewProposal {
 
 impl<T: Announcement> Assembly<T> {
     /// Starts with the transactions that this node already has.
-    fn new(peer: PeerId, announced: T, chain: &impl Chain, now: u64) -> Self {
+    fn new(announced: T, chain: &impl Chain, now: u64) -> Self {
         let (header, ids) = announced.parts();
         Self {
-            peer,
+            asked: BTreeMap::new(),
+            others: VecDeque::new(),
+            next_at: now + ASK_ANOTHER_AFTER_MS,
+            pause: ASK_ANOTHER_AFTER_MS,
             id: header.id(),
             transactions: ids.iter().map(|id| chain.waiting(id).cloned()).collect(),
             everything: false,
-            deadline: now + ANSWER_TIMEOUT_MS,
             announced,
         }
+    }
+
+    /// Notes that this peer has the block too.
+    fn add_source(&mut self, peer: PeerId) {
+        if !self.asked.contains_key(&peer) && !self.others.contains(&peer) {
+            self.others.push_back(peer);
+        }
+    }
+
+    fn forget(&mut self, peer: PeerId) {
+        self.asked.remove(&peer);
+        self.others.retain(|other| *other != peer);
+    }
+
+    /// The request for what is missing.
+    fn ask(&mut self, peer: PeerId, now: u64) -> Output {
+        self.asked.insert(peer, now + ANSWER_TIMEOUT_MS);
+        let missing = (0..).zip(&self.transactions);
+        let missing = missing.filter(|(_, tx)| tx.is_none());
+        let request = Message::GetBlockTransactions {
+            block: self.id,
+            positions: missing.map(|(position, _)| position).collect(),
+        };
+        Output::Send(peer, request)
+    }
+
+    /// Asks the next one if those before have gone or take too long.
+    fn ask_another(&mut self, now: u64) -> Option<Output> {
+        if !self.asked.is_empty() && now < self.next_at {
+            return None;
+        }
+        let next = self.others.pop_front()?;
+        self.pause *= 2;
+        self.next_at = now + self.pause;
+        Some(self.ask(next, now))
     }
 
     /// Fills the gaps with an answer from the peer. Returns whether it fits.
@@ -409,28 +455,29 @@ impl<T: Announcement> Assembly<T> {
         fits
     }
 
-    /// The finished block, or the positions of the transactions to ask for.
-    fn collect(&mut self) -> Result<Result<Block, Vec<u16>>, Failure> {
+    /// The finished block, or `None` if `peer` has to be asked for what is missing.
+    fn collect(&mut self, peer: PeerId) -> Result<Option<Block>, Failure> {
         let header = self.announced.parts().0;
         let transactions: Vec<_> = self.transactions.iter().flatten().cloned().collect();
         if transactions.len() == self.transactions.len() {
             if header.commits_to(&transactions) {
-                return Ok(Ok(Block {
+                return Ok(Some(Block {
                     header: header.clone(),
                     transactions,
                 }));
             }
             // An id does not cover the signature. The sender may have signed the
             // same transaction twice, and this node may hold the other version
+            self.transactions.fill(None);
             if self.everything {
                 return Err(misbehaved("the block has other transactions"));
             }
             self.everything = true;
-            self.transactions.fill(None);
+            // What they were asked for no longer fits
+            let asked = std::mem::take(&mut self.asked).into_keys();
+            self.others.extend(asked.filter(|other| *other != peer));
         }
-        let positions = (0..).zip(&self.transactions);
-        let missing = positions.filter(|(_, tx)| tx.is_none());
-        Ok(Err(missing.map(|(i, _)| i).collect()))
+        Ok(None)
     }
 }
 
@@ -683,17 +730,15 @@ impl Engine {
             .take_if(|assembly| assembly.announced.header.height <= height);
         self.proposals
             .retain(|_, assembly| assembly.announced.header.height > height);
-        let deadlines = [
-            self.download.as_ref().map(|d| (d.peer, d.deadline)),
-            self.new_block.as_ref().map(|a| (a.peer, a.deadline)),
-        ];
-        let proposals = self.proposals.values().map(|a| (a.peer, a.deadline));
+        let download = self.download.iter().map(|d| (d.peer, d.deadline));
+        let new_block = self.new_block.iter().flat_map(|a| &a.asked);
+        let proposals = self.proposals.values().flat_map(|a| &a.asked);
+        let assemblies = new_block.chain(proposals).map(|(id, at)| (*id, *at));
         let pieces = self.source.iter().flat_map(|source| {
             let deadlines = source.asked.values();
             deadlines.map(|deadline| (source.peer, *deadline))
         });
-        let deadlines = deadlines.into_iter().flatten();
-        for (peer, deadline) in deadlines.chain(proposals).chain(pieces) {
+        for (peer, deadline) in download.chain(assemblies).chain(pieces) {
             if now > deadline {
                 late.insert(peer);
             }
@@ -722,8 +767,9 @@ impl Engine {
         self.peers.remove(&id);
         self.download.take_if(|download| download.peer == id);
         self.source.take_if(|source| source.peer == id);
-        self.new_block.take_if(|assembly| assembly.peer == id);
-        self.proposals.retain(|_, assembly| assembly.peer != id);
+        // `advance` asks somebody else
+        self.new_block.iter_mut().for_each(|a| a.forget(id));
+        self.proposals.values_mut().for_each(|a| a.forget(id));
         self.early.retain(|(peer, _)| *peer != id);
     }
 
@@ -862,7 +908,7 @@ impl Engine {
             Message::BlockTransactions {
                 block,
                 transactions,
-            } => self.on_block_transactions(id, block, transactions, chain)?,
+            } => self.on_block_transactions(id, block, transactions, chain, now)?,
             Message::GetWaiting => {
                 let ids = chain.waiting_ids();
                 for some in ids.chunks(MAX_IDS) {
@@ -1160,6 +1206,11 @@ impl Engine {
         // A request that has no proof yet may come from a mere claim, and must not
         // keep this node from taking the block
         let downloading = self.download.as_ref().is_some_and(|d| d.proven.is_some());
+        if let Some(assembly) = &mut self.new_block
+            && assembly.id == new.header.id()
+        {
+            assembly.add_source(id);
+        }
         if height != ours + 1 || self.new_block.is_some() || downloading {
             return Ok(());
         }
@@ -1171,8 +1222,8 @@ impl Engine {
         if !new.is_whole() {
             return Err(misbehaved("a list of other transactions"));
         }
-        self.new_block = Some(Assembly::new(id, new, chain, now));
-        self.continue_new_block(chain)
+        self.new_block = Some(Assembly::new(new, chain, now));
+        self.continue_new_block(id, chain, now)
     }
 
     fn on_proposal(
@@ -1197,13 +1248,17 @@ impl Engine {
             .keys()
             .next()
             .is_some_and(|oldest| slot < *oldest);
-        if !self.proposals.contains_key(&slot) && !(older && self.proposals.len() > 1) {
-            let assembly = Assembly::new(id, new, chain, now);
+        if let Some(assembly) = self.proposals.get_mut(&slot) {
+            if assembly.id == new.proposal.ballot.block {
+                assembly.add_source(id);
+            }
+        } else if !(older && self.proposals.len() > 1) {
+            let assembly = Assembly::new(new, chain, now);
             self.proposals.insert(slot, assembly);
             while self.proposals.len() > 2 {
                 self.proposals.pop_first();
             }
-            self.continue_proposal(slot, chain)?;
+            self.continue_proposal(id, slot, chain, now)?;
         }
         Ok(())
     }
@@ -1214,33 +1269,45 @@ impl Engine {
         block: Hash,
         transactions: Vec<Transaction>,
         chain: &mut impl Chain,
+        now: u64,
     ) -> Result<(), Failure> {
         let new_block = self.new_block.as_mut();
-        if let Some(assembly) = new_block.filter(|a| a.peer == id && a.id == block)
+        if let Some(assembly) = new_block.filter(|a| a.asked.contains_key(&id) && a.id == block)
             && assembly.fill(transactions.clone())
         {
-            return self.continue_new_block(chain);
+            return self.continue_new_block(id, chain, now);
         }
         let mut proposals = self.proposals.iter_mut();
-        let found = proposals.find(|(_, a)| a.peer == id && a.id == block);
+        let found = proposals.find(|(_, a)| a.asked.contains_key(&id) && a.id == block);
         if let Some((&slot, assembly)) = found
             && assembly.fill(transactions)
         {
-            return self.continue_proposal(slot, chain);
+            return self.continue_proposal(id, slot, chain, now);
         }
         Ok(())
     }
 
-    fn continue_new_block(&mut self, chain: &mut impl Chain) -> Result<(), Failure> {
+    /// `id` is the peer that this node has just heard from.
+    fn continue_new_block(
+        &mut self,
+        id: PeerId,
+        chain: &mut impl Chain,
+        now: u64,
+    ) -> Result<(), Failure> {
         let Some(mut assembly) = self.new_block.take() else {
             return Ok(());
         };
-        match assembly.collect()? {
-            Err(positions) => {
-                self.ask_for_transactions(assembly.peer, assembly.id, positions);
+        match assembly.collect(id) {
+            Err(failure) => {
+                // Somebody else may have the right ones
+                self.new_block = Some(assembly);
+                return Err(failure);
+            }
+            Ok(None) => {
+                self.output.push(assembly.ask(id, now));
                 self.new_block = Some(assembly);
             }
-            Ok(block) => {
+            Ok(Some(block)) => {
                 // Votes may have made it final in the meantime
                 if block.header.height > chain.tip().height {
                     chain.import(&block, Some(&assembly.announced.certificate))?;
@@ -1250,16 +1317,26 @@ impl Engine {
         Ok(())
     }
 
-    fn continue_proposal(&mut self, slot: u64, chain: &mut impl Chain) -> Result<(), Failure> {
+    fn continue_proposal(
+        &mut self,
+        id: PeerId,
+        slot: u64,
+        chain: &mut impl Chain,
+        now: u64,
+    ) -> Result<(), Failure> {
         let Some(mut assembly) = self.proposals.remove(&slot) else {
             return Ok(());
         };
-        match assembly.collect()? {
-            Err(positions) => {
-                self.ask_for_transactions(assembly.peer, assembly.id, positions);
+        match assembly.collect(id) {
+            Err(failure) => {
+                self.proposals.insert(slot, assembly);
+                return Err(failure);
+            }
+            Ok(None) => {
+                self.output.push(assembly.ask(id, now));
                 self.proposals.insert(slot, assembly);
             }
-            Ok(block) => {
+            Ok(Some(block)) => {
                 let new = assembly.announced;
                 // Time has passed since it arrived
                 if chain.check_proposal(&new)? == Relevance::New {
@@ -1272,8 +1349,17 @@ impl Engine {
         Ok(())
     }
 
-    fn ask_for_transactions(&mut self, peer: PeerId, block: Hash, positions: Vec<u16>) {
-        self.send(peer, Message::GetBlockTransactions { block, positions });
+    /// Turns to others who have announced the same, and gives up where nobody is left.
+    fn ask_others_for_transactions(&mut self, now: u64) {
+        if let Some(assembly) = &mut self.new_block {
+            self.output.extend(assembly.ask_another(now));
+        }
+        self.new_block.take_if(|assembly| assembly.asked.is_empty());
+        for assembly in self.proposals.values_mut() {
+            self.output.extend(assembly.ask_another(now));
+        }
+        self.proposals
+            .retain(|_, assembly| !assembly.asked.is_empty());
     }
 
     fn keep_for_later(&mut self, id: PeerId, message: Message, chain: &impl Chain) {
@@ -1376,6 +1462,12 @@ impl Engine {
             return;
         };
         remember(&mut peer.known, keys.iter().copied());
+        for assembly in self.proposals.values_mut() {
+            // This node has the proposal, but not its transactions
+            if keys.contains(&key(&Message::Proposal(assembly.announced.clone()))) {
+                assembly.add_source(id);
+            }
+        }
         let mut missing = Vec::new();
         for key in keys {
             if self.seen.contains(&key) {
@@ -1482,6 +1574,7 @@ impl Engine {
         for message in chain.take_outbox() {
             self.publish(message, chain);
         }
+        self.ask_others_for_transactions(now);
         self.catch_up(chain, now);
         Ok(std::mem::take(&mut self.output))
     }
