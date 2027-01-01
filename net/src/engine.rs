@@ -1130,12 +1130,17 @@ impl Engine {
         let Some(last) = headers.last().filter(|_| headers.len() as u64 <= BATCH) else {
             return Err(misbehaved("wrong number of headers"));
         };
-        match chain.check_final(last, &certificate) {
-            // Before the checkpoint, it may as well be this node that is wrong
-            Err(ImportError::UnknownValidators) if !chain.is_anchored() => {
-                return Err(Failure::Peer(DisconnectReason::OtherBranch));
+        // Votes may have brought these blocks in the meantime, and even an election. Then
+        // those who have signed the proof are not known anymore, which is nobody's fault
+        let known = chain.block(last.height)?;
+        if !known.is_some_and(|known| known.header.id() == last.id()) {
+            match chain.check_final(last, &certificate) {
+                // Before the checkpoint, it may as well be this node that is wrong
+                Err(ImportError::UnknownValidators) if !chain.is_anchored() => {
+                    return Err(Failure::Peer(DisconnectReason::OtherBranch));
+                }
+                result => result?,
             }
-            result => result?,
         }
         // Every header names its parent, so the certificate confirms them all
         let linked = headers.windows(2).all(|two| {

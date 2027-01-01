@@ -3450,6 +3450,51 @@ fn services_start_while_the_network_runs_and_one_node_is_late() {
     assert!(network.faults.is_empty(), "{:?}", network.faults);
 }
 
+/// A node asks for blocks, and votes bring them before the answer does. If there was an
+/// election among them, it no longer knows who has signed the answer.
+#[test]
+fn a_late_answer_from_before_an_election_is_no_offence() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 53);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    network.pay(1, 1);
+    network.run(12_000);
+    let store = network.members[0].node.store();
+    let blocks: Vec<Block> = (1..=network.members[0].node.tip().height)
+        .map(|height| store.block(height).unwrap().unwrap())
+        .collect();
+    let appointed = blocks[0].header.validators_root;
+    let old = blocks.iter().map(|block| block.header.clone());
+    let old: Vec<Header> = old
+        .take_while(|header| header.validators_root == appointed)
+        .collect();
+    assert!(old.len() < blocks.len() && old.len() <= 16);
+    let last = old.last().unwrap().clone();
+    let certificate = store.certificate(last.height).unwrap().unwrap();
+
+    // Blocks that nobody has seen still need a proof
+    let mut other = old.clone();
+    other.last_mut().unwrap().slot += 1;
+    for (member, headers, is_known) in [(4, old, true), (5, other, false)] {
+        network.join_as(load(&spec, usize::MAX, Disk::new()), None);
+        let mut hello = hello_of(&spec, last.slot, 0xee);
+        hello.tip = Some((last.clone(), certificate.clone()));
+        introduce(&mut network, member, EVIL, hello);
+        for block in &blocks {
+            network.members[member].node.import(block, None).unwrap();
+        }
+        assert!(network.members[member].node.validators().is_elected());
+        let answer = Message::Headers {
+            headers,
+            certificate: certificate.clone(),
+        };
+        let output = tell(&mut network, member, EVIL, &answer);
+        assert_eq!(is_disconnected(&output), !is_known, "{output:?}");
+    }
+}
+
 /// The browser is as much of a validator as the servers, also for blocks without
 /// transactions.
 #[test]
