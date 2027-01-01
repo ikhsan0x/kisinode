@@ -113,7 +113,7 @@ jobs:
         with:
           bun-version-file: web/package.json
       - run: cargo build --locked --release -p kisinode
-      - run: bun install --frozen-lockfile && bun run build && bun run check
+      - run: bun install --frozen-lockfile && bun run build && bun run check && bun run test
         working-directory: sdk
       - run: bun install --frozen-lockfile && bun run wasm && bun run build
         working-directory: web

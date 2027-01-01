@@ -93,6 +93,7 @@ import { Session } from './kisinode.js';
 const session = await Session.open(provider, {
 	duration: 3600,                 // seconds, 7 days at most
 	limit: parseEther('2'),         // most KISI, fees included
+	maxFee: parseEther('0.01'),     // most for one transaction, or 0.1 without this
 	contracts: [{ address: game, functions: ['move(uint8)', 'claim()'] }]
 });
 const hash = await session.send([{ to: game, data }]);

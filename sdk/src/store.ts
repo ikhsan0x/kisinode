@@ -16,6 +16,8 @@ export interface Stored {
 	expires: number;
 	/** Id of the transaction that each key has signed. */
 	used: Record<number, Hex>;
+	/** In the smallest unit, as the website has set it. */
+	maxFee?: string;
 }
 
 function open(): Promise<IDBDatabase> {
@@ -73,15 +75,17 @@ export const putBack = (rejected: Stored, before: Stored | undefined) =>
 
 export const forget = (account: Hex) => change<void>((store) => store.delete(account));
 
-/** Writes down that a key is used for this transaction. `false` if it was used for another
- * one, or if this is not the current session. Then its signature must never leave. */
-export const reserve = (account: Hex, number: number, key: number, id: Hex) =>
+/** Writes down that a key of `current` is used for this transaction. `false` if it was used
+ * for another one, or if this is not the current session. Then its signature must never
+ * leave. */
+export const reserve = ({ account, root }: Stored, key: number, id: Hex) =>
 	change<boolean>((store, done) => {
 		done(false);
 		const request = store.get(account);
 		request.onsuccess = () => {
 			const session = request.result as Stored | undefined;
-			if (session?.number !== number || (session.used[key] ?? id) !== id) return;
+			// Two sessions can have the same number, if the first one was never sent
+			if (session?.root !== root || (session.used[key] ?? id) !== id) return;
 			session.used[key] = id;
 			store.put(session);
 			done(true);

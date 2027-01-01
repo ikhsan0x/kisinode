@@ -12,6 +12,9 @@ export interface Limits {
 	duration: number;
 	/** Most KISI that the session can spend, fees included. In the smallest unit. */
 	limit: bigint;
+	/** Most KISI that one transaction can cost besides what it pays, in the smallest unit.
+	 * 0.1 KISI without it. */
+	maxFee?: bigint;
 	/** Whether it can send KISI to anybody. Better not. */
 	payments?: boolean;
 	/** What it can call. 8 contracts at most, with 8 functions each. */
@@ -32,6 +35,9 @@ interface Prepared {
 	maxFeePerGas: Hex;
 	maxPriorityFeePerGas: Hex;
 }
+
+/** Far more than a transaction costs as long as blocks are not full for a long time. */
+const MAX_FEE = 10n ** 17n;
 
 /** The node does not know a session that was opened a moment ago. */
 const OPENING_MS = 60_000;
@@ -67,7 +73,8 @@ export class Session {
 			const keys = new SessionKeys(seed, toBytes(account), Number(number));
 			const expires = Math.floor(Date.now() / 1000) + limits.duration;
 			const root = toHex(keys.root());
-			const stored = { account, number: Number(number), root, seed, expires, used: {} };
+			const maxFee = limits.maxFee?.toString();
+			const stored = { account, number: Number(number), root, seed, expires, used: {}, maxFee };
 			// First, because a session without its keys would be of no use
 			before = await replace(stored);
 			session = new Session(provider, keys, stored);
@@ -126,7 +133,7 @@ export class Session {
 	}
 
 	private async sendNow(calls: Call[]): Promise<Hex> {
-		const { account, number } = this.stored;
+		const { account, number, maxFee } = this.stored;
 		const { ask } = this.provider;
 		const wanted = { from: account, calls: plainCalls(calls), session: true };
 		const prepared = await ask<Prepared>('kisi_prepareTransaction', wanted);
@@ -134,6 +141,10 @@ export class Session {
 		if (Number(prepared.chainId) !== kisinode.id) {
 			throw new ProviderError(-32000, 'the node belongs to another network');
 		}
+		// The node names the price, and nobody looks at it before this signs
+		const fee = BigInt(prepared.gas) * BigInt(prepared.maxFeePerGas);
+		const most = BigInt(maxFee ?? MAX_FEE);
+		if (fee > most) throw new ProviderError(-32000, `the fee could be ${fee}, and at most ${most} is allowed`);
 		const body = encodeBody({
 			chainId: BigInt(prepared.chainId),
 			nonce: BigInt(prepared.nonce),
@@ -147,7 +158,7 @@ export class Session {
 		const [id, transaction] = [toHex(signed.slice(0, 32)), toHex(signed.slice(32))];
 		const key = Number(prepared.nonce) - number - 1;
 		// Before anybody can see the signature. Two of the same key give the key away
-		if (!(await reserve(account, number, key, id))) {
+		if (!(await reserve(this.stored, key, id))) {
 			const message = 'an earlier transaction of this session got lost. Send this one with the wallet';
 			throw new ProviderError(-32000, message);
 		}
