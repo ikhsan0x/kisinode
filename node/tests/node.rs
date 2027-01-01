@@ -152,6 +152,7 @@ fn an_older_database_learns_to_store_results() {
         staking: None,
         extended: false,
         services: false,
+        revised: false,
     };
     let spec = ChainSpec::new(genesis(), vec![upgrade]).unwrap();
     let mut node = Node::with_store(spec.clone(), Store::open(&path).unwrap()).unwrap();
@@ -550,7 +551,7 @@ fn upgrades_are_read_from_a_file() {
     let key = genesis_file::key_to_text(&validator().public_key());
     let json = format!(
         r#"[
-            {{"slot": 5, "validators": ["{key}"]}},
+            {{"slot": 5, "validators": ["{key}"], "revised": true}},
             {{"slot": 9, "rules": {{
                 "slot_seconds": 6, "max_block_len": 100000, "gas_limit": 30000000,
                 "gas_target": 15000000, "gas_per_byte": 300,
@@ -567,6 +568,7 @@ fn upgrades_are_read_from_a_file() {
             staking: None,
             extended: false,
             services: false,
+            revised: true,
         },
         Upgrade {
             slot: 9,
@@ -576,6 +578,7 @@ fn upgrades_are_read_from_a_file() {
             staking: None,
             extended: false,
             services: false,
+            revised: false,
         },
     ];
     assert_eq!(genesis_file::parse_upgrades(&json).unwrap(), expected);

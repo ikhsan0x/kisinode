@@ -572,6 +572,7 @@ fn upgrades_change_the_rules_from_their_slot_on() {
             staking: None,
             extended: false,
             services: false,
+            revised: false,
         },
         Upgrade {
             slot: 20,
@@ -581,6 +582,7 @@ fn upgrades_change_the_rules_from_their_slot_on() {
             staking: None,
             extended: false,
             services: false,
+            revised: false,
         },
     ])
     .unwrap();
@@ -625,6 +627,7 @@ fn an_outdated_node_recognizes_newer_rules() {
         staking: None,
         extended: false,
         services: false,
+        revised: false,
     };
     let new = Chain::with_spec(upgraded(vec![upgrade]).unwrap());
     let old = Chain::with_spec(upgraded(vec![]).unwrap());
@@ -726,6 +729,7 @@ fn broken_upgrades_are_refused() {
         staking: None,
         extended: false,
         services: false,
+        revised: false,
     };
     let invalid = Some(GenesisError::InvalidUpgrades);
     assert!(upgraded(vec![at(1), at(2)]).is_ok());

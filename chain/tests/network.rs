@@ -89,6 +89,7 @@ fn spec_with_contracts(validators: usize, slot: u64) -> ChainSpec {
         staking: None,
         extended: false,
         services: false,
+        revised: false,
     };
     ChainSpec::new(genesis(validators), vec![upgrade]).unwrap()
 }
@@ -1618,6 +1619,7 @@ fn an_upgrade_does_not_stop_the_network() {
         staking: None,
         extended: false,
         services: false,
+        revised: false,
     };
     let new = ChainSpec::new(genesis(4), vec![upgrade]).unwrap();
     let mut network = Network::of_validators(4, 9);

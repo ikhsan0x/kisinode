@@ -61,6 +61,7 @@ pub fn rules(node: &Node) -> Value {
             "staking": upgrade.staking.is_some(),
             "extended": upgrade.extended,
             "services": upgrade.services,
+            "revised": upgrade.revised,
             "rules": upgrade.rules.as_ref().map(view),
         })
     });
@@ -73,6 +74,7 @@ pub fn rules(node: &Node) -> Value {
         "extended": spec.extended_at(slot),
         // The contracts of kips/kip-11.md to kip-14.md, and the automatic calls
         "services": spec.services_at(slot),
+        "revised": spec.revised_at(slot),
         "upgrades": upgrades.collect::<Vec<_>>(),
     })
 }

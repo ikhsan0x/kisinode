@@ -26,7 +26,8 @@ mod validators;
 pub use address::{Address, AddressError};
 pub use amount::{Amount, AmountError};
 pub use genesis::{
-    ChainSpec, Genesis, GenesisError, Rules, SERVICES_GAS_LIMIT, Upgrade, is_extended,
+    ChainSpec, Genesis, GenesisError, REVISED_GAS_LIMIT, Rules, SERVICES_GAS_LIMIT, Upgrade,
+    is_extended,
 };
 pub use merkle::merkle_root;
 pub use system::{

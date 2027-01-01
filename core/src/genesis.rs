@@ -154,11 +154,18 @@ pub struct Upgrade {
     /// Installs the contracts that every network has and makes the automatic calls, for
     /// good. Needs `extended`. See kips/kip-10.md to kip-14.md.
     pub services: bool,
+    /// Stricter rules for stake, random numbers and names, for good. Needs `services`.
+    /// See kips/kip-20.md.
+    pub revised: bool,
 }
 
 /// Smallest gas limit of a block with [`Upgrade::services`]. The largest scheduled calls
 /// would never fit into less, and they would hold up all that are due after them.
 pub const SERVICES_GAS_LIMIT: u64 = 30_000_000;
+
+/// The same for [`Upgrade::revised`]. The contract for random numbers writes down more, and
+/// its largest callback has to fit into its share next to that.
+pub const REVISED_GAS_LIMIT: u64 = 45_000_000;
 
 /// Marks the version of a header with random numbers, see [`crate::block::Header`].
 const EXTENDED_VERSION: u32 = 1 << 16;
@@ -218,6 +225,7 @@ impl ChainSpec {
         {
             return Err(GenesisError::InvalidUpgrades);
         }
+        let revised = first(|upgrade| upgrade.revised);
         if let Some(services) = first(|upgrade| upgrade.services) {
             if extended.is_none_or(|extended| extended > services) {
                 return Err(GenesisError::InvalidUpgrades);
@@ -225,10 +233,19 @@ impl ChainSpec {
             let mut rules = &genesis.rules;
             for (index, upgrade) in upgrades.iter().enumerate() {
                 rules = upgrade.rules.as_ref().unwrap_or(rules);
-                if index >= services && rules.gas_limit < SERVICES_GAS_LIMIT {
+                let least = match revised {
+                    Some(revised) if index >= revised => REVISED_GAS_LIMIT,
+                    _ => SERVICES_GAS_LIMIT,
+                };
+                if index >= services && rules.gas_limit < least {
                     return Err(GenesisError::InvalidRules);
                 }
             }
+        }
+        if let Some(revised) = revised
+            && first(|upgrade| upgrade.services).is_none_or(|services| services > revised)
+        {
+            return Err(GenesisError::InvalidUpgrades);
         }
         let rewards = Amount::TOTAL_SUPPLY.checked_sub(genesis.supply()?);
         let hash = genesis.hash();
@@ -320,6 +337,17 @@ impl ChainSpec {
         self.active(slot).any(|upgrade| upgrade.services)
     }
 
+    /// The first slot with the rules of KIP-20, if one is planned.
+    pub fn revised_from(&self) -> Option<u64> {
+        let first = self.upgrades.iter().find(|upgrade| upgrade.revised);
+        first.map(|upgrade| upgrade.slot)
+    }
+
+    /// Whether the rules of KIP-20 apply in `slot`.
+    pub fn revised_at(&self, slot: u64) -> bool {
+        self.active(slot).any(|upgrade| upgrade.revised)
+    }
+
     /// Version of the rules in `slot`, which every header names.
     pub fn version_at(&self, slot: u64) -> u32 {
         let version = 1 + self.active(slot).count() as u32;
@@ -390,6 +418,7 @@ impl ChainSpec {
             Some(from) => tagged_hash(tag, &[&hash, &from.to_le_bytes()]),
         };
         let hash = add(hash, "KISI-v1/extended-upgrades", self.extended_from());
-        add(hash, "KISI-v1/services-upgrades", self.services_from())
+        let hash = add(hash, "KISI-v1/services-upgrades", self.services_from());
+        add(hash, "KISI-v1/revised-upgrades", self.revised_from())
     }
 }
