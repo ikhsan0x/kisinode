@@ -2,10 +2,11 @@
  * Breaks the contracts of `src/kit` in every line, one change at a time, and tells which
  * changes the tests in `core/tests/kit.rs` do not notice. Takes about 10 minutes.
  *
- *   bun mutate.ts
+ *   bun mutate.ts [part of a path or line]
  *
  * These are left, because they only cost gas: clearing an approval or a link that is empty
- * already, and room for one more byte of an answer in `AccountSignature`.
+ * already, forgetting the link of a destroyed token, and one more byte in
+ * `AccountSignature` that nobody looks at.
  */
 import solc from 'solc-0.9';
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 
 const PARTS = 4;
-if (process.argv.length === 2) {
+if (process.argv.length < 4) {
 	const build = ['test', '-p', 'kisi-core', '--test', 'kit', '--no-run', '--message-format=json'];
 	const { stdout } = spawnSync('cargo', build, { encoding: 'utf8', maxBuffer: 1 << 28 });
 	const program = /"executable":"([^"]+kit[^"]*)"/.exec(stdout)![1];
@@ -21,13 +22,13 @@ if (process.argv.length === 2) {
 	const parts = [...Array(PARTS).keys()].map(
 		(part) =>
 			new Promise((done) =>
-				spawn('bun', [import.meta.path, dir, `${part}`, program], { stdio: 'inherit' }).on('exit', done)
+				spawn('bun', [import.meta.path, dir, `${part}`, program, process.argv[2] ?? ''], { stdio: 'inherit' }).on('exit', done)
 			)
 	);
 	await Promise.all(parts);
 	process.exit(0);
 }
-const [dir, part, program] = [process.argv[2], +process.argv[3], process.argv[4]];
+const [dir, part, program, only] = [process.argv[2], +process.argv[3], process.argv[4], process.argv[5]];
 const parts = PARTS;
 const src = import.meta.dir + '/src/';
 const files = [...readdirSync(src + 'kit').filter((f) => f.endsWith('.sol')).map((f) => 'kit/' + f), ...readdirSync(src + 'kit/lib').map((f) => 'kit/lib/' + f)];
@@ -48,7 +49,7 @@ for (const f of files) sources[f].split('\n').forEach((line, i) => {
 });
 let broken = 0, noticed = 0; const left: string[] = [];
 mutants.forEach(([f, i, next, line], n) => {
-	if (n % parts !== part) return;
+	if (n % parts !== part || !`${f}: ${line}`.includes(only)) return;
 	const lines = sources[f].split('\n'); lines[i] = next;
 	const all = { ...sources, [f]: lines.join('\n') };
 	const input = { language: 'Solidity', sources: Object.fromEntries(names.map((x) => [`kit/${x}.sol`, { content: all[`kit/${x}.sol`] }])), settings: { evmVersion: 'osaka', optimizer: { enabled: true, runs: 200 }, metadata: { bytecodeHash: 'none', appendCBOR: false }, outputSelection: { '*': { '*': ['evm.bytecode.object'] } } } };

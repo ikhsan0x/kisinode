@@ -1459,6 +1459,10 @@ fn the_address_of_a_shared_wallet_follows_from_its_owners() {
         ("BadOwner(address)", &nobody),
     );
     refuses(
+        abi![list(&[NOBODY, user(0)]), 1, 0],
+        ("BadOwner(address)", &nobody),
+    );
+    refuses(
         abi![list(&[user(1), user(1)]), 1, 0],
         ("BadOwner(address)", &twice),
     );
@@ -1663,7 +1667,13 @@ fn owners_can_agree_with_a_signature() {
     );
     assert_eq!(shared::state(&chain, wallet, id), READY);
     refuses(&chain, values, plain("AlreadyApproved()"));
-    chain.run(0, wallet, EXECUTE, &abi![id, calls]);
+    chain.run(0, wallet, EXECUTE, &abi![id, calls.clone()]);
+    // The first owner can do the same for a proposal of another one
+    let end = chain.now() + 60;
+    chain.run(1, wallet, PROPOSE, &abi![calls, end]);
+    let signature = chain.sign(0, own, structure_of(id + 1, hash, word(end), 1));
+    chain.run(4, wallet, APPROVE_FOR, &abi![id + 1, user(0), signature]);
+    assert_eq!(shared::state(&chain, wallet, id + 1), READY);
 }
 
 #[test]
@@ -1793,14 +1803,28 @@ fn new_owners_end_everything_that_waits() {
     }
     let waiting = shared::propose(&mut chain, wallet, &shared::pay(user(3), 1));
     chain.run(1, wallet, APPROVE, &abi![waiting]);
-    let itself = call(SET_OWNERS, &abi![list(&[user(0), wallet]), 1]);
-    let bad = List(abi![abi![wallet, 0, itself]]);
-    let id = shared::propose(&mut chain, wallet, &bad);
-    chain.run(1, wallet, APPROVE, &abi![id]);
-    let reason = call("BadOwner(address)", &abi![wallet]);
-    let details = abi![0, reason];
-    let error = ("CallFailed(uint256,bytes)", &details[..]);
-    chain.refuses(user(0), wallet, (EXECUTE, &abi![id, bad]), error);
+    // The same rules as for a new one, and it cannot own itself
+    for (owners, threshold, reason) in [
+        (
+            vec![user(0), wallet],
+            1,
+            call("BadOwner(address)", &abi![wallet]),
+        ),
+        (
+            vec![user(0), user(0)],
+            1,
+            call("BadOwner(address)", &abi![user(0)]),
+        ),
+        (vec![user(0)], 0, call("BadThreshold()", &[])),
+    ] {
+        let change = call(SET_OWNERS, &abi![list(&owners), threshold]);
+        let bad = List(abi![abi![wallet, 0, change]]);
+        let id = shared::propose(&mut chain, wallet, &bad);
+        chain.run(1, wallet, APPROVE, &abi![id]);
+        let details = abi![0, reason];
+        let error = ("CallFailed(uint256,bytes)", &details[..]);
+        chain.refuses(user(0), wallet, (EXECUTE, &abi![id, bad]), error);
+    }
 
     let calls = List(abi![abi![wallet, 0, call(SET_OWNERS, &change)]]);
     let id = shared::propose(&mut chain, wallet, &calls);
@@ -1984,6 +2008,8 @@ fn proofs_can_end_and_be_renewed() {
         contents(&[CONTENT, CONTENT]),
         until
     ];
+    let all = chain.try_as(user(0), at, call(proofs::MANY, &values));
+    assert_eq!(all.receipt.logs.len(), 2);
     // Whoever has it already stops nobody
     chain.run(0, at, ISSUE, &abi![TOPIC, one, CONTENT, until, ""]);
     let issued = chain.run(0, at, proofs::MANY, &values);
