@@ -29,6 +29,12 @@
 		abi?: Abi;
 		/** Whether the way back leads to this page, because people do more here. */
 		returns?: boolean;
+		/** The page itself shows what comes next, instead of the one of the transaction. */
+		stay?: boolean;
+		/** Small, below the button. */
+		final?: string;
+		/** Looks once more right before signing. Gives why nothing may be signed. */
+		check?: () => Promise<string | null>;
 		onclose: () => void;
 		/** Runs after the transaction was sent, and before its page opens. */
 		onsent?: (id: string) => Promise<void>;
@@ -45,6 +51,9 @@
 		steps,
 		abi,
 		returns = false,
+		stay = false,
+		final,
+		check,
 		onclose,
 		onsent,
 		children
@@ -55,9 +64,14 @@
 		fromUnits(calls.reduce((sum, { value = '0' }) => sum + toUnits(value), 0n))
 	);
 
+	function remaining(fee: string): string {
+		const left = toUnits(app.status!.available) - toUnits(total) - toUnits(fee);
+		return formatAmount(fromUnits(left > 0n ? left : 0n));
+	}
+
 	async function sent(id: string) {
 		await onsent?.(id);
-		await goto(`${here('/transaction')}?id=${id}`, { replaceState: !returns });
+		if (!stay) await goto(`${here('/transaction')}?id=${id}`, { replaceState: !returns });
 	}
 </script>
 
@@ -72,9 +86,13 @@
 				<Fact label={t().contracts.value}>{formatAmount(total, 18)} KISI</Fact>
 			{/if}
 			<Fact label={t().send.fee}>{t().send.about(formatCost(session?.fee ?? fee))}</Fact>
+			{#if app.status}
+				<Fact label={t().send.remaining}>{remaining(session?.fee ?? fee)} KISI</Fact>
+			{/if}
 		</Group>
 		{#if app.status?.peers === 0}<Note>{t().send.offline}</Note>{/if}
-		<Approve {calls} {session} {submit} onsent={sent} />
+		<Approve {calls} {session} {submit} {check} onsent={sent} />
+		{#if final}<p class="small muted final">{final}</p>{/if}
 	{:catch error}
 		<p class="error" role="alert">{error.message}</p>
 	{/await}
@@ -83,5 +101,9 @@
 <style>
 	h2 {
 		font-size: 20px;
+	}
+
+	.final {
+		text-align: center;
 	}
 </style>

@@ -1,0 +1,51 @@
+<script lang="ts">
+	/** A transaction on its way into a block. Says so if it has failed there. */
+	import { pick } from '#lib/desktop/texts/index.ts';
+	import { findTransaction } from '#lib/explorer.svelte.ts';
+	import TransactionFailure from '#lib/ui/details/TransactionFailure.svelte';
+	import TransactionProgress from '#lib/ui/details/TransactionProgress.svelte';
+	import Note from '#lib/ui/Note.svelte';
+	import * as common from '../texts/common.ts';
+	import Result from './Result.svelte';
+
+	interface Props {
+		id: string;
+		/** What is going on, such as the amount. */
+		title: string;
+		note?: string;
+		/** Runs once, when it is in a block and has worked. */
+		ondone: () => void;
+		/** Goes back to where it can be tried again. */
+		onagain: () => void;
+	}
+
+	let { id, title, note, ondone, onagain }: Props = $props();
+
+	const text = $derived(pick(common));
+	const found = findTransaction(() => id);
+	let told = false;
+	$effect(() => {
+		if (told || !found.tx || found.tx.height === null || found.tx.failed) return;
+		told = true;
+		ondone();
+	});
+</script>
+
+{#if found.tx?.failed}
+	<Result kind="bad" title={text.fail.title}><p class="muted">{text.fail.nothing}</p></Result>
+	<TransactionFailure details={found.details} />
+	<button class="button fit" type="button" onclick={onagain}>{text.fail.again}</button>
+{:else}
+	<section>
+		{#if note}<p class="muted">{note}</p>{/if}
+		<h2 class="title">{title}</h2>
+	</section>
+	{#if found.tx}<section class="card stack"><TransactionProgress tx={found.tx} /></section>{/if}
+	<Note icon="info">{text.wait.close}</Note>
+{/if}
+
+<style>
+	h2 {
+		overflow-wrap: anywhere;
+	}
+</style>

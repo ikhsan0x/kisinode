@@ -2,59 +2,71 @@
 	/** How something has ended, in one look. */
 	import type { Snippet } from 'svelte';
 	import Icon from '#lib/ui/Icon.svelte';
+	import type { IconName } from '#lib/ui/icons.ts';
 
 	interface Props {
 		kind: 'good' | 'bad' | 'unsure';
 		title: string;
+		/** Replaces the usual sign of this kind. */
+		icon?: IconName;
 		children?: Snippet;
+		/** Below it, such as buttons. */
+		actions?: Snippet;
 	}
 
-	let { kind, title, children }: Props = $props();
-	const icon = $derived(({ good: 'check', bad: 'close', unsure: 'help' } as const)[kind]);
+	let { kind, title, icon, children, actions }: Props = $props();
+	const SIGNS = { good: 'check', bad: 'close', unsure: 'help' } as const;
 </script>
 
-<div class="result {kind}" role="status">
-	<span class="sign"><Icon name={icon} size={26} width={2.6} /></span>
-	<div>
-		<h2>{title}</h2>
-		{@render children?.()}
+<section class="card stack" role="status" data-result={kind}>
+	<div class="answer">
+		<span class="sign {kind}"><Icon name={icon ?? SIGNS[kind]} size={28} width={2.5} /></span>
+		<div>
+			<h2 class="title">{title}</h2>
+			{@render children?.()}
+		</div>
 	</div>
-</div>
+	{@render actions?.()}
+</section>
 
 <style>
-	.result {
+	.answer {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		gap: 14px;
-		padding: 16px;
-		border-radius: 16px;
-		background: var(--panel);
+	}
+
+	.answer div {
+		flex: 1;
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.sign {
+		display: flex;
 		flex: none;
-		display: grid;
-		place-items: center;
-		width: 48px;
-		height: 48px;
+		align-items: center;
+		justify-content: center;
+		width: 52px;
+		height: 52px;
 		border-radius: 50%;
+		background: var(--cell);
+		color: var(--muted);
+	}
+
+	.good {
 		background: var(--fill);
 		color: var(--on-fill);
 	}
 
-	.bad .sign {
-		background: none;
+	.bad {
 		border: 2px solid var(--red);
+		background: none;
 		color: var(--red);
 	}
 
-	.unsure .sign {
-		background: none;
-		border: 2px solid var(--muted);
-		color: var(--muted);
-	}
-
 	h2 {
-		font-size: 20px;
+		margin-bottom: 4px;
+		font-size: 24px;
 	}
 </style>
