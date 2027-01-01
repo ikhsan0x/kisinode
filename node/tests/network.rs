@@ -129,6 +129,75 @@ async fn addresses_of_the_own_network_are_not_limited() {
     }
 }
 
+/// One of them must not be able to send all the others away.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_is_banned_for_an_address_that_many_share() {
+    for behind_proxy in [false, true] {
+        let (_node, port) = start(behind_proxy).await;
+        let (mut socket, _) = connect(port, None).await.unwrap();
+        send(&mut socket, b"nonsense".to_vec()).await;
+        let end = timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap();
+        assert!(!matches!(end, Some(Ok(Frame::Binary(_)))), "{end:?}");
+        assert!(connect(port, None).await.is_some());
+    }
+}
+
+/// Whoever asks for a lot is heard more slowly, and everybody else as quickly as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_from_one_address_does_not_hold_up_others() {
+    let (_node, port) = start(true).await;
+    let introduce = |visitor: &'static str, node| async move {
+        let (mut socket, mut hello) = connect(port, Some(visitor)).await.unwrap();
+        hello.node = [node; 16];
+        send(&mut socket, Message::Hello(hello).encode()).await;
+        socket
+    };
+    let (mut flood, mut answers) = introduce("203.0.113.1", 1).await.split();
+    tokio::spawn(async move { while let Some(Ok(_)) = answers.next().await {} });
+    let handled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = handled.clone();
+    tokio::spawn(async move {
+        let offer = Message::HaveTransactions((0..1_000u32).map(id).collect()).encode();
+        while flood
+            .send(Frame::Binary(offer.clone().into()))
+            .await
+            .is_ok()
+        {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let handled = || handled.load(std::sync::atomic::Ordering::Relaxed);
+    let second = Duration::from_secs(1);
+    tokio::time::sleep(second).await;
+    let at_first = handled();
+    tokio::time::sleep(second * 2).await;
+    let before = handled();
+    tokio::time::sleep(second).await;
+    let later = handled() - before;
+    assert!(later < at_first / 2, "{at_first}, later {later}");
+
+    let mut other = introduce("203.0.113.2", 2).await;
+    let ping = Frame::Binary(Message::Ping.encode().into());
+    other.send(ping).await.unwrap();
+    let answer = async {
+        while let Some(Ok(Frame::Binary(bytes))) = other.next().await {
+            if matches!(Message::decode(&bytes), Some(Message::Pong)) {
+                return true;
+            }
+        }
+        false
+    };
+    assert_eq!(timeout(second, answer).await, Ok(true));
+}
+
+fn id(number: u32) -> [u8; 32] {
+    let mut id = [0; 32];
+    id[..4].copy_from_slice(&number.to_le_bytes());
+    id
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_ban_covers_the_whole_64_of_an_ipv6_address() {
     let (_node, port) = start(true).await;

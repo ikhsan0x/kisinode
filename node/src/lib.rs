@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod dashboard;
+mod load;
 mod messages;
 pub mod network;
 pub mod rpc;

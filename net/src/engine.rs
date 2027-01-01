@@ -262,6 +262,8 @@ pub struct Engine {
     /// Transactions on their way, and when to give up on them. Keeps the node
     /// from requesting the same one from every peer that offers it.
     requested: BTreeMap<Hash, u64>,
+    /// Whether the last message has brought something that this node needs.
+    useful: bool,
     /// Tip that the peers were told about.
     announced: Hash,
     output: Vec<Output>,
@@ -540,9 +542,16 @@ impl Engine {
             turns: 0,
             last_source: None,
             requested: BTreeMap::new(),
+            useful: false,
             announced: chain.tip().id(),
             output: Vec::new(),
         }
+    }
+
+    /// Whether the last call of [`Engine::received`] has brought a new vote or a part of a
+    /// block or snapshot that this node was waiting for. Handling those may take long.
+    pub fn was_useful(&self) -> bool {
+        self.useful
     }
 
     /// Number of nodes that have introduced themselves.
@@ -660,6 +669,7 @@ impl Engine {
         chain: &mut impl Chain,
         now: u64,
     ) -> anyhow::Result<Vec<Output>> {
+        self.useful = false;
         // Messages may still arrive after the engine has dropped a peer
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.last_heard = now;
@@ -821,7 +831,10 @@ impl Engine {
             Message::Vote(ref vote) => {
                 self.has_arrived(id, &message);
                 match chain.vote(vote.clone())? {
-                    Relevance::New => self.relay(message, chain),
+                    Relevance::New => {
+                        self.useful = true;
+                        self.relay(message, chain);
+                    }
                     Relevance::Early => self.keep_for_later(id, message, chain),
                     Relevance::NotNeeded => {}
                 }
@@ -855,6 +868,7 @@ impl Engine {
                         Some((header, outline)) => {
                             let parts = outline.len();
                             chain.add_outline(header, outline)?;
+                            self.useful = true;
                             if let Some(source) = &mut self.source {
                                 source.outlined = true;
                                 // Asked for with another outline in mind, and not
@@ -884,7 +898,10 @@ impl Engine {
             } => {
                 if self.expects(id, Piece::Part(number), &block, chain, now) {
                     match entries {
-                        Some(entries) => chain.add_part(number, entries)?,
+                        Some(entries) => {
+                            chain.add_part(number, entries)?;
+                            self.useful = true;
+                        }
                         None => self.give_up_source(id),
                     }
                 }
@@ -1185,6 +1202,7 @@ impl Engine {
         }
         if block.header.height > chain.tip().height {
             chain.import(block, certificate.as_ref())?;
+            self.useful = true;
         }
         Ok(())
     }
@@ -1229,6 +1247,7 @@ impl Engine {
         }
         // Validators have it since it was proposed
         if let Some(block) = chain.block_with_id(&new.header.id())? {
+            self.useful = true;
             return Ok(chain.import(&block, Some(&new.certificate))?);
         }
         // Everybody writes this list for themselves
@@ -1253,6 +1272,7 @@ impl Engine {
         }
         if let Some(block) = chain.block_with_id(&new.proposal.ballot.block)? {
             self.relay(Message::Proposal(new.clone()), chain);
+            self.useful = true;
             return Ok(chain.consider(new, block)?);
         }
         let slot = new.proposal.ballot.slot;
@@ -1323,6 +1343,7 @@ impl Engine {
             Ok(Some(block)) => {
                 // Votes may have made it final in the meantime
                 if block.header.height > chain.tip().height {
+                    self.useful = true;
                     chain.import(&block, Some(&assembly.announced.certificate))?;
                 }
             }
@@ -1355,6 +1376,7 @@ impl Engine {
                 if chain.check_proposal(&new)? == Relevance::New {
                     self.passed_on = Some(block.clone());
                     self.relay(Message::Proposal(new.clone()), chain);
+                    self.useful = true;
                     chain.consider(new, block)?;
                 }
             }

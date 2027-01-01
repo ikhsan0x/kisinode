@@ -16,11 +16,11 @@ use std::{
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use kisi_chain::{ChainView, Fault, Storage, hex};
-use kisi_net::{DisconnectReason, Engine, MAX_MESSAGE_LEN, Message, Output, PeerId};
+use kisi_net::{DisconnectReason, Engine, MAX_MESSAGE_LEN, Output, PeerId};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
-    sync::{Semaphore, mpsc},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -33,7 +33,11 @@ use tokio_tungstenite::{
     },
 };
 
-use crate::{Node, SharedNode, random, unix_time};
+use crate::{
+    Node, SharedNode,
+    load::{Backlog, Load, Outgoing},
+    random, unix_time,
+};
 
 /// Every browser of the network may keep a connection to a public server.
 const MAX_INCOMING: usize = 500;
@@ -71,9 +75,11 @@ enum Event {
         name: String,
         ip: Option<IpAddr>,
         /// Dropping this closes the connection.
-        link: mpsc::Sender<Message>,
+        link: mpsc::Sender<Outgoing>,
+        load: Arc<Load>,
     },
-    Received(PeerId, Vec<u8>),
+    /// The permit is for one of the places of this address.
+    Received(PeerId, Vec<u8>, OwnedSemaphorePermit),
     Disconnected(PeerId),
     Tick,
 }
@@ -86,6 +92,8 @@ struct Hub {
     banned: Arc<Mutex<BTreeMap<IpAddr, Instant>>>,
     /// How many incoming connections each address has.
     incoming: Arc<Mutex<BTreeMap<IpAddr, usize>>>,
+    /// What each address demands from this node.
+    loads: Arc<Mutex<BTreeMap<IpAddr, Arc<Load>>>>,
 }
 
 /// Runs until the storage fails. Prints the address it listens on.
@@ -100,6 +108,7 @@ pub async fn run(node: SharedNode, config: Config) -> Result<()> {
         next_id: Arc::default(),
         banned: Arc::default(),
         incoming: Arc::default(),
+        loads: Arc::default(),
     };
     if let Some(address) = config.listen {
         let listener = TcpListener::bind(address)
@@ -131,9 +140,10 @@ fn decide(
     banned: &Mutex<BTreeMap<IpAddr, Instant>>,
 ) -> Result<()> {
     struct Peer {
-        link: mpsc::Sender<Message>,
+        link: mpsc::Sender<Outgoing>,
         name: String,
         ip: Option<IpAddr>,
+        load: Arc<Load>,
     }
     let started = Instant::now();
     let mut peers: BTreeMap<PeerId, Peer> = BTreeMap::new();
@@ -141,10 +151,23 @@ fn decide(
     let mut waiting_for_peers = node.is_syncing();
     let mut log = Log::new(&node.lock());
 
-    while let Some(event) = events.blocking_recv() {
+    let backlog = Backlog::default();
+    let mut last_tick = Instant::now();
+    let mut next = None;
+
+    while let Some(mut event) = next.take().or_else(|| events.blocking_recv()) {
+        // The turn of the node itself does not wait behind what peers have sent
+        if matches!(event, Event::Tick) {
+            last_tick = Instant::now();
+        } else if last_tick.elapsed() > TICK {
+            last_tick = Instant::now();
+            next = Some(std::mem::replace(&mut event, Event::Tick));
+        }
         let now = started.elapsed().as_millis() as u64;
         let mut guard = node.lock();
+        let began = Instant::now();
         let mut chain = ChainView::at(&mut guard, unix_time().as_secs());
+        let mut sender = None;
         let output = match event {
             Event::Connected {
                 id,
@@ -152,11 +175,29 @@ fn decide(
                 name,
                 ip,
                 link,
+                load,
             } => {
-                peers.insert(id, Peer { link, name, ip });
+                let peer = Peer {
+                    link,
+                    name,
+                    ip,
+                    load,
+                };
+                peers.insert(id, peer);
                 engine.connected(id, outgoing, &chain, now)?
             }
-            Event::Received(id, bytes) => engine.received(id, &bytes, &mut chain, now)?,
+            Event::Received(id, bytes, _place) => {
+                let output = engine.received(id, &bytes, &mut chain, now)?;
+                // What the node needs is not at the expense of whoever has brought it
+                let spent = if engine.was_useful() {
+                    Duration::ZERO
+                } else {
+                    began.elapsed()
+                };
+                let load = peers.get(&id).map(|peer| peer.load.clone());
+                sender = load.map(|load| (id, load, spent));
+                output
+            }
             Event::Disconnected(id) => {
                 if let Some(peer) = peers.remove(&id) {
                     println!("Disconnected from {}.", peer.name);
@@ -172,12 +213,18 @@ fn decide(
 
         waiting_for_peers &= engine.peer_count() == 0 && started.elapsed() < STARTUP_GRACE;
         node.set_network(engine.peer_count(), behind || waiting_for_peers);
+        let mut answers = 0;
         for action in output {
             match action {
                 Output::Send(id, message) => {
-                    let failed = peers
-                        .get(&id)
-                        .is_some_and(|peer| peer.link.try_send(message).is_err());
+                    let failed = peers.get(&id).is_some_and(|peer| {
+                        let bytes = message.encode();
+                        if sender.as_ref().is_some_and(|(sender, ..)| *sender == id) {
+                            answers += bytes.len();
+                        }
+                        let outgoing = backlog.add(bytes, &peer.load);
+                        outgoing.is_none_or(|outgoing| peer.link.try_send(outgoing).is_err())
+                    });
                     if failed {
                         // Too slow, or already gone. Closing the link makes the
                         // connection report itself as disconnected
@@ -199,6 +246,9 @@ fn decide(
                     }
                 }
             }
+        }
+        if let Some((_, load, spent)) = sender {
+            load.charge(spent, answers, Instant::now());
         }
     }
     Ok(())
@@ -352,7 +402,8 @@ async fn accept(listener: TcpListener, proxy_header: Option<HeaderName>, hub: Hu
             let _direct = direct;
             let mut forwarded = None;
             let _ = socket.set_nodelay(true);
-            let mut ip = Some(address.ip());
+            // Strangers may share an address of the own network, so it names nobody
+            let mut ip = Some(address.ip()).filter(|ip| !is_shared(*ip));
             let check = |request: &Request, response: Response| {
                 if let Some(header) = &proxy_header {
                     ip = address_in(request.headers(), header);
@@ -468,6 +519,18 @@ impl Hub {
         until.is_some_and(|until| *until > Instant::now())
     }
 
+    /// Connections of unknown addresses count for themselves.
+    fn load_of(&self, ip: Option<IpAddr>) -> Arc<Load> {
+        let Some(ip) = ip else {
+            return Arc::default();
+        };
+        let mut loads = self.loads.lock().expect("no code panics with this lock");
+        // Whoever connects again is not done with what it owes
+        let now = Instant::now();
+        loads.retain(|_, load| Arc::strong_count(load) > 1 || !load.is_forgettable(now));
+        loads.entry(subscriber(ip)).or_default().clone()
+    }
+
     /// `None` if this address has all that it may.
     fn take_place(&self, ip: IpAddr) -> Option<Place> {
         let address = subscriber(ip);
@@ -491,13 +554,15 @@ impl Hub {
         ip: Option<IpAddr>,
     ) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (link, mut queue) = mpsc::channel::<Message>(MAX_QUEUED);
+        let (link, mut queue) = mpsc::channel(MAX_QUEUED);
+        let load = self.load_of(ip);
         let connected = Event::Connected {
             id,
             outgoing,
             name,
             ip,
             link,
+            load: load.clone(),
         };
         // Fails only while the node shuts down
         if self.events.send(connected).await.is_err() {
@@ -505,8 +570,9 @@ impl Hub {
         }
         let (mut sink, mut stream) = socket.split();
         let write = async {
-            while let Some(message) = queue.recv().await {
-                let frame = Frame::Binary(message.encode().into());
+            while let Some(mut message) = queue.recv().await {
+                // Counts until it is sent
+                let frame = Frame::Binary(std::mem::take(&mut message.bytes).into());
                 if !matches!(timeout(WRITE_TIMEOUT, sink.send(frame)).await, Ok(Ok(()))) {
                     break;
                 }
@@ -514,12 +580,16 @@ impl Hub {
         };
         let read = async {
             while let Some(Ok(frame)) = stream.next().await {
-                let received = match frame {
-                    Frame::Binary(bytes) => Event::Received(id, bytes.into()),
+                let bytes = match frame {
+                    Frame::Binary(bytes) => bytes.into(),
                     // Answered by the library
                     Frame::Ping(_) | Frame::Pong(_) => continue,
                     Frame::Text(_) | Frame::Close(_) | Frame::Frame(_) => break,
                 };
+                let Some(place) = load.turn().await else {
+                    break;
+                };
+                let received = Event::Received(id, bytes, place);
                 if self.events.send(received).await.is_err() {
                     break;
                 }
