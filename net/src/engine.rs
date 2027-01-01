@@ -50,6 +50,8 @@ const HELLO_TIMEOUT_MS: u64 = 10_000;
 const RETRY_WAITING_MS: u64 = 1_000;
 /// After this, a transaction may be requested from someone else.
 const TRANSACTION_TIMEOUT_MS: u64 = 5_000;
+/// Others to remember who have offered the same transaction.
+const MAX_OFFERS: usize = 4;
 /// The same for a proposal or vote, which is needed soon.
 const VOTE_TIMEOUT_MS: u64 = 1_000;
 /// How long a peer may take for a block it claims to have. A 100 KB block needs
@@ -66,6 +68,12 @@ const QUICK_DOWNLOAD_MS: u64 = 3_000;
 /// The same for a part of a snapshot. The other node may have to read its whole state
 /// first.
 const PIECE_TIMEOUT_MS: u64 = 30_000;
+/// One that is on its way gets more time whenever another one arrives, but not more than
+/// this. It is enough for 4 pieces of 200 KB at 14 KB per second.
+const SLOWEST_PIECE_MS: u64 = 60_000;
+/// After this, another one gets a turn to send a snapshot. What has arrived is kept if both
+/// cut it in the same way.
+const SOURCE_TURN_MS: u64 = 600_000;
 /// How long to look for somebody with the snapshot before going on without.
 const GIVE_UP_AFTER_MS: u64 = 15_000;
 /// Shows that a peer is alive, and how long messages take. Proxies also close
@@ -261,7 +269,7 @@ pub struct Engine {
     last_source: Option<(PeerId, bool)>,
     /// Transactions on their way, and when to give up on them. Keeps the node
     /// from requesting the same one from every peer that offers it.
-    requested: BTreeMap<Hash, u64>,
+    requested: BTreeMap<Hash, Offered>,
     /// Whether the last message has brought something that this node needs.
     useful: bool,
     /// Tip that the peers were told about.
@@ -329,14 +337,22 @@ struct Wanted {
     deadline: u64,
 }
 
+/// A transaction that was requested.
+struct Offered {
+    deadline: u64,
+    /// Who has offered it too, in case that it does not arrive.
+    others: VecDeque<PeerId>,
+}
+
 /// The peer whose outline of a snapshot this node follows. Only it is asked for the
 /// parts, since others may cut the same state in another way.
 struct Source {
     peer: PeerId,
     /// Whether its outline has arrived.
     outlined: bool,
-    /// What is on its way, and when to give up on it.
-    asked: BTreeMap<Piece, u64>,
+    since: u64,
+    /// What is on its way, when to give up on it, and the latest time for that.
+    asked: BTreeMap<Piece, (u64, u64)>,
 }
 
 struct Download {
@@ -730,13 +746,7 @@ impl Engine {
                 .saturating_sub(recovered.try_into().unwrap_or(u32::MAX));
             peer.bad_since += recovered * 1_000;
         }
-        let requests = self.requested.len();
-        self.requested.retain(|_, deadline| now <= *deadline);
-        if self.requested.len() < requests {
-            // Someone else may still have what did not arrive
-            let peers = self.peers.values_mut();
-            peers.for_each(|peer| peer.ask_waiting = Some(now));
-        }
+        self.ask_again_for_transactions(now);
         // Once there is a block at this height, honest peers forget the others, and
         // cannot answer anymore
         let height = chain.tip().height;
@@ -750,7 +760,7 @@ impl Engine {
         let assemblies = new_block.chain(proposals).map(|(id, at)| (*id, *at));
         let pieces = self.source.iter().flat_map(|source| {
             let deadlines = source.asked.values();
-            deadlines.map(|deadline| (source.peer, *deadline))
+            deadlines.map(|(deadline, _)| (source.peer, *deadline))
         });
         for (peer, deadline) in download.chain(assemblies).chain(pieces) {
             if now > deadline {
@@ -947,8 +957,11 @@ impl Engine {
                     let wanted = self.choose_transactions(id, &ids, chain);
                     if !wanted.is_empty() {
                         let deadline = now + TRANSACTION_TIMEOUT_MS;
-                        self.requested
-                            .extend(wanted.iter().map(|id| (*id, deadline)));
+                        let request = |id: &Hash| {
+                            let others = VecDeque::new();
+                            (*id, Offered { deadline, others })
+                        };
+                        self.requested.extend(wanted.iter().map(request));
                         self.send(id, Message::GetTransactions(wanted));
                     }
                 }
@@ -1541,13 +1554,54 @@ impl Engine {
         let mut chosen = BTreeSet::new();
         peer.requested.retain(|id| self.requested.contains_key(id));
         let room = MAX_REQUESTED_PER_PEER.saturating_sub(peer.requested.len());
-        let lacking = ids.iter().filter(|id| {
-            chain.waiting(id).is_none() && !self.requested.contains_key(*id) && chosen.insert(**id)
+        let lacking = ids.iter().filter(|hash| {
+            if let Some(offered) = self.requested.get_mut(*hash) {
+                let others = &mut offered.others;
+                let is_new = !peer.requested.contains(*hash) && !others.contains(&id);
+                if is_new && others.len() < MAX_OFFERS {
+                    others.push_back(id);
+                }
+                return false;
+            }
+            chain.waiting(hash).is_none() && chosen.insert(**hash)
         });
         // In the order of the offer, in which each one can be accepted
         let lacking: Vec<Hash> = lacking.take(room).copied().collect();
         peer.requested.extend(&lacking);
         lacking
+    }
+
+    /// Turns to whoever has offered the same, and not to the one who did not send it. Else
+    /// that one could offer it again first, and keep it away from this node.
+    fn ask_again_for_transactions(&mut self, now: u64) {
+        let mut requests: BTreeMap<PeerId, Vec<Hash>> = BTreeMap::new();
+        let peers = &self.peers;
+        let mut is_lost = false;
+        self.requested.retain(|hash, offered| {
+            if now <= offered.deadline {
+                return true;
+            }
+            offered.deadline = now + TRANSACTION_TIMEOUT_MS;
+            while let Some(other) = offered.others.pop_front() {
+                if peers.contains_key(&other) {
+                    requests.entry(other).or_default().push(*hash);
+                    return true;
+                }
+            }
+            is_lost = true;
+            false
+        });
+        for (id, hashes) in requests {
+            self.peer(id).requested.extend(&hashes);
+            for some in hashes.chunks(MAX_IDS) {
+                self.send(id, Message::GetTransactions(some.to_vec()));
+            }
+        }
+        if is_lost {
+            // Someone else may still have it
+            let peers = self.peers.values_mut();
+            peers.for_each(|peer| peer.ask_waiting = Some(now));
+        }
     }
 
     /// Asks the next one if somebody has not sent what it offered.
@@ -1680,8 +1734,9 @@ impl Engine {
         let expected = source.asked.remove(&piece).is_some();
         if expected {
             // The others may only just have started on their way
-            let deadlines = source.asked.values_mut();
-            deadlines.for_each(|deadline| *deadline = now + PIECE_TIMEOUT_MS);
+            for (deadline, latest) in source.asked.values_mut() {
+                *deadline = (now + PIECE_TIMEOUT_MS).min(*latest);
+            }
         }
         expected
     }
@@ -1698,13 +1753,21 @@ impl Engine {
     /// same way. The answers arrive after the outline of this peer, and are checked
     /// against that one.
     fn ask_for_snapshot(&mut self, block: Hash, chain: &mut impl Chain, now: u64) {
-        let deadline = now + PIECE_TIMEOUT_MS;
+        let deadline = (now + PIECE_TIMEOUT_MS, now + SLOWEST_PIECE_MS);
+        let mut last = None;
+        let several = self.peers.values().filter(|peer| peer.snapshots).count() > 1;
+        let is_long =
+            |source: &mut Source| several && now.saturating_sub(source.since) > SOURCE_TURN_MS;
+        if let Some(source) = self.source.take_if(is_long) {
+            last = Some(source.peer);
+        }
         if self.source.is_none() {
-            let mut peers = self.peers.iter();
-            if let Some((&id, _)) = peers.find(|(_, peer)| peer.snapshots) {
+            let peers = self.peers.iter().filter(|(_, peer)| peer.snapshots);
+            if let Some((&id, _)) = peers.min_by_key(|(id, _)| Some(**id) <= last) {
                 self.source = Some(Source {
                     peer: id,
                     outlined: false,
+                    since: now,
                     asked: BTreeMap::from([(Piece::Outline, deadline)]),
                 });
                 self.send(id, Message::GetSnapshot(block));

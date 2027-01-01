@@ -3741,7 +3741,11 @@ fn a_false_copy_of_a_block_leaves_the_vote_on_it() {
 
 /// A new node that waits for a snapshot with several parts, and the outline of it.
 fn waiting_for_a_snapshot() -> (Network, ChainSpec, usize, Checkpoint, Header) {
-    let (mut network, spec) = grown_network(38, 4_000);
+    waiting_for(4_000)
+}
+
+fn waiting_for(extra: u32) -> (Network, ChainSpec, usize, Checkpoint, Header) {
+    let (mut network, spec) = grown_network(38, extra);
     let checkpoint = newest_checkpoint(&network, 0);
     let store = network.members[0].node.store();
     let header = store.header(checkpoint.height).unwrap().unwrap();
@@ -3814,6 +3818,36 @@ fn parts_of_a_snapshot_come_from_whoever_sent_the_outline() {
         assert_eq!(dropped.len(), expected, "ending {ending}: {dropped:?}");
         assert!(dropped.iter().all(|r| *r == DisconnectReason::Timeout));
     }
+}
+
+/// One part now and then must not be enough to keep a new node from asking others.
+#[test]
+fn a_snapshot_has_to_arrive_fast_enough_as_a_whole() {
+    let (mut network, spec, new, checkpoint, header) = waiting_for(12_000);
+    let block = checkpoint.id;
+    introduce(&mut network, 0, EVIL, hello_of(&spec, header.slot, 0xee));
+    introduce(&mut network, new, EVIL, hello_of(&spec, header.slot, 0xee));
+    let ask = |network: &mut Network, request: Message| {
+        let mut output = tell(network, 0, EVIL, &request).into_iter();
+        let answer = output.find_map(|action| match action {
+            Output::Send(EVIL, answer) => Some(answer),
+            _ => None,
+        });
+        answer.unwrap()
+    };
+    let outline = ask(&mut network, Message::GetSnapshot(block));
+    tell(&mut network, new, EVIL, &outline);
+    for number in 0..8 {
+        network.now += 29_000;
+        let output = network.with(new, |engine, chain, now| engine.tick(chain, now));
+        if is_disconnected(&output) {
+            assert!(number > 0);
+            return;
+        }
+        let part = ask(&mut network, Message::GetSnapshotPart { block, number });
+        tell(&mut network, new, EVIL, &part);
+    }
+    panic!("still waits for the same one");
 }
 
 /// Once every peer has said no, the node goes on with blocks, even if one of them had
@@ -4704,6 +4738,31 @@ fn nobody_can_use_up_what_another_peer_may_offer() {
     say_to(&mut attack.network, 0, 3, &Message::HaveVotes(vec![vote]));
     let output = attack.tick_after(1_100);
     assert_eq!(asked(&output, 3), [vote]);
+}
+
+/// Else it could offer a transaction again and again, always first, and keep it away.
+#[test]
+fn whoever_does_not_send_a_transaction_is_not_asked_again_before_others() {
+    let mut attack = Attack::new();
+    for (id, node) in [(1, 0xe1), (2, 0xe2)] {
+        let mut hello = attack.hello();
+        hello.node = [node; 16];
+        add_peer(&mut attack.network, 0, id, false, hello);
+    }
+    let wanted = sha3_256(&[b"a transaction"]);
+    let offer = Message::HaveTransactions(vec![wanted]);
+    let asks = |output: &[Output], from| {
+        let request = Message::GetTransactions(vec![wanted]);
+        output.contains(&Output::Send(from, request))
+    };
+    assert!(asks(&say_to(&mut attack.network, 0, 1, &offer), 1));
+    for _ in 0..3 {
+        // Each time, both offer it, and the first one is faster
+        assert_eq!(say_to(&mut attack.network, 0, 1, &offer), []);
+        assert_eq!(say_to(&mut attack.network, 0, 2, &offer), []);
+    }
+    let output = attack.tick_after(5_100);
+    assert!(asks(&output, 2) && !asks(&output, 1), "{output:?}");
 }
 
 #[test]
