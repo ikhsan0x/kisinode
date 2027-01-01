@@ -11,13 +11,15 @@ use kisi_chain::{
     mentions,
 };
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, KISI_VRF, MULTI_SEND, Rules, Step,
-    Transaction, TransactionBody, Upgrade, ValidatorSet,
+    Action, Address, Amount, ChainSpec, Genesis, KISI_NAMES, KISI_SCHEDULER, KISI_VRF, MULTI_SEND,
+    Rules, Step, Transaction, TransactionBody, Upgrade, ValidatorSet,
     block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, OneTimeKeys, PublicKey, SecretKey, sha3_256, tagged_hash},
     evm::{NEW_ACCOUNT_GAS, keccak},
-    ledger::{Automatic, BlockError, InvalidTransaction, build_block_with, verify_block},
+    ledger::{
+        Automatic, BlockError, InvalidTransaction, Simulation, build_block_with, verify_block,
+    },
     randomness::Links,
     session::{SessionAction, SessionError},
     staking::{StakeAction, StakingRules},
@@ -96,6 +98,20 @@ fn spec_with_contracts(validators: usize, slot: u64) -> ChainSpec {
 
 const PERIOD: u64 = 10;
 
+/// Whether this file runs as a part of `network_revised.rs`, where networks with stakes and
+/// services follow the rules of kips/kip-20.md from their first slot on.
+fn is_revised() -> bool {
+    module_path!().contains("revised")
+}
+
+/// Room for the largest calls of the services.
+fn large_blocks() -> Option<Rules> {
+    Some(Rules {
+        gas_limit: 60_000_000,
+        ..Rules::default()
+    })
+}
+
 /// Allows everything from slot 1 on. A period takes a minute.
 fn spec_with_stakes(validators: usize) -> ChainSpec {
     spec_with_stakes_and(validators, 1)
@@ -103,10 +119,14 @@ fn spec_with_stakes(validators: usize) -> ChainSpec {
 
 /// Sessions and random numbers only come in a later slot.
 fn spec_with_stakes_and(validators: usize, extended: u64) -> ChainSpec {
+    let is_revised = is_revised() && extended == 1;
     let mut upgrades = vec![Upgrade {
         slot: 1,
+        rules: large_blocks().filter(|_| is_revised),
         contracts: true,
         extended: extended == 1,
+        services: is_revised,
+        revised: is_revised,
         staking: Some(StakingRules {
             period_slots: PERIOD,
             max_validators: 6,
@@ -1866,7 +1886,8 @@ fn a_node_refuses_what_no_block_would_take() {
     assert!(matches!(error, SubmitError::Invalid(error) if error == expected));
 
     // More gas than a whole block has
-    let rules = Rules::default();
+    let node = &network.members[0].node;
+    let rules = node.spec().rules_at(node.next_slot()).clone();
     body.action = Action::Create {
         value: Amount::ZERO,
         init_code: NOTARY.to_vec(),
@@ -2251,7 +2272,14 @@ fn a_large_snapshot_survives_a_bad_connection() {
     network.assert_agreement();
     assert_same_state(&network, 0, 4);
     let parts = network.sent("SnapshotPart");
-    assert!((8..40).contains(&parts), "{parts}");
+    // Each one again at most a few times
+    introduce(&mut network, 0, EVIL, hello_of(&spec, 1, 0xee));
+    let output = tell(&mut network, 0, EVIL, &Message::GetSnapshot(checkpoint.id));
+    let [Output::Send(EVIL, Message::Snapshot { content, .. })] = &output[..] else {
+        panic!("{output:?}");
+    };
+    let needed = content.as_ref().unwrap().1.len() as usize;
+    assert!((needed..5 * needed).contains(&parts), "{parts}");
 }
 
 /// Anybody can find accounts or storage slots whose keys start with the same bits. They
@@ -3189,6 +3217,9 @@ fn spec_with_services(validators: usize) -> ChainSpec {
 /// The same with elected validators, whose services start in `slot`.
 fn spec_with_stakes_and_services(validators: usize, slot: u64) -> ChainSpec {
     let mut upgrades = spec_with_stakes(validators).upgrades().to_vec();
+    if upgrades[0].services {
+        return ChainSpec::new(genesis(validators), upgrades).unwrap();
+    }
     if slot == upgrades[0].slot {
         upgrades[0].services = true;
     } else {
@@ -3407,6 +3438,10 @@ fn a_node_keeps_who_has_paid_its_owner_without_a_transaction_to_them() {
 /// A node with the old program stops, and agrees again after its update.
 #[test]
 fn services_start_while_the_network_runs_and_one_node_is_late() {
+    if is_revised() {
+        // They are there from the start
+        return;
+    }
     let slot = 45;
     let new = spec_with_stakes_and_services(4, slot);
     let old = spec_with_stakes(4);
@@ -3449,6 +3484,127 @@ fn services_start_while_the_network_runs_and_one_node_is_late() {
     let expected: Vec<_> = automatic_after(&network, 0);
     network.restart(0, &new);
     assert_eq!(automatic_after(&network, 0), expected);
+    assert!(network.faults.is_empty(), "{:?}", network.faults);
+}
+
+fn name_call(signature: &str, words: &[[u8; 32]]) -> Vec<u8> {
+    let mut input = keccak(signature.as_bytes())[..4].to_vec();
+    words.iter().for_each(|word| input.extend(word));
+    input
+}
+
+/// The rules of KIP-20 start while the network runs. A validator and another node still have
+/// the old program: both stop without doing anything wrong, and go on after their update.
+#[test]
+fn stricter_rules_start_while_the_network_runs_and_some_are_late() {
+    if is_revised() {
+        return;
+    }
+    let slot = 60;
+    let upgrade = |slot| Upgrade {
+        slot,
+        rules: large_blocks(),
+        ..Upgrade::default()
+    };
+    let mut upgrades = spec_with_stakes(4).upgrades().to_vec();
+    upgrades.push(Upgrade {
+        services: true,
+        ..upgrade(2)
+    });
+    let old = ChainSpec::new(genesis(4), upgrades.clone()).unwrap();
+    upgrades.push(Upgrade {
+        revised: true,
+        ..upgrade(slot)
+    });
+    let new = ChainSpec::new(genesis(4), upgrades).unwrap();
+
+    let mut network = Network::with_spec(&new, 51);
+    network.join_as(load(&old, usize::MAX, Disk::new()), None);
+    network.restart(3, &old);
+    (0..3).for_each(|other| network.connect(3, other));
+    network.connect(4, 0);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    while network.now < (slot - 6) * 6_000 {
+        network.pay(1, 1);
+        network.run(6_000);
+    }
+    // They are the same until the upgrade, so all of them can work together
+    network.assert_agreement();
+    let mut name = [0; 32];
+    name[..4].copy_from_slice(b"sari");
+    let mut owner = [0; 32];
+    owner[12..].copy_from_slice(account(2).address().as_bytes());
+    let secret = [7; 32];
+    let commitment = keccak(&[name, owner, secret].concat());
+    let commit = name_call("commit(bytes32)", &[commitment]);
+    network.submit(0, invoke(&network, 2, KISI_NAMES, "0", commit));
+    network.run(12_000);
+    let register = "register(bytes32,address,uint8,bytes32)";
+    let register = name_call(register, &[name, owner, word(1), secret]);
+    network.submit(0, invoke(&network, 2, KISI_NAMES, "100", register));
+    network.run(6_000);
+    let code = |network: &Network, at| network.members[0].node.ledger().code(at).unwrap();
+    let before = [KISI_VRF, KISI_NAMES].map(|at| code(&network, at).unwrap());
+    // Asked with the old rules, answered with the new ones
+    while network.members[0].node.tip().slot < slot - 2 {
+        network.pay(1, 1);
+        network.run(3_000);
+    }
+    network.submit(1, request(&network, 3, 4));
+    while network.now < (slot + 1) * 6_000 {
+        network.run(6_000);
+    }
+    network.pay(1, 1);
+    network.run(120_000);
+    let tip = network.members[0].node.tip().clone();
+    assert!(tip.slot > slot);
+    let after = [KISI_VRF, KISI_NAMES].map(|at| code(&network, at).unwrap());
+    assert!(before[0] != after[0] && before[1] != after[1]);
+
+    for late in [3, 4] {
+        let node = &network.members[late].node;
+        assert!(node.is_outdated(), "member {late}");
+        assert!(node.tip().slot < slot);
+    }
+    assert!(network.faults.is_empty(), "{:?}", network.faults);
+    for late in [3, 4] {
+        network.restart(late, &new);
+        (0..3).for_each(|other| network.connect(late, other));
+    }
+    network.join_as(load(&new, usize::MAX, Disk::new()), None);
+    network.connect(5, 2);
+    for _ in 0..3 * PERIOD {
+        network.pay(1, 1);
+        network.run(6_000);
+    }
+    network.assert_agreement();
+    for other in 3..6 {
+        assert_same_state(&network, 0, other);
+    }
+    // The validator that was late builds blocks again
+    let node = &network.members[0].node;
+    let header = |height| node.store().header(height).unwrap().unwrap();
+    let late = validator_address(3);
+    let heights = tip.height + 1..=node.tip().height;
+    assert!(
+        heights
+            .clone()
+            .any(|height| header(height).proposer == late)
+    );
+    // Nothing waits anymore, and the name is still there
+    assert_eq!(node.ledger().storage(KISI_VRF, [0; 32]).unwrap(), [0; 32]);
+    let resolve = Simulation {
+        sender: account(1).address(),
+        to: Some(KISI_NAMES),
+        value: Amount::ZERO,
+        input: name_call("resolve(bytes32)", &[name]),
+        steps: Vec::new(),
+        gas_limit: 1_000_000,
+        encoded_len: 0,
+    };
+    assert_eq!(node.simulate(&resolve).unwrap().output, owner);
     assert!(network.faults.is_empty(), "{:?}", network.faults);
 }
 
@@ -3495,6 +3651,30 @@ fn a_late_answer_from_before_an_election_is_no_offence() {
         let output = tell(&mut network, member, EVIL, &answer);
         assert_eq!(is_disconnected(&output), !is_known, "{output:?}");
     }
+}
+
+/// Wallets and explorers see new stake at once, and which part of it earns nothing yet.
+#[test]
+fn new_stake_is_shown_before_it_earns() {
+    let mut network = Network::with_spec(&spec_with_stakes(4), 52);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run(12_000);
+    let total = |amounts: &[(Address, Amount)]| -> u128 {
+        let units = amounts.iter().map(|(_, amount)| amount.units());
+        units.sum::<u128>() / Amount::ONE_KISI.units()
+    };
+    let node = &network.members[0].node;
+    let own = node.stakes_of(account(0).address()).unwrap();
+    assert_eq!((own.delegations.len(), total(&own.delegations)), (4, 800));
+    let waiting = if is_revised() { 800 } else { 0 };
+    assert_eq!(total(&own.waiting), waiting);
+    let shown = node.stakes().unwrap().unwrap().validators;
+    assert!(shown.iter().all(|v| v.stake == "200".parse().unwrap()));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    let node = &network.members[0].node;
+    let own = node.stakes_of(account(0).address()).unwrap();
+    assert_eq!((own.waiting.len(), own.delegations.len()), (0, 4));
 }
 
 /// The browser is as much of a validator as the servers, also for blocks without
@@ -3942,7 +4122,7 @@ fn a_snapshot_that_nobody_has_after_all_is_given_up() {
 /// Blocks that contradict the checkpoint are no reason to throw away what belongs to it.
 #[test]
 fn nobody_can_interrupt_a_snapshot_with_other_blocks() {
-    let (mut network, spec, new, _, header) = waiting_for_a_snapshot();
+    let (mut network, spec, new, _, header) = waiting_for(12_000);
     network.connect(new, 0);
     while network.members[new].node.arrived() == Some(0.0) {
         network.run(10);
