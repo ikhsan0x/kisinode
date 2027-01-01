@@ -3,6 +3,7 @@
  * mean. Lives on the page, because workers have no `RTCPeerConnection`.
  */
 import type { NetworkConfig } from '../config';
+import { Backlog, type Handled } from './backlog';
 import type { FromRoom, ToRoom } from './signal';
 
 /** Browsers to connect to, and the most to accept. */
@@ -51,6 +52,7 @@ export class Links {
 	private nextPeer = 1;
 	private links = new Map<number, Link>();
 	private attempts = new Map<string, Attempt>();
+	private backlog = new Backlog();
 	private room?: WebSocket;
 	private self = '';
 	/** Members that broke the rules, or that turned out to be useless. */
@@ -102,6 +104,11 @@ export class Links {
 		this.remove(peer);
 	}
 
+	/** Has to be told what the worker has done with the messages. */
+	handled(all: Handled[]): void {
+		this.backlog.handled(all);
+	}
+
 	/** Changing this means to introduce oneself again. */
 	setOnMap(onMap: boolean): void {
 		if (onMap === this.onMap) return;
@@ -151,10 +158,18 @@ export class Links {
 		return peer;
 	}
 
+	private received(peer: number, data: ArrayBuffer): void {
+		// More can still arrive while the connection closes
+		if (!this.links.has(peer)) return;
+		if (this.backlog.add(peer, data.byteLength)) this.events.received(peer, new Uint8Array(data));
+		else this.drop(peer, 'too_much');
+	}
+
 	private remove(peer: number): void {
 		const link = this.links.get(peer);
 		if (!link) return;
 		this.links.delete(peer);
+		this.backlog.forget(peer);
 		link.close();
 		this.events.disconnected(peer);
 		this.events.changed();
@@ -180,7 +195,7 @@ export class Links {
 			);
 		};
 		socket.onmessage = ({ data }: MessageEvent<unknown>) => {
-			if (data instanceof ArrayBuffer) this.events.received(peer, new Uint8Array(data));
+			if (data instanceof ArrayBuffer) this.received(peer, data);
 		};
 		socket.onclose = () => {
 			this.remove(peer);
@@ -271,7 +286,7 @@ export class Links {
 				const close = () => connection.close();
 				const peer = this.add({ kind: 'browser', member, send, close }, outgoing);
 				channel.onmessage = ({ data }: MessageEvent<unknown>) => {
-					if (data instanceof ArrayBuffer) this.events.received(peer, new Uint8Array(data));
+					if (data instanceof ArrayBuffer) this.received(peer, data);
 				};
 				channel.onclose = () => this.remove(peer);
 				connection.onconnectionstatechange = () => {

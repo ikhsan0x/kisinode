@@ -18,6 +18,7 @@ import init, {
 	signWish,
 	suggestWords
 } from '../wasm/kisi';
+import { Receipts } from '../net/backlog';
 import { Storage, type StoredSession, type StoredWallet, type Writes } from './storage';
 import type {
 	Call,
@@ -152,9 +153,17 @@ function step(action: (node: WebNode, now: number, unix: number) => unknown[]): 
 	void save();
 }
 
+const receipts = new Receipts();
+
+function tellHandled(): void {
+	const all = receipts.take();
+	if (all.length > 0) post({ type: 'handled', all });
+}
+
 /** The only place that reports. Doing it for every message would take several
  * times longer than handling the messages while there is a lot to catch up. */
 function tick(): void {
+	tellHandled();
 	step((node, now, unix) => {
 		const output = node.tick(now, unix);
 		report(node, now, unix);
@@ -446,7 +455,11 @@ const handlers: Handlers = {
 
 	connected: (peer, outgoing) =>
 		step((node, now, unix) => node.connected(peer, outgoing, now, unix)),
-	received: (peer, message) => step((node, now, unix) => node.received(peer, message, now, unix)),
+	received(peer, message) {
+		const bytes = message.byteLength;
+		step((node, now, unix) => node.received(peer, message, now, unix));
+		if (receipts.add(peer, bytes)) tellHandled();
+	},
 	disconnected: (peer) => step((node, now, unix) => node.disconnected(peer, now, unix))
 };
 

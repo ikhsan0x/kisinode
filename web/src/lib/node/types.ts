@@ -1,4 +1,5 @@
 /** Mirrors the views in wasm/src/node.rs. Amounts are strings in KISI. */
+import type { Handled } from '../net/backlog';
 import type { WalletPasskey } from './storage';
 
 /** What opens the wallet: its password, or the secret of its passkey. */
@@ -510,6 +511,8 @@ export type WorkerEvent =
 	| { type: 'failed'; id: number; code: string }
 	| { type: 'send'; peer: number; message: Uint8Array<ArrayBuffer> }
 	| { type: 'drop'; peer: number; reason: string }
+	/** Messages of peers that are done. */
+	| { type: 'handled'; all: Handled[] }
 	/** `slots` has one letter per slot, see `WebNode::slots`. */
 	| { type: 'state'; status: Status; slots: string; history?: TransactionView[] }
 	/** All connections have to start again, because the node has changed its role. */

@@ -224,6 +224,9 @@ class App {
 				if (event.reason === 'other_version' || event.reason === 'other_rules') this.refused = true;
 				this.network?.drop(event.peer, event.reason);
 				break;
+			case 'handled':
+				this.network?.handled(event.all);
+				break;
 			case 'state':
 				this.status = event.status;
 				this.slots = event.slots;
