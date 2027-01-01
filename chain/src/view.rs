@@ -229,6 +229,7 @@ impl<S: Storage> Chain for ChainView<'_, S> {
         // Which key has to sign is then decided by transactions that wait, and the
         // peer may hold other ones than this node
         let rests_on_pool = tx.body.action.sponsor().is_some()
+            || self.node.has_new_key(tx.body.sender)
             || tx.body.nonce > self.node.account(tx.body.sender)?.nonce;
         match self.node.submit(tx) {
             Ok(_) => Ok(TransactionVerdict::Accepted),

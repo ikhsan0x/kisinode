@@ -1870,6 +1870,12 @@ fn a_node_refuses_what_no_block_would_take() {
     let error = refused(&mut network, account(1).sign(body, false, &[0; 32]));
     assert!(matches!(error, SubmitError::TooLargeForBlock));
 
+    // Nor does a payment need it, which could run the code of the receiver
+    let mut body = transfer(1, 1, 0).body;
+    body.gas_limit = rules.gas_limit + 1;
+    let error = refused(&mut network, account(1).sign(body, false, &[0; 32]));
+    assert!(matches!(error, SubmitError::TooLargeForBlock));
+
     // A sponsor cannot promise the same money to several people
     let phrase = SeedPhrase::from_entropy(&[0; 32]);
     let sponsor = Account::new(&phrase, 1, 0).into_key();
@@ -4027,6 +4033,58 @@ fn a_proposal_for_the_next_slot_does_not_displace_the_current_one() {
     };
     tell(&mut network, 0, EVIL, &answer);
     assert_eq!(network.members[0].node.round_block(), Some(id));
+}
+
+/// Only whoever builds a block would notice them otherwise.
+#[test]
+fn transactions_that_a_block_has_made_impossible_leave() {
+    let mut network = Network::new(2, 14);
+    network.connect(0, 1);
+    let spend = |sender: usize, nonce, action| {
+        let mut body = transfer(sender, nonce, 0).body;
+        body.action = action;
+        account(sender).sign(body, nonce == 0, &[0; 32])
+    };
+    let send = |value: &str| Action::Call {
+        to: account(8).address(),
+        value: value.parse().unwrap(),
+        input: Vec::new(),
+    };
+    network.cut(0, 1);
+    let phrase = SeedPhrase::from_entropy(&[0; 32]);
+    let next = Account::new(&phrase, 2, 1);
+    let rotate = Action::RotateKey {
+        new_key: next.public_key(),
+    };
+    // Member 1 hears of other ones than the validator
+    let node = &mut network.members[1].node;
+    for nonce in 0..3 {
+        node.submit(spend(1, nonce, send("100"))).unwrap();
+        node.submit(spend(2, nonce, send("1"))).unwrap();
+        node.submit(spend(3, nonce, send("1"))).unwrap();
+    }
+    network.submit(0, spend(1, 0, send("850")));
+    network.submit(0, spend(2, 0, rotate));
+    network.submit(0, spend(3, 0, send("1")));
+    network.connect(0, 1);
+    network.run(20_000);
+    let node = &network.members[1].node;
+    assert_eq!(node.tip().height, 1);
+    let waiting = |sender| node.pending(account(sender).address()).unwrap().next_nonce;
+    // One more payment of 100 is possible, and none with the old key
+    assert_eq!([1, 2, 3].map(waiting), [2, 1, 3]);
+
+    // What others still pass on is not their fault
+    let mut old = Vec::new();
+    for randomness in 0..50 {
+        let body = transfer(2, 1, 0).body;
+        old.push(account(2).sign(body, false, &[randomness; 32]));
+    }
+    introduce(&mut network, 1, EVIL, hello_of(&spec(1), 0, 0xee));
+    for _ in 0..3 {
+        let output = tell(&mut network, 1, EVIL, &Message::Transactions(old.clone()));
+        assert!(!is_disconnected(&output), "{output:?}");
+    }
 }
 
 /// A report is free, but it still needs room among the transactions that wait.

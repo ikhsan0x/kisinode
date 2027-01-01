@@ -4,6 +4,7 @@ use kisi_core::{
     Action, Address, Amount, MAX_TRANSACTION_LEN, Transaction,
     crypto::{Hash, PublicKey},
     session::Sessions,
+    staking::StakeAction,
 };
 
 /// Transactions of one sender that may wait at the same time.
@@ -13,6 +14,14 @@ const MAX_BYTES: usize = 5_000_000;
 /// Room within that for check-ins and proofs of cheating. They pay nothing, so they
 /// could never push anything out, and the chain depends on them.
 const FREE_BYTES: usize = 500_000;
+/// Payments of the same sender that a check-in may wait behind, in bytes. They are safe
+/// from eviction together with it, so there must not be many.
+const BEFORE_FREE_BYTES: usize = 10_000;
+/// Check-ins of one validator that may wait. Several devices can have the same wallet.
+const MAX_CHECK_INS: usize = 4;
+/// Above this, room is scarce: a replacement then has to be worth as much as everything
+/// that it drops. Otherwise a cheap one could take back what has pushed out others.
+const SCARCE_BYTES: usize = MAX_BYTES / 2;
 /// A replacement must pay at least this much more, in percent. Otherwise nodes
 /// would have to forward endless replacements that cost next to nothing.
 const MIN_FEE_BUMP: u64 = 10;
@@ -37,8 +46,12 @@ pub struct Mempool {
 pub enum PoolError {
     #[error("this transaction is already waiting")]
     AlreadyKnown,
-    #[error("a replacement must pay at least {MIN_FEE_BUMP}% more")]
+    #[error(
+        "a replacement must pay at least {MIN_FEE_BUMP}% more, and as much as all that it drops while many wait"
+    )]
     ReplacementTooCheap,
+    #[error("the same report or check-in is already waiting")]
+    AlreadyReported,
     #[error("too many transactions of this account are waiting")]
     TooManyFromSender,
     #[error("too many transactions are waiting")]
@@ -87,11 +100,126 @@ impl Mempool {
 
     /// Whether this validator already waits to check in.
     pub fn checks_in(&self, sender: Address) -> bool {
-        let waiting = self.senders.get(&sender).into_iter().flatten();
-        waiting.into_iter().any(|(_, tx)| match &tx.body.action {
+        self.check_ins(sender) > 0
+    }
+
+    fn check_ins(&self, sender: Address) -> usize {
+        let is_one = |tx: &&Transaction| match &tx.body.action {
             Action::Stake(action) => action.is_check_in(),
             _ => false,
-        })
+        };
+        self.of(sender).filter(is_one).count()
+    }
+
+    /// Whether a proof against this validator already waits, no matter who sends it.
+    fn is_reported(&self, validator: Address) -> bool {
+        let waiting = self.senders.values().flat_map(BTreeMap::values);
+        let mut reports = waiting.filter_map(|tx| reported(&tx.body.action));
+        reports.any(|other| other == validator)
+    }
+
+    /// Checks what nobody pays for. Nothing could push it out again, so only what the
+    /// next blocks need may wait.
+    fn check_free(&self, tx: &Transaction, len: usize) -> Result<(), PoolError> {
+        if self.free_bytes + len > FREE_BYTES {
+            return Err(PoolError::Full);
+        }
+        let sender = tx.body.sender;
+        let most = match reported(&tx.body.action) {
+            Some(validator) if self.is_reported(validator) => {
+                return Err(PoolError::AlreadyReported);
+            }
+            // Behind a payment, it could wait forever and keep the same report of others away
+            Some(_) => 0,
+            None if self.check_ins(sender) >= MAX_CHECK_INS => {
+                return Err(PoolError::AlreadyReported);
+            }
+            None => BEFORE_FREE_BYTES,
+        };
+        let waiting = self.senders.get(&sender).into_iter().flatten();
+        let before = waiting.take_while(|(nonce, _)| **nonce < tx.body.nonce);
+        let paying = before.filter(|(_, tx)| !tx.body.action.is_free());
+        if paying.map(|(_, tx)| tx.encode().len()).sum::<usize>() > most {
+            return Err(PoolError::Full);
+        }
+        Ok(())
+    }
+
+    /// Whether `tx` of `len` bytes is worth as much as what it drops: the transaction
+    /// with the same nonce and everything after it. Bytes are what is scarce.
+    fn is_worth_it(&self, tx: &Transaction, len: usize) -> bool {
+        let waiting = self.senders.get(&tx.body.sender).into_iter().flatten();
+        let dropped = waiting.filter(|(nonce, _)| **nonce >= tx.body.nonce);
+        let worth = |tx: &Transaction, len: usize| {
+            let price = if tx.body.action.is_free() {
+                0
+            } else {
+                tx.body.max_fee_per_gas.units()
+            };
+            price.saturating_mul(len as u128)
+        };
+        let lost = dropped.map(|(_, old)| worth(old, old.encode().len()));
+        worth(tx, len) >= lost.fold(0, u128::saturating_add)
+    }
+
+    /// Senders with a transaction that a session has signed.
+    pub fn in_sessions(&self) -> impl Iterator<Item = Address> {
+        let waiting = self.senders.iter().filter(|(_, waiting)| {
+            let mut signatures = waiting.values().map(|tx| &tx.signature);
+            signatures.any(|signature| signature.in_session().is_some())
+        });
+        waiting.map(|(sender, _)| *sender)
+    }
+
+    /// Waiting transactions of this sender, in order.
+    pub fn of(&self, sender: Address) -> impl Iterator<Item = &Transaction> {
+        let waiting = self.senders.get(&sender).into_iter();
+        waiting.flat_map(BTreeMap::values)
+    }
+
+    /// Drops what `sender` can no longer do or pay after a new block, and everything after
+    /// that. Signatures are not checked again.
+    pub fn recheck(&mut self, sender: Address, known: Known, balance: Amount) {
+        let (time, mut nonce) = (known.time, known.nonce);
+        let mut sessions = known.sessions;
+        let mut left = Some(balance);
+        let wrong = self.of(sender).find(|tx| {
+            let body = &tx.body;
+            left = left.and_then(|left| left.checked_sub(body.max_cost()?));
+            let mut works = body.nonce == nonce && left.is_some();
+            works &= sessions.charge(tx, time).is_ok();
+            match &body.action {
+                Action::RotateKey { .. } => sessions = Sessions::default(),
+                Action::Session(action) => {
+                    works &= sessions.apply(body.nonce, time, action).is_ok();
+                }
+                _ => {}
+            }
+            nonce += 1;
+            !works
+        });
+        if let Some(nonce) = wrong.map(|tx| tx.body.nonce) {
+            self.remove_from(sender, nonce);
+        }
+    }
+
+    /// Drops what this account can no longer pay for others. `left` is what it has besides
+    /// the costs of its own transactions, or `None` if its signatures no longer count.
+    pub fn recheck_sponsor(&mut self, sponsor: Address, mut left: Option<Amount>) {
+        let mut cuts = Vec::new();
+        for (sender, waiting) in &self.senders {
+            let mut paid = waiting.values();
+            cuts.extend(paid.find_map(|tx| {
+                if tx.body.action.sponsor() != Some(sponsor) {
+                    return None;
+                }
+                left = left.and_then(|left| left.checked_sub(tx.body.max_fee()?));
+                left.is_none().then_some((*sender, tx.body.nonce))
+            }));
+        }
+        for (sender, nonce) in cuts {
+            self.remove_from(sender, nonce);
+        }
     }
 
     /// Most that this account may have to pay for others, not counting a transaction
@@ -177,9 +305,15 @@ impl Mempool {
             if !pays_enough_more(old, &tx) {
                 return Err(PoolError::ReplacementTooCheap);
             }
+            if self.bytes > SCARCE_BYTES && !self.is_worth_it(&tx, len) {
+                return Err(PoolError::ReplacementTooCheap);
+            }
             replaces = true;
         } else if waiting.is_some_and(|waiting| waiting.len() >= MAX_PER_SENDER) {
             return Err(PoolError::TooManyFromSender);
+        }
+        if tx.body.action.is_free() {
+            self.check_free(&tx, len)?;
         }
         let evicted = self.make_room(&tx, len)?;
         if replaces {
@@ -340,6 +474,14 @@ impl Mempool {
     }
 }
 
+/// Who is accused by a report.
+fn reported(action: &Action) -> Option<Address> {
+    match action {
+        Action::Stake(StakeAction::Report(proof)) => Some(proof.validator),
+        _ => None,
+    }
+}
+
 /// What the proposer earns per gas, or `None` below the base fee.
 fn tip(tx: &Transaction, base_fee: Amount) -> Option<Amount> {
     // Pays nothing, but everybody depends on it, so it comes first
@@ -370,6 +512,8 @@ fn pays_enough_more(old: &Transaction, new: &Transaction) -> bool {
 mod tests {
     use kisi_core::{
         TransactionBody,
+        consensus::VoteKind,
+        staking::DoubleVote,
         wallet::{Account, SeedPhrase},
     };
 
@@ -587,6 +731,84 @@ mod tests {
             let _ = pool.insert(large(4, nonce, 1_000_000));
         }
         assert_eq!(nonces(&pool, 3), [0, 1]);
+    }
+
+    fn check_in(sender: u32, nonce: u64) -> Transaction {
+        let mut tx = tx(sender, nonce, 0, 0);
+        tx.body.action = Action::Stake(StakeAction::CheckIn);
+        tx
+    }
+
+    /// A proof against the validator with this number. Nothing here checks it.
+    fn report(sender: u32, nonce: u64, validator: u8) -> Transaction {
+        let signature = tx(sender, nonce, 0, 0).signature;
+        let vote = |block: u8| ([block; 32], signature.clone());
+        let proof = DoubleVote {
+            validator: Address::from_bytes([validator; 20]),
+            kind: VoteKind::Prevote,
+            height: 1,
+            slot: 1,
+            votes: [vote(1), vote(2)],
+        };
+        let mut tx = tx(sender, nonce, 0, 0);
+        tx.body.action = Action::Stake(StakeAction::Report(Box::new(proof)));
+        tx
+    }
+
+    #[test]
+    fn free_transactions_cannot_take_the_room_of_payments() {
+        let mut pool = pool([report(0, 0, 1)]);
+        // One proof is enough, whoever sends it
+        let known = Err(PoolError::AlreadyReported);
+        assert_eq!(pool.insert(report(0, 1, 1)), known);
+        assert_eq!(pool.insert(report(1, 0, 1)), known);
+        assert_eq!(pool.insert(report(1, 0, 2)), Ok(()));
+        for nonce in 0..MAX_CHECK_INS as u64 {
+            assert_eq!(pool.insert(check_in(2, nonce)), Ok(()));
+        }
+        assert_eq!(pool.insert(check_in(2, MAX_CHECK_INS as u64)), known);
+        let mut sender = 3;
+        while pool.insert(check_in(sender, 0)).is_ok() {
+            sender += 1;
+        }
+        assert!(pool.bytes <= FREE_BYTES, "{}", pool.bytes);
+        assert_eq!(pool.insert(tx(sender, 0, 100, 1)), Ok(()));
+    }
+
+    #[test]
+    fn a_free_transaction_protects_only_a_few_bytes_before_it() {
+        let mut pool = pool([large(0, 0, 100)]);
+        assert_eq!(pool.insert(check_in(0, 1)), Err(PoolError::Full));
+        pool.remove_from(tx(0, 0, 1, 1).body.sender, 0);
+        assert_eq!(pool.insert(tx(0, 0, 100, 1)), Ok(()));
+        // It could keep everybody else from reporting the same
+        assert_eq!(pool.insert(report(0, 1, 1)), Err(PoolError::Full));
+        assert_eq!(pool.insert(check_in(0, 1)), Ok(()));
+        assert_eq!(pool.insert(report(0, 2, 1)), Err(PoolError::Full));
+    }
+
+    #[test]
+    fn what_has_pushed_out_others_cannot_be_taken_back_cheaply() {
+        let (mut pool, [cheap, dear]) = full();
+        for nonce in 0..cheap {
+            assert_eq!(pool.insert(large(2, nonce, 110)), Ok(()));
+        }
+        assert_eq!(nonces(&pool, 0).len(), 0);
+        let refused = Err(PoolError::ReplacementTooCheap);
+        let small = |max_fee| tx(2, 0, max_fee, 2);
+        assert_eq!(pool.insert(small(200)), refused);
+        assert_eq!(pool.insert(large(2, 0, 121)), refused);
+        // Enough for all that leave with it
+        let enough = 110 * u128::from(cheap) * 54_000 / 2_000;
+        assert_eq!(pool.insert(small(enough)), Ok(()));
+        assert_eq!(nonces(&pool, 2), [0]);
+        assert_eq!(pool.bytes, total_bytes(&pool));
+        // There is enough room for everybody now
+        pool.remove_from(tx(1, 0, 1, 1).body.sender, 5);
+        assert!(dear > 5);
+        let next = tx(1, 0, 220, 2);
+        assert_eq!(pool.insert(next), Ok(()));
+        assert_eq!(nonces(&pool, 1), [0]);
     }
 
     #[test]

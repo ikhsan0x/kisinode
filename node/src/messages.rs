@@ -145,8 +145,10 @@ impl Explain for PoolError {
         match self {
             Self::AlreadyKnown => "This transaction is waiting already.",
             Self::ReplacementTooCheap => {
-                "To replace a waiting transaction, raise the fee and the tip by at least 10%."
+                "To replace a waiting transaction, raise the fee and the tip by at least 10%. \
+                 While many transactions wait, it also has to pay as much as all that it replaces."
             }
+            Self::AlreadyReported => "The same report or check-in is waiting already.",
             Self::TooManyFromSender => "Too many transactions of this account are waiting.",
             Self::Full => "The queue of the node is full. Try again later.",
             Self::TooLong => "The transaction is too long. At most 64 KiB are allowed.",

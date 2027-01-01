@@ -1,10 +1,12 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use anyhow::{Context, Result, ensure};
 use kisi_consensus::Memory;
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Extended, Genesis, MAX_TRANSACTION_LEN, Transaction,
     block::{Block, Header},
     consensus::Certificate,
-    crypto::{Hash, PublicKey},
+    crypto::{Domain, Hash, PublicKey},
     evm::{CallError, MAX_CALL_GAS, MAX_INIT_CODE_LEN, Outcome},
     ledger::{
         ApplyError, Automatic, BlockError, BlockResult, InvalidTransaction, Ledger, Simulation,
@@ -24,12 +26,18 @@ use crate::{
     snapshot::Trust,
 };
 
+/// For so many blocks, a signature with the old key of an account is nobody's fault.
+const NEW_KEY_BLOCKS: u64 = 100;
+
 /// The chain of one node together with the transactions waiting for a block.
 pub struct Node<S> {
     pub(crate) spec: ChainSpec,
     pub(crate) store: S,
     pub(crate) tip: Header,
     pub(crate) mempool: Mempool,
+    /// Accounts with a new key, and the height since which they have it. Others may not
+    /// have that block yet.
+    pub(crate) new_keys: BTreeMap<Address, u64>,
     /// The vote on the block after the tip.
     pub(crate) round: Round,
     /// Set if this node is a validator.
@@ -97,6 +105,7 @@ impl<S: Storage> Node<S> {
             store,
             tip,
             mempool: Mempool::default(),
+            new_keys: BTreeMap::new(),
             signer: None,
             claim,
             outbox: Vec::new(),
@@ -120,6 +129,7 @@ impl<S: Storage> Node<S> {
             store,
             tip: self.tip.clone(),
             mempool: Mempool::default(),
+            new_keys: BTreeMap::new(),
             signer: None,
             claim: None,
             outbox: Vec::new(),
@@ -281,15 +291,16 @@ impl<S: Storage> Node<S> {
         if body.gas_limit < gas {
             return Err(InvalidTransaction::GasLimitTooLow { required: gas }.into());
         }
+        // Also a payment can run a contract, and would then need a larger block
+        if body.gas_limit > rules.gas_limit {
+            return Err(SubmitError::TooLargeForBlock);
+        }
         if body.action.needs_contracts() {
             if !self.spec.contracts_at(slot) {
                 return Err(InvalidTransaction::ContractsNotSupported.into());
             }
             if body.gas_limit > MAX_CALL_GAS && !is_extended {
                 return Err(InvalidTransaction::GasLimitTooHigh.into());
-            }
-            if body.gas_limit > rules.gas_limit {
-                return Err(SubmitError::TooLargeForBlock);
             }
         }
         if let Action::Create { init_code, .. } = &body.action
@@ -396,7 +407,70 @@ impl<S: Storage> Node<S> {
         for tx in &block.transactions {
             self.mempool.advance(tx.body.sender, tx.body.nonce + 1);
         }
+        self.recheck_waiting(block)
+    }
+
+    /// Drops waiting transactions that a new block has made invalid. Only a validator
+    /// would notice them when it builds a block, and everybody else would pass them on.
+    fn recheck_waiting(&mut self, block: &Block) -> Result<()> {
+        let height = block.header.height;
+        self.new_keys
+            .retain(|_, since| *since + NEW_KEY_BLOCKS > height);
+        let bodies = || block.transactions.iter().map(|tx| &tx.body);
+        let rotated = bodies().filter(|body| matches!(body.action, Action::RotateKey { .. }));
+        let rotated: BTreeSet<Address> = rotated.map(|body| body.sender).collect();
+        self.new_keys
+            .extend(rotated.iter().map(|who| (*who, height)));
+        // Money only leaves accounts that have signed for it. Sessions also end by themselves
+        let signers = bodies().flat_map(|body| [Some(body.sender), body.action.sponsor()]);
+        let mut touched: BTreeSet<Address> = signers.flatten().collect();
+        touched.extend(self.mempool.in_sessions());
+        for address in touched {
+            if rotated.contains(&address) {
+                self.drop_old_signatures(address)?;
+            }
+            let ledger = self.ledger();
+            let account = ledger.account(address)?;
+            let known = Known {
+                nonce: account.nonce,
+                key: None,
+                sessions: ledger.sessions(address)?,
+                time: self.genesis().slot_time(self.next_slot()),
+            };
+            self.mempool.recheck(address, known, account.balance);
+            let reserved = self.pending(address)?.reserved;
+            let left = account.balance.checked_sub(reserved);
+            let left = left.filter(|_| !rotated.contains(&address));
+            self.mempool.recheck_sponsor(address, left);
+        }
         Ok(())
+    }
+
+    /// Cuts the queue of an account with a new key at the first transaction that the old
+    /// one has signed.
+    fn drop_old_signatures(&mut self, sender: Address) -> Result<()> {
+        let mut key = self.ledger().public_key(sender)?;
+        let old = self.mempool.of(sender).find(|tx| {
+            let id = tx.body.id();
+            // Sessions are over, and the sponsor has its own key
+            let (own, _) = tx.signature.clone().into_parts();
+            let fits = key
+                .as_ref()
+                .is_some_and(|key| key.verify(Domain::Transaction, &id, &own).is_ok());
+            if let Action::RotateKey { new_key } = &tx.body.action {
+                key = Some(new_key.clone());
+            }
+            !fits && tx.signature.in_session().is_none()
+        });
+        if let Some(id) = old.map(|tx| tx.body.id()) {
+            self.mempool.remove(&id);
+        }
+        Ok(())
+    }
+
+    /// Whether others may think that this account still has another key.
+    pub(crate) fn has_new_key(&self, address: Address) -> bool {
+        self.new_keys.contains_key(&address)
     }
 
     /// The newest block that comes with a proof, and that proof. Slightly older
