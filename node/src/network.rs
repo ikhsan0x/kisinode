@@ -36,7 +36,9 @@ use tokio_tungstenite::{
 use crate::{
     Node, SharedNode,
     load::{Backlog, Load, Outgoing},
-    random, unix_time,
+    random,
+    rpc::limit::{WIDER, household, neighborhood},
+    unix_time,
 };
 
 /// Every browser of the network may keep a connection to a public server.
@@ -242,6 +244,10 @@ fn decide(
                             let mut banned = banned.lock().expect("no code panics with this lock");
                             banned.retain(|_, until| *until > Instant::now());
                             banned.insert(subscriber(ip), Instant::now() + BAN);
+                            drop(banned);
+                            // Its other connections report themselves as closed
+                            let is_same = |other: IpAddr| subscriber(other) == subscriber(ip);
+                            peers.retain(|_, peer| !peer.ip.is_some_and(is_same));
                         }
                     }
                 }
@@ -438,10 +444,7 @@ pub(crate) fn address_in(headers: &HeaderMap, header: &HeaderName) -> Option<IpA
 
 /// What limits and bans count as one: an IPv4 address, or a /64 of IPv6.
 fn subscriber(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
-        ip => ip,
-    }
+    household(ip)
 }
 
 /// Addresses of the own machine and network, which many may share.
@@ -535,6 +538,14 @@ impl Hub {
     fn take_place(&self, ip: IpAddr) -> Option<Place> {
         let address = subscriber(ip);
         let mut incoming = self.incoming.lock().expect("no code panics with this lock");
+        let wide = neighborhood(address);
+        let near = incoming
+            .iter()
+            .filter(|(other, _)| neighborhood(**other) == wide);
+        let near = near.map(|(_, count)| count).sum::<usize>();
+        if wide.is_some() && near >= MAX_PER_ADDRESS * WIDER as usize {
+            return None;
+        }
         let count = incoming.entry(address).or_default();
         (*count < MAX_PER_ADDRESS).then(|| {
             *count += 1;

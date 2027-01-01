@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::{
     INVALID_PARAMS, LIMIT_EXCEEDED, RpcError, SERVER_ERROR,
+    limit::household,
     methods::{Reply, block, logs_between},
     params::Params,
     views::{self, bytes},
@@ -22,8 +24,13 @@ use crate::{Node, random};
 /// Forgotten if nobody asks for so long.
 const KEPT: Duration = Duration::from_secs(300);
 const MAX_FILTERS: usize = 1_000;
-/// Blocks to go through at once, after a client was away or the node has caught up.
-const MAX_BLOCKS: u64 = 1_000;
+/// Of one visitor.
+const MAX_FILTERS_EACH: usize = 50;
+/// Blocks to go through at once, after a client was away or the node has caught up. The
+/// node does nothing else meanwhile, so the rest comes with the next question.
+const MAX_BLOCKS: u64 = 100;
+/// Older ones are skipped.
+const MAX_BEHIND: u64 = 1_000;
 
 /// What somebody wants to hear about.
 #[derive(Clone)]
@@ -66,11 +73,17 @@ impl Watch {
         &self.topic
     }
 
-    /// Everything since the last time.
+    /// Whether there were more blocks than the last news could tell.
+    pub fn is_behind(&self, node: &Node) -> bool {
+        self.height < node.tip().height
+    }
+
+    /// Everything since the last time, or the first part of it.
     pub fn news(&mut self, node: &Node, ids_only: bool) -> Result<Vec<Value>, RpcError> {
         let tip = node.tip().height;
         // A node that has started from a snapshot does not have the blocks before
-        let first = (self.height + 1).max(tip.saturating_sub(MAX_BLOCKS - 1));
+        let first = (self.height + 1).max(tip.saturating_sub(MAX_BEHIND - 1));
+        let tip = tip.min(first + MAX_BLOCKS - 1);
         let mut news = Vec::new();
         match &self.topic {
             Topic::Blocks => {
@@ -113,11 +126,32 @@ impl Watch {
     }
 }
 
+struct Filter {
+    watch: Watch,
+    asked: Instant,
+    owner: IpAddr,
+}
+
 /// Filters of clients that ask from time to time.
 #[derive(Default)]
-pub struct Filters(Mutex<BTreeMap<u64, (Watch, Instant)>>);
+pub struct Filters(Mutex<BTreeMap<u64, Filter>>);
+
+/// The same, for one visitor.
+pub struct OwnFilters<'a> {
+    all: &'a Filters,
+    owner: IpAddr,
+}
 
 impl Filters {
+    pub fn of(&self, visitor: IpAddr) -> OwnFilters<'_> {
+        OwnFilters {
+            all: self,
+            owner: household(visitor),
+        }
+    }
+}
+
+impl OwnFilters<'_> {
     /// `None` if this is not about filters.
     pub fn call(&self, node: &Node, method: &str, params: &Params<'_>) -> Option<Reply> {
         let topic = match method {
@@ -139,32 +173,38 @@ impl Filters {
     fn add(&self, node: &Node, topic: Topic) -> Reply {
         let watch = Watch::new(node, topic)?;
         let mut filters = self.lock();
-        filters.retain(|_, (_, asked)| asked.elapsed() < KEPT);
-        if filters.len() >= MAX_FILTERS {
+        filters.retain(|_, filter| filter.asked.elapsed() < KEPT);
+        let own = filters.values().filter(|filter| filter.owner == self.owner);
+        if filters.len() >= MAX_FILTERS || own.count() >= MAX_FILTERS_EACH {
             let message = "there are too many filters, use eth_getLogs or a WebSocket";
             return Err(RpcError::new(LIMIT_EXCEEDED, message));
         }
         // Nobody should find those of others by counting
         let id = u64::from_le_bytes(random()) >> 1;
-        filters.insert(id, (watch, Instant::now()));
+        let filter = Filter {
+            watch,
+            asked: Instant::now(),
+            owner: self.owner,
+        };
+        filters.insert(id, filter);
         Ok(views::quantity(id))
     }
 
     fn changes(&self, node: &Node, params: &Params<'_>) -> Reply {
         let id = params.quantity(0)?;
         let mut filters = self.lock();
-        let (watch, asked) = filters.get_mut(&id).ok_or_else(unknown)?;
-        *asked = Instant::now();
-        Ok(watch.news(node, true)?.into())
+        let filter = filters.get_mut(&id).ok_or_else(unknown)?;
+        filter.asked = Instant::now();
+        Ok(filter.watch.news(node, true)?.into())
     }
 
     /// What to look for to answer `eth_getFilterLogs`.
     pub fn logs(&self, params: &Params<'_>) -> Reply {
         let id = params.quantity(0)?;
         match self.lock().get_mut(&id) {
-            Some((Watch { topic, .. }, asked)) => {
-                *asked = Instant::now();
-                match topic {
+            Some(filter) => {
+                filter.asked = Instant::now();
+                match &filter.watch.topic {
                     Topic::Logs(filter) => Ok(filter.clone()),
                     _ => Err(RpcError::new(SERVER_ERROR, "this filter has no logs")),
                 }
@@ -173,9 +213,9 @@ impl Filters {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, (Watch, Instant)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Filter>> {
         // A mistake in one filter must not take away those of everybody
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.all.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

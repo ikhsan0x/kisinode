@@ -116,6 +116,19 @@ async fn one_address_has_only_some_of_the_places() {
     }
 }
 
+/// Some customers have 65,536 networks of IPv6.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_network_has_only_some_of_the_places() {
+    let (_node, port) = start(true).await;
+    let mut held = Vec::new();
+    for number in 0..85 {
+        let visitor = format!("2001:db8:1:{}::1", number / 17);
+        held.extend(connect(port, Some(&visitor)).await);
+    }
+    assert_eq!(held.len(), 80);
+    assert!(connect(port, Some("2001:db8:2::1")).await.is_some());
+}
+
 /// Without a proxy, they may be many behind one router.
 #[tokio::test(flavor = "multi_thread")]
 async fn addresses_of_the_own_network_are_not_limited() {
@@ -202,7 +215,22 @@ fn id(number: u32) -> [u8; 32] {
 async fn a_ban_covers_the_whole_64_of_an_ipv6_address() {
     let (_node, port) = start(true).await;
     let (mut socket, _) = connect(port, Some("2001:db8::1")).await.unwrap();
+    let (mut second, _) = connect(port, Some("2001:db8::3")).await.unwrap();
+    let (mut other, _) = connect(port, Some("2001:db8:0:1::2")).await.unwrap();
     send(&mut socket, b"nonsense".to_vec()).await;
+    // Also for connections that are open already
+    let end = timeout(Duration::from_secs(2), async {
+        while let Some(Ok(frame)) = second.next().await {
+            if matches!(frame, Frame::Close(_)) {
+                break;
+            }
+        }
+    });
+    assert!(end.await.is_ok(), "the other connection goes on");
+    let goes_on = timeout(Duration::from_millis(300), async {
+        while let Some(Ok(_)) = other.next().await {}
+    });
+    assert!(goes_on.await.is_err());
     assert!(connect(port, Some("2001:db8::2")).await.is_none());
     assert!(connect(port, Some("2001:db8:0:1::1")).await.is_some());
 }

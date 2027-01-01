@@ -11,6 +11,9 @@ const SHARE: u32 = 10;
 const SAVINGS: Duration = Duration::from_secs(3);
 /// Counts even for a request that needs no time, since the answer has a price too.
 const MINIMUM: Duration = Duration::from_millis(3);
+/// Larger networks of IPv6 together get so many times what one visitor gets. Some providers
+/// give a customer 65,536 networks.
+pub const WIDER: u32 = 4;
 /// Visitors to remember.
 const MAX_VISITORS: usize = 10_000;
 
@@ -20,23 +23,36 @@ const MAX_VISITORS: usize = 10_000;
 pub struct Limiter {
     /// When each visitor will have its full savings again.
     full_at: BTreeMap<IpAddr, Duration>,
+    /// The same for larger networks.
+    wide_full_at: BTreeMap<IpAddr, Duration>,
 }
 
 impl Limiter {
     /// `now` is the time since any fixed moment.
     pub fn may_ask(&self, visitor: IpAddr, now: Duration) -> bool {
-        let full_at = self.full_at.get(&household(visitor));
-        full_at.is_none_or(|full_at| full_at.saturating_sub(now) < SAVINGS * SHARE)
+        let has_time = |full_at: Option<&Duration>| {
+            full_at.is_none_or(|full_at| full_at.saturating_sub(now) < SAVINGS * SHARE)
+        };
+        let wide = neighborhood(visitor).and_then(|wide| self.wide_full_at.get(&wide));
+        has_time(self.full_at.get(&household(visitor))) && has_time(wide)
     }
 
     /// Has to be called after every request.
     pub fn charge(&mut self, visitor: IpAddr, spent: Duration, now: Duration) {
-        if self.full_at.len() >= MAX_VISITORS {
-            self.full_at.retain(|_, full_at| *full_at > now);
+        let cost = spent.max(MINIMUM) * SHARE;
+        charge(&mut self.full_at, household(visitor), cost, now);
+        if let Some(wide) = neighborhood(visitor) {
+            charge(&mut self.wide_full_at, wide, cost / WIDER, now);
         }
-        let full_at = self.full_at.entry(household(visitor)).or_default();
-        *full_at = (*full_at).max(now) + spent.max(MINIMUM) * SHARE;
     }
+}
+
+fn charge(all: &mut BTreeMap<IpAddr, Duration>, who: IpAddr, cost: Duration, now: Duration) {
+    if all.len() >= MAX_VISITORS {
+        all.retain(|_, full_at| *full_at > now);
+    }
+    let full_at = all.entry(who).or_default();
+    *full_at = (*full_at).max(now) + cost;
 }
 
 /// Places for what goes on at the same time, such as open connections or the bytes of answers
@@ -75,6 +91,12 @@ impl Places {
         let visitor = household(visitor);
         let mut taken = self.taken();
         let own = taken.get(&visitor).copied().unwrap_or(0);
+        let wide = neighborhood(visitor);
+        let near = taken.iter().filter(|(who, _)| neighborhood(**who) == wide);
+        let near = near.map(|(_, count)| count).sum::<usize>();
+        if wide.is_some() && near + count > self.each * WIDER as usize {
+            return None;
+        }
         if own + count > self.each || taken.values().sum::<usize>() + count > self.all {
             return None;
         }
@@ -104,14 +126,24 @@ impl Drop for Place {
 }
 
 /// One customer of a provider usually has 2^64 addresses of IPv6.
-fn household(address: IpAddr) -> IpAddr {
+pub fn household(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
-        IpAddr::V6(address) => {
-            let prefix = u128::from(address) >> 64 << 64;
-            Ipv6Addr::from(prefix).into()
-        }
+        IpAddr::V6(address) => first_bits(address, 64),
         address => address,
     }
+}
+
+/// The largest network of IPv6 that providers give to one customer. `None` for IPv4.
+pub fn neighborhood(address: IpAddr) -> Option<IpAddr> {
+    match address.to_canonical() {
+        IpAddr::V6(address) => Some(first_bits(address, 48)),
+        IpAddr::V4(_) => None,
+    }
+}
+
+fn first_bits(address: Ipv6Addr, count: u32) -> IpAddr {
+    let prefix = u128::from(address) & (u128::MAX << (128 - count));
+    Ipv6Addr::from(prefix).into()
 }
 
 #[cfg(test)]
@@ -169,6 +201,28 @@ mod tests {
         assert!(places.take(a).is_some());
         drop(other);
         assert_eq!(places.taken().len(), 1);
+    }
+
+    /// Providers give some customers 65,536 networks.
+    #[test]
+    fn a_large_network_does_not_count_as_many_visitors() {
+        let of = |customer: u32, network: u32| {
+            let text = format!("2001:db8:{customer:x}:{network:x}::1");
+            text.parse::<IpAddr>().unwrap()
+        };
+        let places = Places::new(1_000, 5);
+        let all = (0..100).flat_map(|network| [of(1, network); 5]);
+        let taken: Vec<_> = all.filter_map(|visitor| places.take(visitor)).collect();
+        assert_eq!(taken.len(), 20);
+        assert!(places.take(of(2, 0)).is_some());
+
+        let mut limiter = Limiter::default();
+        for network in 0..4 {
+            assert!(limiter.may_ask(of(1, network), SECOND));
+            limiter.charge(of(1, network), SECOND * 3, SECOND);
+        }
+        assert!(!limiter.may_ask(of(1, 4), SECOND));
+        assert!(limiter.may_ask(of(2, 4), SECOND));
     }
 
     #[test]

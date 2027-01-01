@@ -32,13 +32,19 @@ Ethereum has no word for stake. Until now, a delegation looked like a payment of
 | Time for a whole request to arrive, and between two requests | 75 seconds |
 | Slowest reader | 64 KB in 20 seconds |
 
+One address counts with its whole /64 of IPv6. A whole /48 gets four times as much as one visitor, for connections and for computing time.
+
+**Filters.** One visitor can have 50 of the 1,000 filters. `eth_getFilterChanges` tells at most 100 blocks at once, and the rest with the next question.
+
+**Websites.** The RPC that is only for the own machine answers `403` to every request with an `Origin` header, unless it belongs to an extension of the browser. Until now, only WebSockets did so.
+
 ## Decisions
 
 The sender instead of no recipient at all: tools take a transaction without a recipient for a new contract. An own type of transaction would be clearer, but most libraries refuse types that they do not know.
 
 ## Effect on what exists
 
-Programs that read delegations from `eth_` methods have to use `kisi_getBlock`. Balances, hashes and receipts stay the same. Simulations with less gas than a full block are not affected.
+Websites could never read the answers of the RPC for the own machine, so nothing that works stops working. Programs that read delegations from `eth_` methods have to use `kisi_getBlock`. Balances, hashes and receipts stay the same. Simulations with less gas than a full block are not affected.
 
 ## Security
 
@@ -48,4 +54,4 @@ Behind a proxy, all connections come from the address of the proxy. So the limit
 
 ## Tests
 
-`every_kind_of_transaction_is_described`, `one_request_cannot_simulate_for_long` and the tests of `node/src/rpc/listener.rs` and `node/src/rpc/limit.rs`. They notice when stake is shown with its amount, or when a slow reader keeps its connection.
+`every_kind_of_transaction_is_described`, `one_request_cannot_simulate_for_long`, `nobody_can_take_all_filters`, `many_new_blocks_are_told_in_parts`, `websites_cannot_ask_the_node_on_the_same_machine` and the tests of `node/src/rpc/listener.rs` and `node/src/rpc/limit.rs`. They notice when stake is shown with its amount, or when a slow reader keeps its connection.

@@ -14,7 +14,8 @@ use kisi_core::{
 use serde_json::{Value, json};
 
 use super::{
-    filters::Filters,
+    LOCAL,
+    filters::{Filters, Topic, Watch},
     methods,
     views::{self, address, bytes},
 };
@@ -116,6 +117,7 @@ fn tools_see_the_calls_that_blocks_make() {
     node.tick(2, true).unwrap();
     assert_eq!(node.tip().height, 1, "nothing was due");
     let filters = Filters::default();
+    let filters = filters.of(LOCAL);
     let shared = SharedNode::new(node);
     let ask = |method: &str, params: Value| -> Value {
         methods::call(&shared, &filters, method, &params)
@@ -213,7 +215,12 @@ fn asked(body: &Value) -> Value {
         guard: None,
         filters: std::sync::Arc::default(),
     };
-    super::answer(&server, &serde_json::to_vec(body).unwrap(), || Ok(()))
+    super::answer(
+        &server,
+        LOCAL,
+        &serde_json::to_vec(body).unwrap(),
+        || Ok(()),
+    )
 }
 
 /// A server for visitors, and what limits them.
@@ -261,7 +268,12 @@ fn one_request_cannot_simulate_for_long() {
             "calls": vec![json!({ "to": to }); calls],
         });
         let params = json!([{ "blockStateCalls": vec![block; blocks] }, "latest"]);
-        methods::call(&server.node, &server.filters, "eth_simulateV1", &params)
+        methods::call(
+            &server.node,
+            &server.filters.of(LOCAL),
+            "eth_simulateV1",
+            &params,
+        )
     };
     // Code that jumps back to its start until its gas is used up
     for (blocks, calls) in [(1, 100), (16, 1)] {
@@ -342,7 +354,12 @@ fn a_trace_that_is_too_long_costs_no_more_than_the_call() {
         let options = json!({ "tracer": "callTracer", "stateOverrides": changes });
         let params = json!([{ "to": to }, "latest", options]);
         let started = std::time::Instant::now();
-        let reply = methods::call(&server.node, &server.filters, "debug_traceCall", &params);
+        let reply = methods::call(
+            &server.node,
+            &server.filters.of(LOCAL),
+            "debug_traceCall",
+            &params,
+        );
         assert_eq!(reply.unwrap_err().code, super::LIMIT_EXCEEDED, "{code}");
         started.elapsed()
     };
@@ -379,6 +396,7 @@ fn nobody_pays_for_the_slow_requests_of_others() {
 fn filters_keep_only_what_they_need() {
     let node = node();
     let filters = Filters::default();
+    let filters = filters.of(LOCAL);
     let ask = |method: &str, params: Value| {
         let params = super::params::Params(&params);
         match method {
@@ -401,6 +419,69 @@ fn filters_keep_only_what_they_need() {
         "fromBlock": "0x1", "address": address(KISI_SCHEDULER), "topics": [null],
     });
     assert_eq!(kept, expected);
+}
+
+#[test]
+fn nobody_can_take_all_filters() {
+    let node = node();
+    let filters = Filters::default();
+    let add = |visitor: [u8; 4]| {
+        let filters = filters.of(visitor.into());
+        filters.call(
+            &node,
+            "eth_newBlockFilter",
+            &super::params::Params(&json!([])),
+        )
+    };
+    for _ in 0..50 {
+        assert!(add([10, 0, 0, 1]).unwrap().is_ok());
+    }
+    assert!(add([10, 0, 0, 1]).unwrap().is_err());
+    assert!(add([10, 0, 0, 2]).unwrap().is_ok());
+}
+
+/// While a client was away, there can be many new blocks. Nothing else can happen while the
+/// node looks through them.
+#[test]
+fn many_new_blocks_are_told_in_parts() {
+    let mut node = node();
+    let mut watch = Watch::new(&node, Topic::Blocks).unwrap();
+    for slot in 1..=250 {
+        send(&mut node, Address::from_bytes([5; 20]), "0.001", vec![]);
+        node.tick(slot, true).unwrap();
+    }
+    assert_eq!(node.tip().height, 250);
+    let mut counts = Vec::new();
+    while watch.is_behind(&node) {
+        counts.push(watch.news(&node, true).unwrap().len());
+    }
+    assert_eq!(counts, [100, 100, 50]);
+}
+
+/// A page cannot read the answer, but it could use up the time of the node.
+#[tokio::test(flavor = "multi_thread")]
+async fn websites_cannot_ask_the_node_on_the_same_machine() {
+    let server = super::Server {
+        node: SharedNode::new(node()),
+        guard: None,
+        filters: std::sync::Arc::default(),
+    };
+    let status = async |origin: Option<&str>| {
+        let mut headers = axum::http::HeaderMap::new();
+        if let Some(origin) = origin {
+            headers.insert("origin", origin.parse().unwrap());
+        }
+        let body = json!({ "id": 1, "method": "eth_chainId" }).to_string();
+        let state = axum::extract::State(server.clone());
+        super::answer_local(state, headers, body.into())
+            .await
+            .status()
+    };
+    assert_eq!(status(None).await, 200);
+    assert_eq!(status(Some("chrome-extension://abc")).await, 200);
+    for website in ["https://example.com", "http://localhost:5173", "null"] {
+        assert_eq!(status(Some(website)).await, 403, "{website}");
+    }
 }
 
 /// Repeatable numbers below a limit.
@@ -557,6 +638,7 @@ fn nonsense_never_reaches_further_than_its_answer() {
     node.tick(3, true).unwrap();
     let block = node.store().header(1).unwrap().unwrap().id();
     let filters = Filters::default();
+    let filters = filters.of(LOCAL);
     let shared = SharedNode::new(node);
     let known = methods::call(&shared, &filters, "eth_newFilter", &json!([{}])).unwrap();
     let mut dice = Dice(0);
@@ -596,6 +678,7 @@ fn damaged_transactions_are_refused() {
     let whole = borsh::to_vec(&node.waiting_transaction(&id).unwrap()).unwrap();
     let shared = SharedNode::new(self::node());
     let filters = Filters::default();
+    let filters = filters.of(LOCAL);
     let ask = |raw: &[u8]| {
         methods::call(
             &shared,
@@ -722,7 +805,13 @@ fn traces_show_new_and_destroyed_contracts() {
         });
         let config = json!({ "tracer": "callTracer", "tracerConfig": config });
         let params = json!([call, "latest", config]);
-        methods::call(&shared, &Filters::default(), "debug_traceCall", &params).unwrap()
+        methods::call(
+            &shared,
+            &Filters::default().of(LOCAL),
+            "debug_traceCall",
+            &params,
+        )
+        .unwrap()
     };
     let trace = ask(json!({}));
     assert_eq!(trace["type"], "CALL");
@@ -894,7 +983,7 @@ fn imagined_riches_still_fit_together() {
     let accounts = json!({ me.as_str().unwrap(): riches, other.as_str().unwrap(): riches });
     let call = json!({ "from": me, "to": other, "value": "0xde0b6b3a7640000" });
     let params = json!([call, "latest", accounts]);
-    let answer = methods::call(&shared, &Filters::default(), "eth_call", &params);
+    let answer = methods::call(&shared, &Filters::default().of(LOCAL), "eth_call", &params);
     let message = answer.as_ref().err().map(|error| error.message.clone());
     assert_eq!(message, None);
 }
@@ -947,7 +1036,12 @@ fn logs_without_content_count_too() {
     let shared = SharedNode::new(node);
     let ask = |last: &str| {
         let filter = json!([{ "fromBlock": "0x2", "toBlock": last, "address": address(to) }]);
-        methods::call(&shared, &Filters::default(), "eth_getLogs", &filter)
+        methods::call(
+            &shared,
+            &Filters::default().of(LOCAL),
+            "eth_getLogs",
+            &filter,
+        )
     };
     let two = ask("0x3").unwrap();
     assert_eq!(two.as_array().unwrap().len(), 20_000);

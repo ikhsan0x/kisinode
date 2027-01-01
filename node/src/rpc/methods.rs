@@ -22,7 +22,7 @@ use super::{
     INTERNAL_ERROR, INVALID_PARAMS, LIMIT_EXCEEDED, REVERTED, RpcError, SERVER_ERROR,
     UNKNOWN_METHOD,
     debug::{trace_call, trace_transaction, trace_whole_block},
-    filters::Filters,
+    filters::OwnFilters,
     params::{
         Params, find_block, parse_address, parse_bytes, parse_hash, parse_quantity, parse_word,
     },
@@ -45,7 +45,7 @@ const MAX_FEE_HISTORY: u64 = 100;
 
 pub type Reply = Result<Value, RpcError>;
 
-pub fn call(shared: &SharedNode, filters: &Filters, method: &str, params: &Value) -> Reply {
+pub fn call(shared: &SharedNode, filters: &OwnFilters<'_>, method: &str, params: &Value) -> Reply {
     let params = Params(params);
     // Those that need no lock come first
     match method {
@@ -838,6 +838,7 @@ mod tests {
     }
 
     fn call_of(shared: &SharedNode, method: &str, params: &Value) -> Reply {
-        call(shared, &Filters::default(), method, params)
+        let filters = crate::rpc::filters::Filters::default();
+        call(shared, &filters.of([127, 0, 0, 1].into()), method, params)
     }
 }

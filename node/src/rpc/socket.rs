@@ -115,7 +115,7 @@ fn respond(
             Ok((subscriptions.len() < before).into())
         }
         _ => {
-            let reply = answer(server, text, &mut pay);
+            let reply = answer(server, visitor, text, &mut pay);
             let _ = pay();
             return (reply, subscriptions);
         }
@@ -156,22 +156,28 @@ fn news(
     let guard = server.guard.as_ref();
     let mut pay = Guard::payer(guard, visitor);
     let mut messages = Vec::new();
-    for Subscription { id, watch } in &mut subscriptions {
-        // Nothing is lost if the budget is used up. It comes together with the next block
-        if pay().is_err() {
-            break;
-        }
-        let node = server.node.lock();
-        match watch.news(&node, matches!(watch.topic(), Topic::Waiting { .. })) {
-            Ok(news) => messages.extend(news.into_iter().map(|result| {
-                json!({
-                    "jsonrpc": "2.0",
-                    "method": "eth_subscription",
-                    "params": { "subscription": id, "result": result },
-                })
-            })),
-            Err(error) if error.code == INTERNAL_ERROR => break,
-            Err(_) => {}
+    'all: for Subscription { id, watch } in &mut subscriptions {
+        // Many blocks at once come in parts, so that the node can go on in between
+        loop {
+            // Nothing is lost if the budget is used up. It comes together with the next block
+            if pay().is_err() {
+                break 'all;
+            }
+            let node = server.node.lock();
+            match watch.news(&node, matches!(watch.topic(), Topic::Waiting { .. })) {
+                Ok(news) => messages.extend(news.into_iter().map(|result| {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "eth_subscription",
+                        "params": { "subscription": id, "result": result },
+                    })
+                })),
+                Err(error) if error.code == INTERNAL_ERROR => break 'all,
+                Err(_) => break,
+            }
+            if !watch.is_behind(&node) {
+                break;
+            }
         }
     }
     let _ = pay();

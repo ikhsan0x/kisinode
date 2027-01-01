@@ -7,7 +7,7 @@
 
 mod debug;
 mod filters;
-mod limit;
+pub(crate) mod limit;
 mod listener;
 mod methods;
 mod params;
@@ -19,7 +19,7 @@ mod views;
 
 use std::{
     convert::Infallible,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -72,6 +72,8 @@ const UNKNOWN_METHOD: i64 = -32_601;
 const INVALID_PARAMS: i64 = -32_602;
 const INTERNAL_ERROR: i64 = -32_603;
 const SERVER_ERROR: i64 = -32_000;
+/// Counts as the visitor if only programs on the same machine can ask.
+const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const LIMIT_EXCEEDED: i64 = -32_005;
 /// What geth answers if a contract refuses a call.
 const REVERTED: i64 = 3;
@@ -177,10 +179,10 @@ async fn greet(
         (Some(guard), Some(address)) => guard.visitor(&headers, address),
         // Websites may open WebSockets to any computer, also to the one that they run on.
         // Nobody else sends this header
-        (None, _) if headers.contains_key(header::ORIGIN) => {
+        (None, _) if is_website(&headers) => {
             return StatusCode::FORBIDDEN.into_response();
         }
-        _ => IpAddr::from([127, 0, 0, 1]),
+        _ => LOCAL,
     };
     let place = match &server.guard {
         Some(guard) => match guard.connections.take(visitor) {
@@ -194,8 +196,22 @@ async fn greet(
         .on_upgrade(move |socket| socket::serve(socket, server, visitor, place))
 }
 
-async fn answer_local(State(server): State<Server>, body: Bytes) -> Response {
-    let reply = tokio::task::spawn_blocking(move || answer(&server, &body, || Ok(()))).await;
+/// Whether a page of a website wants something. Extensions of the browser may ask, since the
+/// user has installed them.
+fn is_website(headers: &HeaderMap) -> bool {
+    let origin = headers.get(header::ORIGIN);
+    origin.is_some_and(|origin| {
+        let origin = origin.as_bytes();
+        !(origin.starts_with(b"chrome-extension://") || origin.starts_with(b"moz-extension://"))
+    })
+}
+
+async fn answer_local(State(server): State<Server>, headers: HeaderMap, body: Bytes) -> Response {
+    // They cannot read the answer, but it would use up the time of the node
+    if is_website(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let reply = tokio::task::spawn_blocking(move || answer(&server, LOCAL, &body, || Ok(()))).await;
     match reply {
         Ok(reply) => Json(reply).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -260,7 +276,7 @@ async fn answer_visitor(
     let unsent = guard.unsent.clone();
     let reply = tokio::task::spawn_blocking(move || {
         let mut pay = payer;
-        let reply = answer(&server, &body, &mut pay).to_string();
+        let reply = answer(&server, visitor, &body, &mut pay).to_string();
         let _ = pay();
         guard.charge(visitor, sending(&reply));
         reply
@@ -356,6 +372,7 @@ fn length_of(value: &Value) -> usize {
 /// Answers one request or a batch. `may_go_on` decides before each request.
 fn answer(
     server: &Server,
+    visitor: IpAddr,
     body: &[u8],
     mut may_go_on: impl FnMut() -> Result<(), RpcError>,
 ) -> Value {
@@ -364,6 +381,7 @@ fn answer(
         return failure(&Value::Null, error);
     };
     let mut total = 0;
+    let filters = server.filters.of(visitor);
     let mut one = |request: &Value| {
         let id = &request["id"];
         let result = may_go_on().and_then(|()| {
@@ -373,7 +391,7 @@ fn answer(
             }
             let method = request["method"].as_str();
             let method = method.ok_or(RpcError::new(INVALID_REQUEST, "the method is missing"))?;
-            methods::call(&server.node, &server.filters, method, &request["params"])
+            methods::call(&server.node, &filters, method, &request["params"])
         });
         let reply = match result {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
