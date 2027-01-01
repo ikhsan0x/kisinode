@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { decodeFunctionData, encodeFunctionResult, type Hex } from 'viem';
+import { decodeFunctionData, encodeEventTopics, encodeFunctionResult, type Hex } from 'viem';
 import { address, fakeNode, freshSettings, hexAddress } from '../../scripts/fake-node';
 import { app } from './app.svelte';
 import { addContact, readAddress, readReceiver } from './contacts';
 import { readList } from './desktop/payees';
-import { changedNames, changedSince, primaryName, readName, recordOf, rememberPaid } from './nameService';
+import { changedNames, changedSince, ownNames, primaryName, readName, recordOf, rememberPaid } from './nameService';
 import { NAMES_ABI, labelIn, wordOf } from './names';
 import type { Status } from './node/types';
 import { settings } from './settings.svelte';
+import { KISI_NAMES } from './system';
 
 const ZERO = hexAddress('0');
 /** Where each name leads, by its label. */
@@ -67,6 +68,33 @@ describe('a name', () => {
 		expect(changedNames([{ name: 'budi.kisi', address: address('c') }])).toEqual([
 			{ name: 'budi.kisi', before: address('b'), address: address('c') }
 		]);
+	});
+});
+
+describe('own names', () => {
+	const given = (from: string, name: Hex) => ({
+		address: from,
+		topics: encodeEventTopics({
+			abi: NAMES_ABI,
+			eventName: 'Transferred',
+			args: { name, from: hexAddress('c'), to: hexAddress('b') }
+		} as any).map((topic) => String(topic).slice(2)),
+		data: ''
+	});
+
+	test('cannot be hidden by events of other contracts', async () => {
+		names.dewi = hexAddress('b');
+		app.address = address('b');
+		app.history = [{ id: 'given', to: KISI_NAMES, steps: [] }] as any;
+		const logs = [
+			given(address('e'), `0x${'ff'.repeat(32)}`),
+			given(address('e'), wordOf('dewi')),
+			given(KISI_NAMES, wordOf('budi'))
+		];
+		const call = app.call;
+		app.call = (async (method: string, ...args: unknown[]) =>
+			method === 'transaction' ? { height: 1, logs } : call(method as any, ...(args as any))) as typeof app.call;
+		expect((await ownNames()).map(({ label }) => label)).toEqual(['budi']);
 	});
 });
 

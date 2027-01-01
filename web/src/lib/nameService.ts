@@ -115,7 +115,9 @@ async function givenBy(id: string, owner: string): Promise<string[]> {
 	const known = given.get(id);
 	if (known) return known;
 	const tx = await app.call('transaction', id);
-	const labels = (tx?.logs ?? []).flatMap(({ topics, data }) => {
+	const labels = (tx?.logs ?? []).flatMap(({ address, topics, data }) => {
+		// Any contract can send events that look the same
+		if (address !== KISI_NAMES) return [];
 		try {
 			const { eventName, args } = decodeEventLog({
 				abi: NAMES_ABI,
@@ -123,7 +125,8 @@ async function givenBy(id: string, owner: string): Promise<string[]> {
 				data: `0x${data}`
 			});
 			const receiver = eventName === 'Registered' ? args.owner : args.to;
-			return receiver.toLowerCase() === owner ? [labelIn(args.name)] : [];
+			const label = labelIn(args.name);
+			return receiver.toLowerCase() === owner && !labelOf(label).problem ? [label] : [];
 		} catch {
 			return [];
 		}
