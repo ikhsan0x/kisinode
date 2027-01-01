@@ -338,10 +338,16 @@ impl<'a, S: StateStore> Book<'a, S> {
         let key = key.ok_or(StakeError::KeyReplaced)?;
         let validator = match self.validator(sender)? {
             // Lost its place in the list to somebody with more stake
-            Some(known) => Validator {
-                commission,
-                ..known
-            },
+            Some(known) => {
+                let rises = commission > known.commission;
+                if self.is_revised && rises && self.has_others(sender, &known)? {
+                    return Err(StakeError::CommissionRaised.into());
+                }
+                Validator {
+                    commission,
+                    ..known
+                }
+            }
             None => new_validator(key, commission),
         };
         if validator.banned {
@@ -355,6 +361,17 @@ impl<'a, S: StateStore> Book<'a, S> {
         self.overview.candidates.push(sender);
         self.overview.candidates.sort();
         self.delegate(sender, sender, amount)
+    }
+
+    /// Whether anybody else has stake at this validator.
+    fn has_others(&mut self, address: Address, validator: &Validator) -> Result<bool> {
+        let (staker, newcomers) = self.staker(address)?;
+        let own = staker.delegations.iter().find(|(v, _)| *v == address);
+        let own_new = newcomers.iter().find(|new| new.validator == address);
+        Ok(
+            validator.stake.shares > own.map_or(0, |(_, shares)| *shares)
+                || self.waiting(address)?.pot.shares > own_new.map_or(0, |new| new.shares),
+        )
     }
 
     fn make_room(&mut self, stake: Amount) -> Result<(), ApplyError> {

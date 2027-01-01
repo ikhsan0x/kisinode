@@ -1289,6 +1289,51 @@ impl Chain {
     }
 }
 
+#[test]
+fn a_commission_never_rises_while_others_have_stake_there() {
+    let mut chain = Chain::new();
+    let first = 1_000;
+    let spammers: Vec<_> = (first..first + MAX_CANDIDATES as u32 - APPOINTED).collect();
+    chain.known.extend(spammers.iter().map(|i| address(*i)));
+    for (step, group) in spammers.chunks(20).enumerate() {
+        let pay = group.iter().enumerate().map(|(position, index)| {
+            let nonce = (step * 20 + position) as u64;
+            let (to, value, input) = (address(*index), kisi("40"), Vec::new());
+            chain.sign(WHALE, nonce, Action::Call { to, value, input })
+        });
+        let (slot, txs) = (2 * step as u64 + 1, pay.collect::<Vec<_>>());
+        let new = build_block(&chain.spec, &chain.tip, &chain.store, slot, txs).unwrap();
+        chain.accept(&new);
+    }
+    chain.delegate_to_all("5");
+    for group in spammers.chunks(20) {
+        let amount = |i: &u32| if *i == first { "1.5" } else { "3" };
+        let all = group.iter().map(|i| (*i, register(5, amount(i))));
+        chain.add(chain.tip.slot + 1, all.collect());
+    }
+    let other = WHALE + 2;
+    chain.add(chain.tip.slot + 1, vec![(other, delegate(first, "1"))]);
+    // Somebody with more stake takes its place
+    chain.add(chain.tip.slot + 1, vec![(WHALE + 1, register(0, "3"))]);
+    assert!(!chain.overview().candidates.contains(&address(first)));
+    if !is_revised() {
+        chain.add(chain.tip.slot + 1, vec![(first, register(50, "3"))]);
+        assert_eq!(chain.validator(first).commission, 50);
+        return;
+    }
+    assert_eq!(
+        chain.refusal(first, register(6, "3")),
+        StakeError::CommissionRaised
+    );
+    // Less is fine, and so is more once nobody else is there
+    let mut lower = chain.clone_at_tip();
+    lower.add(lower.tip.slot + 1, vec![(first, register(4, "3"))]);
+    assert_eq!(lower.validator(first).commission, 4);
+    chain.add(chain.tip.slot + 1, vec![(other, undelegate(first, None))]);
+    chain.add(chain.tip.slot + 1, vec![(first, register(50, "3"))]);
+    assert_eq!(chain.validator(first).commission, 50);
+}
+
 impl Chain {
     fn clone_at_tip(&self) -> Self {
         Self {

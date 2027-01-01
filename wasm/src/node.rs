@@ -1847,6 +1847,7 @@ fn submit_error(error: SubmitError) -> JsError {
             StakeError::StakeTooLow => "stake_too_low",
             StakeError::ListFull => "validators_full",
             StakeError::KeyReplaced => "key_replaced",
+            StakeError::CommissionRaised => "commission_raised",
             _ => "rejected",
         },
         SubmitError::Invalid(Invalid::Session(error)) => match error {

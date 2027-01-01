@@ -895,6 +895,7 @@ export const en: Messages = {
 		already_validator: 'This wallet belongs to a validator already.',
 		stake_too_low: 'The stake of this validator is too small.',
 		key_replaced: 'This wallet has replaced its key, so it cannot become a validator.',
+		commission_raised: 'The commission cannot rise while others have stake at this validator.',
 		validators_full: 'The list of validators is full, and all of them have more stake.',
 		damaged_votes: 'The stored votes do not fit to the chain. Delete the data of this site and restore the wallet.',
 		storage: 'This browser no longer stores data. Reload the page.',

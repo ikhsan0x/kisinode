@@ -892,6 +892,7 @@ export const id = {
 		already_validator: 'Wallet ini sudah menjadi validator.',
 		stake_too_low: 'Stake validator ini terlalu kecil.',
 		key_replaced: 'Wallet ini sudah mengganti kuncinya, jadi tidak bisa menjadi validator.',
+		commission_raised: 'Komisi tidak bisa naik selama orang lain masih punya stake di validator ini.',
 		validators_full: 'Daftar validator sudah penuh, dan semuanya punya stake lebih besar.',
 		damaged_votes: 'Suara yang tersimpan tidak cocok dengan rantai. Hapus data situs ini lalu pulihkan wallet.',
 		storage: 'Browser ini tidak bisa menyimpan data lagi. Muat ulang halaman.',

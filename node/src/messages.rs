@@ -105,6 +105,9 @@ impl Explain for StakeError {
             Self::ListFull => format!(
                 "There are {MAX_CANDIDATES} validators already, and all of them have a larger stake."
             ),
+            Self::CommissionRaised => {
+                "The commission cannot rise while others have stake at this validator.".into()
+            }
             Self::TooOld => "These votes are too old to be punished.".into(),
             Self::InvalidProof => "These votes do not prove that anybody has cheated.".into(),
         }

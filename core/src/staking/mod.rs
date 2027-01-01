@@ -223,6 +223,8 @@ pub enum StakeError {
     TooOld,
     #[error("the votes do not prove anything")]
     InvalidProof,
+    #[error("the commission cannot rise while others have stake there")]
+    CommissionRaised,
 }
 
 /// The state of the whole system.
