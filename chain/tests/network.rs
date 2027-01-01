@@ -12,7 +12,7 @@ use kisi_chain::{
 };
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, KISI_VRF, MULTI_SEND, Rules, Step,
-    Transaction, TransactionBody, Upgrade,
+    Transaction, TransactionBody, Upgrade, ValidatorSet,
     block::{Block, Header},
     consensus::{Ballot, Certificate, Proposal, Vote, VoteKind},
     crypto::{Hash, OneTimeKeys, PublicKey, SecretKey, sha3_256, tagged_hash},
@@ -239,6 +239,8 @@ struct Network {
     /// no matter which of them it comes from.
     browser_votes: BTreeMap<(u64, u64, VoteKind), Hash>,
     known_votes: BTreeSet<Hash>,
+    /// Connections that a member has sent news over, which nobody asked for.
+    news: BTreeSet<(usize, PeerId)>,
     /// Whether some members have another chain on purpose.
     has_liars: bool,
 }
@@ -259,6 +261,7 @@ impl Network {
             faults: Vec::new(),
             browser_votes: BTreeMap::new(),
             known_votes: BTreeSet::new(),
+            news: BTreeSet::new(),
             has_liars: false,
         };
         network.join_as(new_node(usize::MAX), Some(0));
@@ -510,6 +513,14 @@ impl Network {
                         let bytes = message.encode();
                         self.bytes += bytes.len();
                         *self.sent.entry(name(&message)).or_default() += 1;
+                        if let Message::NewBlock(_)
+                        | Message::HaveTransactions(_)
+                        | Message::Proposal(_)
+                        | Message::Vote(_)
+                        | Message::HaveVotes(_) = message
+                        {
+                            self.news.insert((member, id));
+                        }
                         self.enqueue(to, to_id, Event::Message(to_id, bytes));
                     }
                 }
@@ -727,7 +738,9 @@ fn votes_come_from_somebody_else_if_a_peer_does_not_answer() {
         .map(|i| sha3_256(&[&i.to_le_bytes()]))
         .collect();
     let output = say(&mut network, &Message::HaveVotes(lies.clone()));
-    assert!(matches!(&output[..], [Output::Send(EVIL, Message::GetVotes(all))] if *all == lies));
+    // Only so many from one peer
+    let some = &lies[..256];
+    assert!(matches!(&output[..], [Output::Send(EVIL, Message::GetVotes(all))] if all == some));
     // Never twice, and nothing for things that were never offered
     assert_eq!(say(&mut network, &Message::HaveVotes(lies.clone())), []);
     assert_eq!(say(&mut network, &Message::GetVotes(lies.clone())), []);
@@ -1956,22 +1969,6 @@ fn many_transactions_of_one_sender_reach_a_new_peer() {
     assert_eq!(network.members[0].node.waiting(), 30);
 }
 
-#[test]
-fn both_nodes_keep_the_same_one_of_two_connections() {
-    for seed in 0..10 {
-        let mut network = Network::new(2, seed);
-        network.connect(0, 1);
-        network.connect(1, 0);
-        network.run(2_000);
-        assert_eq!(network.members[0].engine.peer_count(), 1);
-        assert_eq!(network.members[1].engine.peer_count(), 1);
-        assert_eq!(network.members[0].links.len(), 1);
-        network.submit(1, transfer(1, 0, 0));
-        network.run(10_000);
-        assert_eq!(network.heights(), [1, 1]);
-    }
-}
-
 /// The other side once refused every new connection for a minute, because it
 /// believed that the old one was still there.
 #[test]
@@ -2351,6 +2348,8 @@ impl Attack {
     fn new() -> Self {
         let mut network = Network::new(1, 5);
         grow(&mut network, 3);
+        // Lets some slots pass, so that there is room for claims about higher blocks
+        network.now += 60_000;
         let now = network.now;
         let mut attack = Self { network, now };
         attack.network.with(0, |engine, chain, now| {
@@ -2595,7 +2594,7 @@ fn a_claim_about_unknown_validators_is_only_a_hint() {
     let mut attack = Attack::new();
     let (mut block, certificate) = attack.next_block();
     block.header.validators_root = [7; 32];
-    block.header.height = 1_000;
+    block.header.height = 8;
     let mut hello = attack.hello();
     hello.tip = Some((block.header.clone(), certificate.clone()));
     let output = attack.send(&Message::Hello(hello));
@@ -2610,13 +2609,14 @@ fn a_claim_about_unknown_validators_is_only_a_hint() {
     attack.tick_after(6_000);
     assert_eq!(attack.network.members[0].node.tip().height, 4);
     let mut announcement = NewBlock::new(&block, certificate.clone());
-    announcement.header.height = 2_000;
+    announcement.header.height = 9;
     assert!(!is_disconnected(
         &attack.send(&Message::NewBlock(announcement))
     ));
     // It never shows any of its blocks
-    assert!(is_disconnected(&attack.tick_after(11_000)));
     assert!(!attack.is_behind());
+    assert_eq!(attack.network.members[0].engine.best_height(), 0);
+    assert!(is_disconnected(&attack.tick_after(30_000)));
 
     // Such blocks do not help either
     let mut attack = Attack::new();
@@ -2636,7 +2636,7 @@ fn a_claim_about_unknown_validators_is_only_a_hint() {
 fn nobody_can_fake_a_longer_chain() {
     let (real, certificate) = Attack::new().next_block();
     let mut header = real.header.clone();
-    header.height = 1_000_000;
+    header.height = 8;
     let stranger = SecretKey::ml_dsa_44(&[1; 32]);
     let forged = precommit(header.height, header.slot, header.id(), &stranger);
     let empty = Certificate {
@@ -3378,4 +3378,997 @@ fn a_block_that_leaves_out_a_due_call_is_refused() {
     assert_ne!(cheated.header.state_root, block.header.state_root);
     let result = verify_block(&spec, &parent, node.store(), &cheated);
     assert!(matches!(result, Err(BlockError::WrongResult)));
+}
+
+/// Connects a peer whose messages are written by hand to a member, and introduces it.
+fn introduce(network: &mut Network, member: usize, peer: PeerId, hello: Hello) {
+    network.with(member, |engine, chain, now| {
+        engine.connected(peer, false, chain, now)
+    });
+    tell(network, member, peer, &Message::Hello(hello));
+}
+
+fn tell(network: &mut Network, member: usize, peer: PeerId, message: &Message) -> Vec<Output> {
+    let bytes = message.encode();
+    network.with(member, |engine, chain, now| {
+        engine.received(peer, &bytes, chain, now)
+    })
+}
+
+/// Of a node that speaks version 5 and wants no votes.
+fn hello_of(spec: &ChainSpec, slot: u64, node: u8) -> Hello {
+    let node = [&[node; 12][..], b"kv0", &[5]].concat();
+    Hello {
+        version: 3,
+        genesis: spec.hash(),
+        rules: spec.fingerprint(slot),
+        node: node.try_into().unwrap(),
+        votes: false,
+        tip: None,
+        first_block: 1,
+    }
+}
+
+/// Precommits of these validators for a block.
+fn signed_by(
+    spec: &ChainSpec,
+    header: &Header,
+    validators: impl IntoIterator<Item = u16>,
+) -> Certificate {
+    let ballot = Ballot {
+        height: header.height,
+        slot: header.slot,
+        block: header.id(),
+    };
+    let signatures = validators.into_iter().map(|number| {
+        let key = validator_key(number.into());
+        let vote = Vote::sign(
+            VoteKind::Precommit,
+            ballot,
+            &spec.hash(),
+            (number, &key),
+            &[0; 32],
+        );
+        (number, vote.signature)
+    });
+    Certificate {
+        slot: header.slot,
+        signatures: signatures.collect(),
+    }
+}
+
+/// A peer may send whatever it likes under the header of a block that is final.
+#[test]
+fn a_false_copy_of_a_block_leaves_the_vote_on_it() {
+    use kisi_net::Chain;
+    let spec = spec(4);
+    let mut network = Network::with_spec(&spec, 11);
+    network.run(6_000);
+    network.submit(0, transfer(1, 0, 0));
+    // Until member 0 has checked the proposal, but the block is not final there
+    let id = loop {
+        network.run(100);
+        let node = &network.members[0].node;
+        assert_eq!(node.tip().height, 0, "too late, try another seed");
+        if let Some(id) = node.round_block() {
+            break id;
+        }
+    };
+    let unix = network.unix();
+    let block = ChainView::at(&mut network.members[0].node, unix)
+        .block_with_id(&id)
+        .unwrap()
+        .expect("it has the proposed block");
+    let certificate = signed_by(&spec, &block.header, 1..4);
+    let mut hello = hello_of(&spec, 0, 0xee);
+    hello.tip = Some((block.header.clone(), certificate.clone()));
+    introduce(&mut network, 0, EVIL, hello);
+    let headers = vec![block.header.clone()];
+    let proof = Message::Headers {
+        headers,
+        certificate,
+    };
+    tell(&mut network, 0, EVIL, &proof);
+    let mut copy = block.clone();
+    copy.transactions.clear();
+    assert!(misbehaved(&tell(
+        &mut network,
+        0,
+        EVIL,
+        &Message::Block(copy)
+    )));
+    assert_eq!(network.members[0].node.tip().height, 0);
+    network.run(30_000);
+    network.assert_agreement();
+    assert_eq!(network.members[0].node.tip().height, 1);
+}
+
+/// A new node that waits for a snapshot with several parts, and the outline of it.
+fn waiting_for_a_snapshot() -> (Network, ChainSpec, usize, Checkpoint, Header) {
+    let (mut network, spec) = grown_network(38, 4_000);
+    let checkpoint = newest_checkpoint(&network, 0);
+    let store = network.members[0].node.store();
+    let header = store.header(checkpoint.height).unwrap().unwrap();
+    network.join_as(latecomer(&spec, checkpoint), None);
+    let new = network.members.len() - 1;
+    (network, spec, new, checkpoint, header)
+}
+
+/// The whole state as one part, which is as true as any other way to cut it.
+fn uncut(header: &Header) -> Outline {
+    let bytes = [&1u32.to_le_bytes()[..], &[2], &header.state_root].concat();
+    borsh::from_slice(&bytes).unwrap()
+}
+
+/// Connects the new node again to whoever it has lost, until it has the snapshot.
+fn stay_connected_until_restored(network: &mut Network, new: usize) {
+    for _ in 0..120 {
+        for other in 0..4 {
+            if !network.members[new]
+                .links
+                .values()
+                .any(|(m, _)| *m == other)
+            {
+                network.connect(new, other);
+            }
+        }
+        network.run(1_000);
+    }
+}
+
+/// An outline only says how its sender has cut the state. So nobody else is asked for
+/// those parts, or blamed for having others.
+#[test]
+fn parts_of_a_snapshot_come_from_whoever_sent_the_outline() {
+    // It leaves, stays and does not answer, or says that it has no parts after all
+    for ending in 0..3 {
+        let (mut network, spec, new, checkpoint, header) = waiting_for_a_snapshot();
+        let block = checkpoint.id;
+        introduce(&mut network, new, EVIL, hello_of(&spec, header.slot, 0xee));
+        let content = Some((header.clone(), uncut(&header)));
+        let snapshot = Message::Snapshot { block, content };
+        let output = tell(&mut network, new, EVIL, &snapshot);
+        let first = Message::GetSnapshotPart { block, number: 0 };
+        assert!(output.contains(&Output::Send(EVIL, first)), "{output:?}");
+        match ending {
+            0 => {
+                network.with(new, |engine, chain, now| {
+                    engine.disconnected(EVIL, chain, now)
+                });
+            }
+            1 => {}
+            _ => {
+                let none = Message::SnapshotPart {
+                    block,
+                    number: 0,
+                    entries: None,
+                };
+                let output = tell(&mut network, new, EVIL, &none);
+                assert!(!is_disconnected(&output));
+            }
+        }
+        stay_connected_until_restored(&mut network, new);
+        let member = &network.members[new];
+        assert!(member.node.arrived().is_none(), "ending {ending}");
+        assert!(member.node.tip().height >= checkpoint.height);
+        assert!(member.node.store().first_block().unwrap() > checkpoint.height);
+        // Nobody but the one that stayed silent was dropped, and only for that
+        let dropped = &member.disconnects;
+        let expected = usize::from(ending != 0);
+        assert_eq!(dropped.len(), expected, "ending {ending}: {dropped:?}");
+        assert!(dropped.iter().all(|r| *r == DisconnectReason::Timeout));
+    }
+}
+
+/// Once every peer has said no, the node goes on with blocks, even if one of them had
+/// sent an outline.
+#[test]
+fn a_snapshot_that_nobody_has_after_all_is_given_up() {
+    let (mut network, spec, new, checkpoint, header) = waiting_for_a_snapshot();
+    let block = checkpoint.id;
+    introduce(&mut network, new, EVIL, hello_of(&spec, header.slot, 0xee));
+    let content = Some((header.clone(), uncut(&header)));
+    tell(
+        &mut network,
+        new,
+        EVIL,
+        &Message::Snapshot { block, content },
+    );
+    let none = Message::SnapshotPart {
+        block,
+        number: 0,
+        entries: None,
+    };
+    let output = tell(&mut network, new, EVIL, &none);
+    // Not asked again, although it stays
+    let asks = |output: &[Output]| {
+        output.iter().any(|action| {
+            matches!(
+                action,
+                Output::Send(
+                    EVIL,
+                    Message::GetSnapshot(_) | Message::GetSnapshotPart { .. }
+                )
+            )
+        })
+    };
+    assert!(!asks(&output), "{output:?}");
+    for _ in 0..20 {
+        network.now += 1_000;
+        let output = network.with(new, |engine, chain, now| engine.tick(chain, now));
+        assert!(!asks(&output), "{output:?}");
+    }
+    assert!(network.members[new].node.arrived().is_none());
+    assert_eq!(network.members[new].node.tip().height, 0);
+}
+
+/// Parts that have arrived are worth keeping only if the next outline cuts the state
+/// in the same way.
+#[test]
+fn parts_of_a_snapshot_survive_only_an_identical_outline() {
+    let (mut network, spec, new, checkpoint, header) = waiting_for_a_snapshot();
+    let block = checkpoint.id;
+    let honest = network.members[0].node.store();
+    let state = honest.entries(checkpoint.height, &[0; 32], &[0xff; 32]);
+    let state: BTreeMap<Hash, Vec<u8>> = state.unwrap().into_iter().collect();
+    let outline = Outline::new(|first, last| {
+        let range = state.range::<Hash, _>(first..=last);
+        Ok(range.map(|(k, v)| (*k, v.clone())).collect())
+    })
+    .unwrap();
+    assert!(outline.len() > 1, "{}", outline.len());
+    let share = 1.0 / f64::from(outline.len());
+    let part = |state: &BTreeMap<Hash, Vec<u8>>, number| {
+        let (first, last) = outline.range(number).unwrap();
+        let range = state.range::<Hash, _>(first..=last);
+        Message::SnapshotPart {
+            block,
+            number,
+            entries: Some(range.map(|(k, v)| (*k, v.clone())).collect()),
+        }
+    };
+    let offer = |outline: &Outline| Message::Snapshot {
+        block,
+        content: Some((header.clone(), outline.clone())),
+    };
+    let connect = |network: &mut Network, node: u8| {
+        introduce(network, new, EVIL, hello_of(&spec, header.slot, node));
+    };
+    let leave = |network: &mut Network| {
+        network.with(new, |engine, chain, now| {
+            engine.disconnected(EVIL, chain, now)
+        });
+    };
+    let arrived = |network: &Network| network.members[new].node.arrived().unwrap();
+
+    connect(&mut network, 0xe1);
+    tell(&mut network, new, EVIL, &offer(&outline));
+    tell(&mut network, new, EVIL, &part(&state, 0));
+    assert_eq!(arrived(&network), share);
+    leave(&mut network);
+    connect(&mut network, 0xe2);
+    // Before its outline, nothing tells what a part of this peer should look like
+    let nonsense = Message::SnapshotPart {
+        block,
+        number: 1,
+        entries: Some(Vec::new()),
+    };
+    assert!(!is_disconnected(&tell(&mut network, new, EVIL, &nonsense)));
+    tell(&mut network, new, EVIL, &offer(&outline));
+    assert_eq!(arrived(&network), share);
+    leave(&mut network);
+    connect(&mut network, 0xe3);
+    tell(&mut network, new, EVIL, &offer(&uncut(&header)));
+    assert_eq!(arrived(&network), 0.0);
+    // Parts of the other outline may have been asked for already. That this one has no
+    // such part does not mean that the peer lacks the snapshot
+    let none = Message::SnapshotPart {
+        block,
+        number: 1,
+        entries: None,
+    };
+    tell(&mut network, new, EVIL, &none);
+    // It is still the one that is asked, which shows once it sends something wrong
+    let nonsense = Message::SnapshotPart {
+        block,
+        number: 0,
+        entries: Some(Vec::new()),
+    };
+    assert!(misbehaved(&tell(&mut network, new, EVIL, &nonsense)));
+}
+
+/// An upgrade can replace the appointed validators. Those whom it has replaced decide
+/// on nothing after that.
+#[test]
+fn replaced_validators_decide_on_nothing() {
+    let keys: Vec<PublicKey> = (1..5).map(|n| validator_key(n).public_key()).collect();
+    let upgrade = Upgrade {
+        slot: 10,
+        validators: Some(keys.clone()),
+        ..Upgrade::default()
+    };
+    // Comes long after everything here
+    let later = Upgrade {
+        slot: 1_000_000,
+        validators: Some(genesis(3).validators),
+        ..Upgrade::default()
+    };
+    let spec = ChainSpec::new(genesis(4), vec![upgrade, later]).unwrap();
+    let old = ValidatorSet::from(genesis(4).validators);
+    let new = ValidatorSet::from(keys);
+    let known = |slot, set: &ValidatorSet| spec.appointed_from_with_root(slot, &set.root());
+    assert!(known(9, &old).is_some() && known(9, &new).is_some());
+    assert!(known(10, &old).is_none() && known(10, &new).is_some());
+
+    let mut network = Network::with_spec(&spec, 12);
+    network.join_as(load(&spec, usize::MAX, Disk::new()), Some(4));
+    (0..4).for_each(|other| network.connect(4, other));
+    // Blocks before and after the upgrade
+    network.submit(0, transfer(1, 0, 0));
+    network.run_until(1);
+    network.run(60_000);
+    network.submit(1, transfer(1, 1, 0));
+    network.run_until(2);
+    network.submit(1, transfer(1, 2, 0));
+    network.run_until(3);
+    // Somebody who was not there catches up through it
+    network.join_as(load(&spec, usize::MAX, Disk::new()), None);
+    network.connect(5, 1);
+    network.run(10_000);
+    network.assert_agreement();
+
+    // A block that nobody has signed, and a child that names the old validators
+    let node = &network.members[5].node;
+    let (tip, slot) = (node.tip().clone(), node.tip().slot + 1);
+    let transactions = vec![transfer(1, 3, 0)];
+    let block = build_block_with(&spec, &tip, node.store(), slot, None, transactions)
+        .unwrap()
+        .block;
+    let mut child = block.header.clone();
+    child.parent = block.header.id();
+    child.height += 1;
+    child.slot += 1;
+    // Those of a later upgrade do not vouch for blocks of others either
+    let last = ValidatorSet::from(genesis(3).validators);
+    for (peer, set) in [(EVIL, &old), (EVIL + 1, &last)] {
+        child.validators_root = set.root();
+        let certificate = signed_by(&spec, &child, 0..3);
+        let mut hello = hello_of(&spec, child.slot, peer as u8);
+        hello.tip = Some((child.clone(), certificate.clone()));
+        introduce(&mut network, 5, peer, hello);
+        let headers = vec![block.header.clone(), child.clone()];
+        let proof = Message::Headers {
+            headers,
+            certificate,
+        };
+        tell(&mut network, 5, peer, &proof);
+        tell(&mut network, 5, peer, &Message::Block(block.clone()));
+    }
+    assert_eq!(*network.members[5].node.tip(), tip);
+    assert!(!network.members[5].node.is_outdated());
+}
+
+/// A device can be told to validate before it knows the chain well enough. With the
+/// snapshot it forgets what it has claimed, and claims again.
+#[test]
+fn a_browser_that_starts_before_its_snapshot_votes_later() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 37);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "150"));
+    register(&mut network, 4);
+    network.run_until_elected(&[0, 1, 2, 3]);
+    while network.members[0].node.store().snapshots().unwrap().len() < 2 {
+        network.pay(1, 1);
+        network.run(12_000);
+    }
+    let checkpoint = newest_checkpoint(&network, 0);
+    network.join_with(load(&spec, usize::MAX, Disk::new()), Some(4), true);
+    let device = network.members.len() - 1;
+    let node = &mut network.members[device].node;
+    node.trust(checkpoint, true).unwrap();
+    node.start_from_checkpoint();
+    (0..4).for_each(|other| network.connect(device, other));
+    while network.members[device].node.arrived().is_some() {
+        network.run(100);
+    }
+    assert!(!duty(&network, device).votes);
+    for _ in 0..80 {
+        network.pay(1, 1);
+        network.run(6_000);
+    }
+    assert!(network.members[device].node.store().first_block().unwrap() > 1);
+    assert!(duty(&network, device).votes, "{:?}", duty(&network, device));
+    network.assert_agreement();
+}
+
+/// Check-ins of another device that a snapshot's later blocks carry are history, if the
+/// device has only just forgotten its claim.
+#[test]
+fn check_ins_from_before_a_snapshot_are_no_news() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 37);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "150"));
+    register(&mut network, 4);
+    network.run_until_elected(&[0, 1, 2, 3]);
+    let join = |network: &mut Network| {
+        network.join_with(load(&spec, usize::MAX, Disk::new()), Some(4), true);
+        network.members.len() - 1
+    };
+    // Started, but not connected yet
+    let late = join(&mut network);
+    let first = join(&mut network);
+    (0..4).for_each(|other| network.connect(first, other));
+    while network.members[0].node.store().snapshots().unwrap().len() < 2 {
+        network.pay(1, 1);
+        network.run(12_000);
+    }
+    let checkpoint = newest_checkpoint(&network, 0);
+    for _ in 0..20 {
+        network.pay(1, 1);
+        network.run(12_000);
+    }
+    network.crash(first);
+    let node = &mut network.members[late].node;
+    node.trust(checkpoint, true).unwrap();
+    node.start_from_checkpoint();
+    (0..4).for_each(|other| network.connect(late, other));
+    network.run(30_000);
+    assert!(network.members[late].node.arrived().is_none());
+    assert_eq!(network.faults, []);
+}
+
+/// Nobody checks a vote for the block after the next one until its turn, so a peer
+/// must not be able to take all the room for them.
+#[test]
+fn early_votes_of_one_peer_leave_room_for_others() {
+    const OTHER: PeerId = 667;
+    let spec = spec(1);
+    let mut network = Network::new(1, 5);
+    network.join_as(load(&spec, usize::MAX, Disk::new()), None);
+    grow(&mut network, 1);
+    introduce(&mut network, 1, EVIL, hello_of(&spec, 0, 0xee));
+    introduce(&mut network, 1, OTHER, hello_of(&spec, 0, 0xef));
+    // Signed by nobody who counts, which shows once it is looked at
+    let slot = network.members[0].node.tip().slot + 2;
+    let early = |number: u16| {
+        let ballot = Ballot {
+            height: 2,
+            slot,
+            block: [0; 32],
+        };
+        let key = validator_key(1);
+        let vote = Vote::sign(
+            VoteKind::Prevote,
+            ballot,
+            &spec.hash(),
+            (number, &key),
+            &[0; 32],
+        );
+        Message::Vote(vote)
+    };
+    for number in 0..300 {
+        assert_eq!(tell(&mut network, 1, EVIL, &early(number)), []);
+    }
+    assert_eq!(tell(&mut network, 1, OTHER, &early(0)), []);
+    // Then the block before arrives
+    network.now = (slot - 1) * 6_000;
+    let block = network.members[0].node.store().block(1).unwrap().unwrap();
+    network.members[1].node.import(&block, None).unwrap();
+    let output = network.with(1, |engine, chain, now| engine.tick(chain, now));
+    let looked_at = |peer| {
+        output
+            .iter()
+            .any(|o| matches!(o, Output::Disconnect(id, _) if *id == peer))
+    };
+    assert!(looked_at(EVIL) && looked_at(OTHER), "{output:?}");
+}
+
+/// The next proposer may be quick. The block of the current slot can still become final.
+#[test]
+fn a_proposal_for_the_next_slot_does_not_displace_the_current_one() {
+    let spec = spec(1);
+    let mut network = Network::new(0, 5);
+    network.members.clear();
+    network.now = 60_000;
+    network.join_as(load(&spec, usize::MAX, Disk::new()), None);
+    introduce(&mut network, 0, EVIL, hello_of(&spec, 0, 0xee));
+    network.run(100);
+    let slot = (network.unix() - START) / 6;
+    let propose = |network: &Network, slot: u64, randomness: u8| {
+        let node = &network.members[0].node;
+        let transactions = vec![transfer(1, 0, randomness)];
+        let block = build_block_with(&spec, node.tip(), node.store(), slot, None, transactions)
+            .unwrap()
+            .block;
+        let ballot = Ballot {
+            height: 1,
+            slot,
+            block: block.header.id(),
+        };
+        let proposal = Proposal::sign(ballot, None, &spec.hash(), &validator_key(0), &[0; 32]);
+        (NewProposal::new(proposal, &block), block)
+    };
+    let (current, block) = propose(&network, slot, 0);
+    let (next, _) = propose(&network, slot + 1, 1);
+    tell(&mut network, 0, EVIL, &Message::Proposal(current));
+    tell(&mut network, 0, EVIL, &Message::Proposal(next));
+    let id = block.header.id();
+    let answer = Message::BlockTransactions {
+        block: id,
+        transactions: block.transactions,
+    };
+    tell(&mut network, 0, EVIL, &answer);
+    assert_eq!(network.members[0].node.round_block(), Some(id));
+}
+
+/// A report is free, but it still needs room among the transactions that wait.
+#[test]
+fn a_report_that_does_not_fit_is_sent_later() {
+    let spec = spec_with_stakes(4);
+    let mut network = Network::with_spec(&spec, 41);
+    network.run(6_000);
+    network.submit(0, delegate(0, 0, 4, "200"));
+    network.run_until_elected(&[0, 1, 2, 3]);
+    // Money for the first validator, so that it can fill its own queue
+    let mut pay = transfer(1, 0, 0).body;
+    pay.action = Action::Call {
+        to: validator_address(0),
+        value: "900".parse().unwrap(),
+        input: Vec::new(),
+    };
+    network.submit(1, account(1).sign(pay, true, &[0; 32]));
+    network.run(20_000);
+    // No more blocks, so that the queue stays full
+    (1..4).for_each(|member| network.crash(member));
+    network.run(6_000);
+    let node = &mut network.members[0].node;
+    let key = validator_key(0);
+    let mut nonce = node.pending(validator_address(0)).unwrap().next_nonce;
+    loop {
+        let mut body = transfer(1, nonce, 0).body;
+        body.sender = validator_address(0);
+        match node.submit(Transaction::sign(body, &key, false, &[0; 32])) {
+            Ok(_) => nonce += 1,
+            Err(SubmitError::Pool(_)) => break,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    // The last validator votes for two blocks
+    introduce(&mut network, 0, EVIL, hello_of(&spec, 10, 0xee));
+    let node = &network.members[0].node;
+    let number = node
+        .validators()
+        .number_of(&validator_key(3).public_key())
+        .unwrap();
+    for block in [[1; 32], [2; 32]] {
+        let ballot = Ballot {
+            height: node_height(&network) + 1,
+            slot: (network.unix() - START) / 6,
+            block,
+        };
+        let key = validator_key(3);
+        let vote = Vote::sign(
+            VoteKind::Prevote,
+            ballot,
+            &spec.hash(),
+            (number, &key),
+            &[0; 32],
+        );
+        tell(&mut network, 0, EVIL, &Message::Vote(vote));
+    }
+    network.run(13_000);
+    assert!(matches!(network.faults[..], [Fault::DoubleVote { .. }]));
+    network.restart(1, &spec);
+    network.restart(2, &spec);
+    network.connect_all(3);
+    network.run(60_000);
+    let ledger = network.members[1].node.ledger();
+    let cheater = ledger.validator(validator_address(3)).unwrap().unwrap();
+    assert!(cheater.banned);
+}
+
+fn node_height(network: &Network) -> u64 {
+    network.members[0].node.tip().height
+}
+
+/// A peer that no member stands for, with what it is sent.
+const STRANGER: PeerId = 0;
+
+fn add_peer(network: &mut Network, member: usize, id: PeerId, outgoing: bool, hello: Hello) {
+    network.with(member, |engine, chain, now| {
+        engine.connected(id, outgoing, chain, now)
+    });
+    say_to(network, member, id, &Message::Hello(hello));
+}
+
+fn say_to(network: &mut Network, member: usize, id: PeerId, message: &Message) -> Vec<Output> {
+    let output = network.with(member, |engine, chain, now| {
+        engine.received(id, &message.encode(), chain, now)
+    });
+    // What goes to the other members still arrives
+    network.carry_out(member, output.clone());
+    output
+}
+
+fn requests(output: &[Output], from: PeerId) -> Option<Message> {
+    output.iter().find_map(|action| match action {
+        Output::Send(id, message) if *id == from => Some(message.clone()),
+        _ => None,
+    })
+}
+
+/// The newest block of a member, as it introduces itself.
+fn hello_from(network: &Network, member: usize, node: u8) -> Hello {
+    let tip = network.members[member].node.certified_tip().unwrap();
+    Hello {
+        node: [node; 16],
+        tip,
+        ..Attack::new().hello()
+    }
+}
+
+#[test]
+fn a_request_for_transactions_names_each_once_in_the_order_of_the_block() {
+    let ask = |positions: &[u16]| {
+        let mut attack = Attack::new().introduce();
+        let node = &mut attack.network.members[0].node;
+        node.submit(transfer(1, 0, 0)).unwrap();
+        node.submit(transfer(2, 0, 0)).unwrap();
+        attack.tick_after(6_000);
+        let node = &attack.network.members[0].node;
+        assert_eq!(node.tip().height, 4);
+        let block = node.tip().id();
+        attack.send(&Message::GetBlockTransactions {
+            block,
+            positions: positions.to_vec(),
+        })
+    };
+    for fine in [&[][..], &[0], &[1], &[0, 1]] {
+        assert!(!is_disconnected(&ask(fine)), "{fine:?}");
+    }
+    for wrong in [&[0, 0][..], &[1, 0], &[2], &[0, 1, 1]] {
+        assert!(misbehaved(&ask(wrong)), "{wrong:?}");
+    }
+}
+
+#[test]
+fn an_answer_has_each_transaction_once_and_a_limited_size() {
+    let spec = spec_with_contracts(1, 1);
+    let mut network = Network::with_spec(&spec, 28);
+    network.run(12_000);
+    let mut ids = Vec::new();
+    // About 4 MB in total
+    let node = &mut network.members[0].node;
+    for sender in [1, 2] {
+        for nonce in 0..40 {
+            let mut body = transfer(sender, nonce, 0).body;
+            body.action = Action::Create {
+                value: Amount::ZERO,
+                init_code: vec![0; 48_000],
+            };
+            body.gas_limit = 16_000_000;
+            let tx = account(sender).sign(body, nonce == 0, &[0; 32]);
+            ids.push(tx.body.id());
+            node.submit(tx).unwrap();
+        }
+    }
+    let mut hello = Attack::new().hello();
+    hello.rules = spec.fingerprint(2);
+    add_peer(&mut network, 0, STRANGER, false, hello);
+    let mut ask = |ids: Vec<Hash>| {
+        let output = say_to(&mut network, 0, STRANGER, &Message::GetTransactions(ids));
+        let (mut count, mut bytes) = (0, 0);
+        for action in output {
+            if let Output::Send(STRANGER, Message::Transactions(some)) = action {
+                count += some.len();
+                bytes += some.iter().map(|tx| tx.encode().len()).sum::<usize>();
+            }
+        }
+        (count, bytes)
+    };
+    assert_eq!(ask(vec![ids[0]; 500]).0, 1);
+    let (count, bytes) = ask(ids);
+    assert!(count > 10, "{count}");
+    assert!(bytes <= 3_000_000, "{bytes}");
+}
+
+/// A new node that asks a peer which keeps it busy first, and an honest one next.
+fn download_beside(answer: impl Fn(&Network) -> Message) {
+    let mut network = Network::new(1, 21);
+    grow(&mut network, 40);
+    network.join();
+    let hello = hello_from(&network, 0, 0xee);
+    add_peer(&mut network, 1, STRANGER, false, hello);
+    network.connect(1, 0);
+    for _ in 0..12 {
+        network.run(5_000);
+        let message = answer(&network);
+        say_to(&mut network, 1, STRANGER, &message);
+    }
+    assert_eq!(network.heights(), [40, 40]);
+}
+
+#[test]
+fn only_the_expected_block_buys_a_download_more_time() {
+    download_beside(|network| {
+        let block = network.members[0].node.store().block(1);
+        Message::Block(block.unwrap().unwrap())
+    });
+}
+
+#[test]
+fn a_download_has_to_be_fast_enough_as_a_whole() {
+    let mut network = Network::new(1, 22);
+    grow(&mut network, 16);
+    network.join();
+    let store = network.members[0].node.store();
+    let blocks: Vec<Block> = (1..=16).map(|h| store.block(h).unwrap().unwrap()).collect();
+    let certificate = store.certificate(16).unwrap().unwrap();
+    let hello = hello_from(&network, 0, 0xee);
+    add_peer(&mut network, 1, STRANGER, false, hello);
+    let headers = blocks.iter().map(|block| block.header.clone()).collect();
+    let proof = Message::Headers {
+        headers,
+        certificate,
+    };
+    say_to(&mut network, 1, STRANGER, &proof);
+    // Each block comes just in time, but all of them take far too long
+    let mut sent = 0;
+    for block in blocks {
+        network.run(9_000);
+        if !network.members[1].disconnects.is_empty() {
+            break;
+        }
+        say_to(&mut network, 1, STRANGER, &Message::Block(block));
+        sent += 1;
+    }
+    assert_eq!(network.members[1].disconnects, [DisconnectReason::Timeout]);
+    assert!((5..12).contains(&sent), "{sent}");
+}
+
+#[test]
+fn downloads_take_turns() {
+    let mut network = Network::new(1, 23);
+    grow(&mut network, 40);
+    network.join();
+    let store = network.members[0].node.store();
+    let blocks: Vec<Block> = (1..=16).map(|h| store.block(h).unwrap().unwrap()).collect();
+    let certificate = store.certificate(16).unwrap().unwrap();
+    for (id, node) in [(1, 0xe1), (2, 0xe2)] {
+        let hello = hello_from(&network, 0, node);
+        add_peer(&mut network, 1, id, false, hello);
+    }
+    let headers = blocks.iter().map(|block| block.header.clone()).collect();
+    let proof = Message::Headers {
+        headers,
+        certificate,
+    };
+    say_to(&mut network, 1, 1, &proof);
+    let mut output = Vec::new();
+    for block in blocks {
+        output = say_to(&mut network, 1, 1, &Message::Block(block));
+    }
+    // The first one has just had its turn
+    let next = Message::GetBlocks { from: 17 };
+    assert_eq!(requests(&output, 2), Some(next), "{output:?}");
+    assert_eq!(requests(&output, 1), None);
+}
+
+#[test]
+fn a_connection_that_a_node_has_opened_is_not_closed_by_a_call() {
+    // The ids are in either order
+    for (own, other) in [(0, 1), (1, 0)] {
+        let mut network = Network::new(2, 24);
+        network.connect(own, other);
+        network.run(2_000);
+        let link = *network.members[own].links.keys().next().unwrap();
+        // Somebody who says that it is the other node
+        let mut hello = Attack::new().hello();
+        hello.node = *b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01kv0\x05";
+        hello.node[..12].fill(other as u8 + 1);
+        hello.votes = true;
+        add_peer(&mut network, own, STRANGER, false, hello);
+        network.news.clear();
+        network.submit(own, transfer(1, 0, 0));
+        network.run(15_000);
+        assert!(network.members[own].disconnects.is_empty());
+        assert!(network.members[own].links.contains_key(&link));
+        assert_eq!(network.members[own].engine.peer_count(), 1);
+        assert!(!network.news.contains(&(own, STRANGER)));
+        assert_eq!(network.heights(), [1, 1]);
+    }
+}
+
+#[test]
+fn two_nodes_that_call_each_other_send_news_over_their_own_connection() {
+    for (first, second) in [(0, 1), (1, 0)] {
+        let mut network = Network::of_validators(2, 25);
+        // `of_validators` has connected 1 to 0 already. Start over, in this order
+        network.cut(1, 0);
+        network.run(1_000);
+        network.news.clear();
+        network.connect(first, second);
+        let opened: Vec<PeerId> = network.members[first].links.keys().copied().collect();
+        network.connect(second, first);
+        network.run(2_000);
+        let own = |member: usize, network: &Network| {
+            let links = &network.members[member].links;
+            let new = links.keys().filter(|id| !opened.contains(id));
+            if member == first {
+                opened[0]
+            } else {
+                *new.max().unwrap()
+            }
+        };
+        let (a, b) = (own(first, &network), own(second, &network));
+        network.news.clear();
+        network.submit(0, transfer(1, 0, 0));
+        network.submit(1, transfer(2, 0, 0));
+        network.run(20_000);
+        network.assert_agreement();
+        assert!(network.members[0].node.tip().height > 0);
+        assert_eq!(network.news, [(first, a), (second, b)].into());
+        for member in &network.members {
+            assert_eq!((member.engine.peer_count(), member.links.len()), (1, 2));
+            assert!(member.disconnects.is_empty());
+            assert_eq!(member.engine.latencies().count(), 1);
+        }
+    }
+}
+
+/// Programs from before close one of the two connections. Whichever it is, the other
+/// one has to carry everything.
+#[test]
+fn one_of_two_connections_is_enough() {
+    for keep in [0, 1] {
+        let mut network = Network::new(2, 26);
+        network.connect(0, 1);
+        let first: Vec<PeerId> = network.members[0].links.keys().copied().collect();
+        network.connect(1, 0);
+        network.run(2_000);
+        let links = &mut network.members[0].links;
+        let drop = links
+            .keys()
+            .copied()
+            .find(|id| first.contains(id) != (keep == 0));
+        let drop = drop.unwrap();
+        network.close(0, drop);
+        network.deliver(0, Event::Closed(drop));
+        network.run(1_000);
+        grow(&mut network, 3);
+        network.run(2_000);
+        assert_eq!(network.heights(), [3, 3]);
+    }
+}
+
+#[test]
+fn nobody_can_use_up_what_another_peer_may_offer() {
+    let mut attack = Attack::new();
+    for (id, node) in [(1, 0xe1), (2, 0xe2), (3, 0xe3)] {
+        let mut hello = attack.hello();
+        (hello.node, hello.votes) = ([node; 16], true);
+        add_peer(&mut attack.network, 0, id, false, hello);
+    }
+    let junk = |from: u32| {
+        let keys = from..from + 1_000;
+        keys.map(|i| sha3_256(&[&i.to_le_bytes()]))
+            .collect::<Vec<Hash>>()
+    };
+    let asked = |output: &[Output], from| {
+        let mut all = Vec::new();
+        for action in output {
+            if let Output::Send(id, Message::GetVotes(keys) | Message::GetTransactions(keys)) =
+                action
+                && *id == from
+            {
+                all.extend(keys.iter().copied());
+            }
+        }
+        all
+    };
+    let vote = sha3_256(&[b"a vote"]);
+    for (offer, most) in [
+        (Message::HaveVotes as fn(Vec<Hash>) -> Message, 256),
+        (Message::HaveTransactions, 2_000),
+    ] {
+        let first = say_to(&mut attack.network, 0, 1, &offer(junk(0)));
+        let more = say_to(&mut attack.network, 0, 1, &offer(junk(1_000)));
+        let last = say_to(&mut attack.network, 0, 1, &offer(junk(2_000)));
+        let total = asked(&first, 1).len() + asked(&more, 1).len() + asked(&last, 1).len();
+        assert_eq!(total, most);
+        let honest = say_to(&mut attack.network, 0, 2, &offer(vec![vote]));
+        assert_eq!(asked(&honest, 2), [vote]);
+    }
+    // The one who was asked does not answer, so the next one is asked
+    say_to(&mut attack.network, 0, 3, &Message::HaveVotes(vec![vote]));
+    let output = attack.tick_after(1_100);
+    assert_eq!(asked(&output, 3), [vote]);
+}
+
+#[test]
+fn a_transaction_that_rests_on_waiting_ones_is_not_held_against_anybody() {
+    let forged = |nonce: u64| {
+        let mut tx = transfer(1, nonce, 0);
+        tx.signature = transfer(2, nonce, 0).signature;
+        tx
+    };
+    let mut attack = Attack::new().introduce();
+    let node = &mut attack.network.members[0].node;
+    node.submit(transfer(1, 0, 0)).unwrap();
+    // The peer may hold another transaction with the number before, with another key
+    // More than anybody may send of what is surely wrong, which is 100
+    let mut send = |nonce| {
+        let message = Message::Transactions(vec![forged(nonce); 50]);
+        [0; 3].map(|_| attack.send(&message)).concat()
+    };
+    assert!(!is_disconnected(&send(1)));
+    // Nothing waits before this one, so every node judges it the same way
+    assert!(misbehaved(&send(0)));
+}
+
+#[test]
+fn a_block_that_cannot_exist_yet_is_refused() {
+    let attack = Attack::new();
+    let (block, certificate) = attack.next_block();
+    let mut header = block.header;
+    header.validators_root = [7; 32];
+    for height in [1_000, u64::MAX] {
+        header.height = height;
+        let mut attack = Attack::new();
+        let mut hello = attack.hello();
+        hello.tip = Some((header.clone(), certificate.clone()));
+        assert!(misbehaved(&attack.send(&Message::Hello(hello))));
+        let mut attack = Attack::new().introduce();
+        let new = NewBlock {
+            header: header.clone(),
+            certificate: certificate.clone(),
+            transactions: vec![],
+        };
+        assert!(misbehaved(&attack.send(&Message::NewBlock(new))));
+    }
+}
+
+#[test]
+fn a_claim_is_dropped_once_it_brings_nothing() {
+    let mut attack = Attack::new();
+    let (mut block, certificate) = attack.next_block();
+    block.header.validators_root = [7; 32];
+    block.header.height = 8;
+    let mut hello = attack.hello();
+    hello.tip = Some((block.header, certificate));
+    attack.send(&Message::Hello(hello));
+    let store = attack.network.members[0].node.store();
+    let old = Message::Headers {
+        headers: vec![store.header(3).unwrap().unwrap()],
+        certificate: store.certificate(3).unwrap().unwrap(),
+    };
+    // No new request after that, or it would go on forever
+    assert_eq!(attack.send(&old), []);
+}
+
+#[test]
+fn a_peer_with_proven_blocks_counts_as_ahead() {
+    let mut network = Network::new(1, 27);
+    grow(&mut network, 16);
+    network.join();
+    let mut hello = hello_from(&network, 0, 0xee);
+    // Validators that the new node does not know of, as far as the introduction goes
+    let (header, _) = hello.tip.as_mut().unwrap();
+    header.validators_root = [7; 32];
+    add_peer(&mut network, 1, STRANGER, false, hello);
+    let behind =
+        |network: &mut Network| network.with(1, |engine, chain, _| Ok(engine.is_behind(chain)));
+    assert!(!behind(&mut network));
+    let store = network.members[0].node.store();
+    let proof = Message::Headers {
+        headers: (1..=16)
+            .map(|h| store.header(h).unwrap().unwrap())
+            .collect(),
+        certificate: store.certificate(16).unwrap().unwrap(),
+    };
+    say_to(&mut network, 1, STRANGER, &proof);
+    assert!(behind(&mut network));
+    assert_eq!(network.members[1].engine.best_height(), 16);
 }

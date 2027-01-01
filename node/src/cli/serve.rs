@@ -48,6 +48,12 @@ fn public_network() -> Result<PublicNetwork> {
     Ok(serde_json::from_str(PUBLIC_NETWORK)?)
 }
 
+/// Number of the public network, which is the one that `join` connects to.
+pub fn public_chain_id() -> Result<u64> {
+    let genesis = genesis_file::parse(public_network()?.genesis.get())?;
+    Ok(genesis.chain_id)
+}
+
 /// Starting balance of the only account in a new test network.
 const INITIAL_BALANCE: &str = "1000000";
 

@@ -47,7 +47,7 @@
 									</span>
 								{/each}
 							</p>
-							<TokenLimit {target} />
+							<TokenLimit targets={session.targets} index={i} />
 						{/each}
 					</td>
 					<td class="right">{formatAmount(session.limit)} KISI</td>

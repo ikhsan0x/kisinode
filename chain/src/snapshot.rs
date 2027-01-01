@@ -262,6 +262,10 @@ impl<S: Storage> Node<S> {
             self.outdated = true;
             return Err(ImportError::OtherRules);
         }
+        // The same state can be cut in several ways, and parts of one do not fit another
+        if (arriving.content.as_ref()).is_some_and(|(_, old)| *old != outline) {
+            arriving.parts.clear();
+        }
         arriving.content = Some((header, outline));
         Ok(())
     }
@@ -307,7 +311,7 @@ impl<S: Storage> Node<S> {
         self.store.keep_snapshot(header.height)?;
         self.tip = header;
         // Others may have voted with the same key in the blocks that are skipped
-        self.claim = None;
+        self.forget_claim();
         self.listen_first();
         self.mempool = Mempool::default();
         self.proofs.clear();

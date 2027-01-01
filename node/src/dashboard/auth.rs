@@ -26,7 +26,7 @@ const STOPPED_FILE: &str = "validator-stopped";
 
 const COOKIE: &str = "kisi_session";
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 60 * 60);
-const MAX_SESSIONS: usize = 16;
+pub(super) const MAX_SESSIONS: usize = 16;
 /// Of everybody together, since a proxy hides who is who.
 const MAX_WRONG: usize = 5;
 const WRONG_WINDOW: Duration = Duration::from_secs(60);
@@ -327,6 +327,11 @@ impl Auth {
         let hashes: Vec<Hash> = tokens(headers).map(session_hash).collect();
         let mut memory = lock(&self.memory);
         memory.sessions.retain(|s| !hashes.contains(&s.token));
+    }
+
+    /// Ends every session but this one.
+    pub fn end_others(&self, keep: &Hash) {
+        lock(&self.memory).sessions.retain(|s| s.token == *keep);
     }
 }
 

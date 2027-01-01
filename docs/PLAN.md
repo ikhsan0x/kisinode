@@ -158,9 +158,11 @@ States of a transaction: **waiting -> final**.
 Code: `net/`. This crate only decides what to send, without opening connections or reading a clock. So WebSockets, WebRTC and simulations use the same code.
 
 - **The first message** has the hash of the genesis, a fingerprint of the rules, and the newest header **with its certificate**. Without this proof, anybody could claim to have a longer chain, and validators would stop proposing to wait for it.
-- **Catching up:** at most 16 blocks per request from one node, after their headers and one certificate for all of them. The first message also names the oldest block that is still stored, because browsers and phones forget old blocks. New nodes only ask nodes that still have everything. A node that is silent for more than 10 seconds is disconnected, and another one is tried.
-- **Transactions:** are offered by their id, and only asked for from one node at a time.
-- **Breaking the rules** (forged signatures, damaged messages, blocks from the future) ends the connection and blocks the IP address for 10 minutes.
+- **Catching up:** at most 16 blocks per request from one node, after their headers and one certificate for all of them. The first message also names the oldest block that is still stored, because browsers and phones forget old blocks. New nodes only ask nodes that still have everything. A node that is silent for more than 10 seconds is disconnected, and another one is tried. A whole request also has 5 seconds for each block, and the peers that can help take turns.
+- **Transactions:** are offered by their id, and only asked for from one node at a time. One request is answered with 3 MB at most, and the rest is asked for again later.
+- **Two connections between the same nodes:** the id in the first message proves nothing, since every node tells it to everybody. So it only turns away a second connection in the same direction, as long as the first one answers. Two nodes that call each other keep both connections: each sends its news over the one that it has opened, and answers requests on both. They count as one peer.
+- **Breaking the rules** (forged signatures, damaged messages, blocks from the future) ends the connection and blocks the IP address for 10 minutes (for IPv6, its whole /64). A transaction whose signature can only be judged by looking at other waiting ones is not counted against whoever sent it.
+- **Incoming connections:** 500 at most, and 20 from one address or /64. Addresses of the own machine and network (loopback, private, link-local, 100.64.0.0/10) are not limited without `--behind-proxy`, since a proxy may stand for many. With it, the last entry of the header counts, and a request without the header is neither limited nor blocked.
 - **Proposals and votes** are only sent to servers. Those of others are offered by their hash first. Browsers get blocks that are already final, with their certificate.
 - **Votes that come too early** (for the block after the next one) are kept for a moment.
 
@@ -203,7 +205,7 @@ Code: `core/src/transaction.rs`, `core/src/address.rs`, `core/src/amount.rs`, `c
 - `chain_id` and `nonce` keep transactions from being used on another network, or twice.
 - `sig_type` is the first byte of public keys and signatures (1 = ML-DSA-44, 2 = reserved for ML-DSA-65). Unknown algorithms are refused while reading.
 - Every kind of signature has its own FIPS 204 `context` (`KISI-v1/tx`, `/block`, `/prevote`, `/precommit`, `/contract`), so nobody can use a prevote as a precommit.
-- A transaction has 64 KB at most, enough for the largest contract that the EVM allows.
+- Nodes take up and pass on no transaction of more than 64 KiB, which is enough for the largest contract that the EVM allows. This is a rule of the nodes: a block only has its own limit of bytes and gas.
 
 ### Addresses and amounts
 
@@ -292,6 +294,7 @@ Assumes 100,000 transactions per day (about 7 per slot, so every slot has a bloc
 - Processing a full block of transfers, including writing to SQLite with 100,000 accounts: about 9 ms on a server. Full blocks of contracts: about 0.1 seconds for most, and 0.4 seconds at most.
 - Results and events of every transaction are stored. Browsers keep them for the blocks that they still have, and for the transactions of the user.
 - Waiting transactions are only in memory. If a node stops, the sender has to send them again.
+- A node holds 5 MB of waiting transactions. When that is full, one that pays at least 10% more per gas than the cheapest one takes its place. A transaction counts as paying what the cheapest one before it pays, and the last one of a sender leaves first, so there is never a gap. 500 KB of the 5 MB are kept for check-ins and proofs of cheating.
 - Votes of others are offered first and sent when asked for, so that they are not sent again and again.
 
 ## 9. Risks

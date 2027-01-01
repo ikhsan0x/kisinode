@@ -41,8 +41,11 @@ impl<S: Storage> Node<S> {
             }
             _ => return Ok(()),
         };
+        // Kept until the chain has no more use for them, since a report can get lost
         for proof in std::mem::take(&mut self.proofs) {
-            self.send_own(StakeAction::Report(Box::new(proof)))?;
+            if self.send_own(StakeAction::Report(Box::new(proof.clone())))? {
+                self.proofs.push(proof);
+            }
         }
         if time_to_check_in && !leaving {
             let action = self.check_in(slot)?;
@@ -76,9 +79,10 @@ impl<S: Storage> Node<S> {
     }
 
     /// Queues a free transaction of this validator, unless it would be pointless.
-    fn send_own(&mut self, action: StakeAction) -> Result<()> {
+    /// Returns `false` if the chain would not take it.
+    fn send_own(&mut self, action: StakeAction) -> Result<bool> {
         let Some(signer) = &self.signer else {
-            return Ok(());
+            return Ok(false);
         };
         let key = signer.key.public_key();
         let sender = Address::from_first_key(&key);
@@ -87,7 +91,7 @@ impl<S: Storage> Node<S> {
         match check_stake(&self.spec, &self.tip, &self.store, slot, wanted, &action) {
             Ok(()) => {}
             Err(ApplyError::Storage(error)) => return Err(error),
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(false),
         }
         let is_check_in = action.is_check_in();
         let action = Action::Stake(action);
@@ -95,7 +99,7 @@ impl<S: Storage> Node<S> {
         // The account may have got another key since
         let replaced = pending.key.as_ref().is_some_and(|known| *known != key);
         if replaced || self.mempool.contains(sender, &action) {
-            return Ok(());
+            return Ok(true);
         }
         let first = pending.key.is_none();
         let len = transaction_len(&action, Witness::of_account(first));
@@ -107,7 +111,7 @@ impl<S: Storage> Node<S> {
             .checked_sub(pending.reserved)
             .unwrap_or(Amount::ZERO);
         let Some(signer) = &mut self.signer else {
-            return Ok(());
+            return Ok(false);
         };
         let slack = match signer.guard {
             Guard::Listening(_) => 0,
@@ -136,10 +140,11 @@ impl<S: Storage> Node<S> {
         let randomness = signer.randomness();
         let tx = Transaction::sign(body, &signer.key, first, &randomness);
         match self.submit(tx) {
-            Ok(id) if is_check_in => self.claim_check_in(id),
-            Err(SubmitError::Storage(error)) => Err(error),
+            Ok(id) if is_check_in => self.claim_check_in(id)?,
+            Err(SubmitError::Storage(error)) => return Err(error),
             // Tries again in the next slot
-            _ => Ok(()),
+            _ => {}
         }
+        Ok(true)
     }
 }

@@ -131,6 +131,7 @@ interface Texts {
 	back: string;
 	cancel: string;
 	refused: string;
+	dearer: string;
 	last: Record<'waiting' | 'done' | 'failed', string>;
 	sec: (n: number) => string;
 	min: (n: number) => string;
@@ -336,6 +337,7 @@ const en: Texts = {
 	back: 'Change',
 	cancel: 'Cancel',
 	refused: 'Not sent. The node says:',
+	dearer: 'Not sent, because gas has become more expensive. Check the new amount and confirm again.',
 	last: { waiting: 'Waiting for a block', done: 'Done', failed: 'Failed' },
 	sec: (n) => plural(n, 'second'),
 	min: (n) => plural(n, 'minute'),
@@ -536,6 +538,7 @@ const id: Texts = {
 	back: 'Ubah',
 	cancel: 'Batal',
 	refused: 'Tidak terkirim. Kata node:',
+	dearer: 'Tidak terkirim, karena gas menjadi lebih mahal. Periksa jumlah yang baru, lalu konfirmasi lagi.',
 	last: { waiting: 'Menunggu blok', done: 'Selesai', failed: 'Gagal' },
 	sec: (n) => `${n} detik`,
 	min: (n) => `${n} menit`,

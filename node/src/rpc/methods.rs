@@ -3,9 +3,10 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
+use anyhow::Context;
 use kisi_chain::{
-    Checkpoint, Fee, Storage, SubmitError, explorer::signers, revert_reason, suggested_fee,
-    transaction_len,
+    Checkpoint, Fee, Pending, Storage, SubmitError, explorer::signers, revert_reason,
+    suggested_fee, transaction_len,
 };
 use kisi_core::{
     Address, Amount, Genesis, Transaction,
@@ -75,8 +76,12 @@ pub fn call(shared: &SharedNode, filters: &Filters, method: &str, params: &Value
         _ => {}
     }
     let syncing = shared.is_syncing();
-    if runs_contracts(method) {
+    if takes_long(method) {
         return apart(shared, method, &params);
+    }
+    if method == "eth_getFilterLogs" {
+        let request = json!([filters.logs(&params)?]);
+        return apart(shared, "eth_getLogs", &Params(&request));
     }
     let mut node = shared.lock();
     if method == "kisi_sendTransaction" {
@@ -98,7 +103,7 @@ fn guarded<T>(read: impl FnOnce() -> Result<T, RpcError>) -> Result<T, RpcError>
 }
 
 /// The methods that can take long, and need nothing of the node but its chain.
-fn runs_contracts(method: &str) -> bool {
+fn takes_long(method: &str) -> bool {
     matches!(
         method,
         "eth_call"
@@ -109,6 +114,10 @@ fn runs_contracts(method: &str) -> bool {
             | "debug_traceTransaction"
             | "debug_traceBlockByNumber"
             | "debug_traceBlockByHash"
+            // These run none, but read many blocks
+            | "eth_getLogs"
+            | "eth_feeHistory"
+            | "kisi_prepareTransaction"
     )
 }
 
@@ -117,24 +126,32 @@ fn runs_contracts(method: &str) -> bool {
 fn apart(shared: &SharedNode, method: &str, params: &Params<'_>) -> Reply {
     let _turn = shared.one_at_a_time();
     let node = shared.lock();
-    // Which signature the estimate counts depends on the waiting transactions
-    let first = method == "eth_estimateGas"
-        && guarded(|| Ok(node.pending(params.action(0)?.0)?.key.is_none()))?;
+    // The number of the next transaction and which signature the estimate counts depend on
+    // the waiting transactions, which a view does not have
+    let pending = match method {
+        "eth_estimateGas" | "kisi_prepareTransaction" => {
+            guarded(|| Ok(Some(node.pending(params.action(0)?.0)?)))?
+        }
+        _ => None,
+    };
     let reader = match node.store().reader()? {
         Some(store) => node.reader(store)?,
         // A node in memory, as in tests, has to answer with the lock
-        None => return guarded(|| run(&node, first, method, params)),
+        None => return guarded(|| run(&node, pending.as_ref(), method, params)),
     };
     drop(node);
-    guarded(|| run(&reader, first, method, params))
+    guarded(|| run(&reader, pending.as_ref(), method, params))
 }
 
-/// The methods of [`runs_contracts`]. `first` says whether the sender of
-/// `eth_estimateGas` has no key yet.
-fn run(node: &Node, first: bool, method: &str, params: &Params<'_>) -> Reply {
+/// The methods of [`takes_long`]. `pending` is about the sender, for those that need it.
+fn run(node: &Node, pending: Option<&Pending>, method: &str, params: &Params<'_>) -> Reply {
+    let sender = || pending.context("the sender is missing");
     match method {
         "eth_call" => eth_call(node, params),
-        "eth_estimateGas" => estimate(node, first, params),
+        "eth_getLogs" => logs_of(node, &params.0[0]),
+        "eth_feeHistory" => fee_history(node, params),
+        "eth_estimateGas" => estimate(node, sender()?.key.is_none(), params),
+        "kisi_prepareTransaction" => prepare(node, sender()?, params),
         "eth_createAccessList" => access_list(node, params),
         "eth_simulateV1" => simulate(node, params),
         "debug_traceCall" => trace_call(node, params),
@@ -184,7 +201,6 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             Ok(quantity(price.unwrap_or(node.base_fee()).units()))
         }
         "eth_maxPriorityFeePerGas" => Ok(quantity(fee(node)?.tip.units())),
-        "eth_feeHistory" => fee_history(node, params),
 
         "eth_getBalance" => {
             let (address, header) = (params.address(0)?, params.state(node, 1)?);
@@ -218,7 +234,6 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             // Nobody may skip a number, so none waits for an earlier one
             "queued": "0x0",
         })),
-        "kisi_prepareTransaction" => prepare(node, params),
         "kisi_getValidators" => {
             let stakes = node.stakes()?;
             Ok(stakes.map(|stakes| views::stakes(&stakes, node)).into())
@@ -354,7 +369,6 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             // The last one is that of the automatic calls
             Ok(receipts(node, height)?.pop().into())
         }
-        "eth_getLogs" => logs_of(node, &params.0[0]),
         "eth_getUncleCountByBlockNumber" | "eth_getUncleCountByBlockHash" => Ok("0x0".into()),
         // The words of geth, which tell ethers to try another way
         _ => Err(RpcError::new(
@@ -386,9 +400,8 @@ fn send(node: &mut Node, params: &Params<'_>) -> Reply {
 }
 
 /// Everything that a wallet has to know before it signs, in one request.
-fn prepare(node: &Node, params: &Params<'_>) -> Reply {
+fn prepare(node: &Node, pending: &Pending, params: &Params<'_>) -> Reply {
     let (sender, action) = params.action(0)?;
-    let pending = node.pending(sender)?;
     let first = pending.key.is_none();
     let gas = node.gas_limit_for(sender, &action, params.witness(0, first));
     let gas = gas.map_err(call_error)?;
@@ -761,9 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_call_does_not_hold_the_node() {
-        let folder = tempfile::tempdir().unwrap();
-        let shared = SharedNode::new(node(&folder.path().join("chain.sqlite")));
+    fn slow_requests_do_not_hold_the_node() {
         // Code that jumps back to its start until its gas is used up, many times over
         let address = format!("0x{}", "11".repeat(20));
         let call = json!({"to": address});
@@ -772,27 +783,42 @@ mod tests {
             "calls": vec![call; 60],
         });
         let params = json!([{"blockStateCalls": [block]}]);
+        waits_for_nobody("eth_simulateV1", &params);
+        // The same as the code of a new contract
+        let create = json!([{"data": "0x5b5f56"}]);
+        waits_for_nobody("kisi_prepareTransaction", &create);
+    }
+
+    /// Somebody else can use the node while it answers this request.
+    fn waits_for_nobody(method: &'static str, params: &Value) {
+        let folder = tempfile::tempdir().unwrap();
+        let shared = SharedNode::new(node(&folder.path().join("chain.sqlite")));
         let (done, answered) = mpsc::channel();
-        let caller = shared.clone();
+        let (caller, params) = (shared.clone(), params.clone());
         thread::spawn(move || {
-            let reply = call_of(&caller, "eth_simulateV1", &params);
-            done.send(reply).unwrap();
+            let _ = call_of(&caller, method, &params);
+            let _ = done.send(());
         });
         // Until the call runs, which takes the turn first
+        let began = Instant::now();
         while shared.try_turn() {
+            assert!(
+                answered.try_recv().is_err() && began.elapsed() < Duration::from_secs(10),
+                "{method} runs contracts without waiting for its turn"
+            );
             thread::yield_now();
         }
-        let pause = Duration::from_millis(100);
+        let pause = Duration::from_millis(5);
         thread::sleep(pause);
         let asked = Instant::now();
         drop(shared.lock());
         let waited = asked.elapsed();
-        answered.recv().unwrap().unwrap();
+        answered.recv().unwrap();
         // Had the call kept the lock, both would take as long
         let rest = asked.elapsed();
         assert!(
             waited < rest / 2,
-            "waited {waited:?} of {rest:?} for the lock"
+            "{method}: waited {waited:?} of {rest:?} for the lock"
         );
     }
 

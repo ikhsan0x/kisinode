@@ -634,3 +634,76 @@ fn a_new_server_starts_with_a_checkpoint() {
     let error = fail(dir, &["run", "empty", "--snapshot"]);
     assert!(error.contains("--checkpoint"), "{error}");
 }
+
+/// What a wallet refuses to sign, whatever the node says, and that it warns about a
+/// password that others can read.
+#[test]
+fn the_wallet_checks_what_the_node_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    succeed(dir, &["wallet", "create", "a.kisi"]);
+    let bob = succeed(dir, &["wallet", "create", "b.kisi"]);
+    let bob = after(&bob, "Address:").to_owned();
+    let init = ["init", "net", "--wallet", "a.kisi", "--chain-id", "7"];
+    succeed(dir, &[&init[..], &["--slot-seconds", "1"]].concat());
+    let node = Running::start(dir);
+    let send = |more: &[&str]| {
+        let args = [&["wallet", "send", "a.kisi", &bob, "1", "--node"], more].concat();
+        let mut command = kisinode(dir, &args);
+        // Or a request to an address of this computer could go through a proxy
+        for name in [
+            "http_proxy",
+            "HTTP_PROXY",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            command.env_remove(name);
+        }
+        command.output().unwrap()
+    };
+    let refused = |more: &[&str]| {
+        let output = send(more);
+        assert!(!output.status.success(), "{more:?} should fail");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let sent = |more: &[&str]| {
+        let output = send(more);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{more:?}: {said}");
+    };
+
+    let costly = refused(&[&node.url, "--max-fee", "0"]);
+    assert!(costly.contains("--max-fee"), "{costly}");
+    let other = refused(&[&node.url, "--chain-id", "8"]);
+    assert!(other.contains("--chain-id 7"), "{other}");
+    sent(&[&node.url]);
+
+    // The same node, reached by an address that does not name this computer
+    if cfg!(target_os = "linux") {
+        let away = node.url.replace("127.0.0.1", "0.0.0.0");
+        let unknown = refused(&[&away]);
+        assert!(unknown.contains("network 7, not 5474"), "{unknown}");
+        sent(&[&away, "--chain-id", "7"]);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("password");
+        std::fs::write(&path, common::PASSWORD).unwrap();
+        for (mode, warns) in [(0o600, false), (0o640, true), (0o604, true)] {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&path, permissions).unwrap();
+            let output = common::kisinode(dir, &["wallet", "key", "a.kisi"])
+                .env_remove("KISINODE_PASSWORD")
+                .env("KISINODE_PASSWORD_FILE", &path)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let said = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(said.contains("Warning"), warns, "{mode:o}: {said}");
+        }
+    }
+}

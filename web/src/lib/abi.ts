@@ -323,7 +323,8 @@ const MOVES_TOKENS = functionsOf(COMMON)
 	.filter(({ name }) => /^(transfer|approve|increase|safe|setApproval)/.test(name) && !name.endsWith('Ownership'))
 	.map((item) => toFunctionSelector(item).slice(2));
 
-/** Whether a function sends tokens, or lets others do that. */
+/** Whether a function sends tokens, or lets others do that. Which of them the limit of a
+ * session covers is in `sessionTargets.ts`. */
 export const movesTokens = (selector: string): boolean => MOVES_TOKENS.includes(selector);
 
 /** Such as `0xa9059cbb`. */

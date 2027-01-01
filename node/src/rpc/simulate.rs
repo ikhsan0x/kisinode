@@ -9,7 +9,7 @@ use kisi_core::{
 use serde_json::{Value, json};
 
 use super::{
-    INVALID_PARAMS, REVERTED, RpcError,
+    INVALID_PARAMS, LIMIT_EXCEEDED, REVERTED, RpcError,
     methods::{Reply, sandbox},
     params::{Params, read_simulation},
     views::{self, address, bytes, quantity, units},
@@ -19,6 +19,8 @@ use kisi_chain::revert_reason;
 
 const MAX_BLOCKS: usize = 16;
 const MAX_CALLS: usize = 100;
+/// Bytes that all calls together may return and log. The text is at least twice as long.
+const MAX_BYTES: usize = 3_000_000;
 /// The words of the specification for a call that the EVM did not accept or finish.
 const VM_ERROR: i64 = -32_015;
 /// Stands for the coin itself in the logs of its transfers (ERC-7528).
@@ -41,7 +43,7 @@ pub fn simulate(node: &Node, params: &Params<'_>) -> Reply {
     let mut sandbox = sandbox(node, &header, &[])?;
     let (mut height, mut time) = sandbox.block();
     let mut parent = header.id();
-    let mut answers = Vec::new();
+    let (mut answers, mut total) = (Vec::new(), 0);
     for (index, block) in blocks.iter().enumerate() {
         let changes = Params(block);
         for (account, change) in changes.overrides_in("stateOverrides")? {
@@ -86,6 +88,12 @@ pub fn simulate(node: &Node, params: &Params<'_>) -> Reply {
                 traces.iter().for_each(|trace| with_coins(trace, &mut logs));
             } else {
                 logs.clone_from(&outcome.receipt.logs);
+            }
+            total += outcome.output.len();
+            total += logs.iter().map(|log| log.data.len() + 100).sum::<usize>();
+            if total > MAX_BYTES {
+                let message = "the calls return too much, simulate less at once";
+                return Err(RpcError::new(LIMIT_EXCEEDED, message));
             }
             let transaction = tagged_hash("simulated-call", &[&id, &place.to_be_bytes()]);
             let logs: Vec<Value> = (logs.iter().zip(log_index..))

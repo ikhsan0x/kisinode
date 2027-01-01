@@ -29,7 +29,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use kisi_core::{crypto::Hash, wallet::Account};
+use kisi_core::{Amount, crypto::Hash, wallet::Account};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -281,6 +281,8 @@ impl IntoResponse for Refusal {
                 (StatusCode::CONFLICT, message)
             }
             Self::Confirm => (StatusCode::FORBIDDEN, "confirm".into()),
+            // The page says it in the language of the operator, and asks again
+            Self::Dearer => (StatusCode::CONFLICT, "fee".into()),
             Self::TooMany => {
                 let message = "Too many wrong tries. Wait a minute.".into();
                 (StatusCode::TOO_MANY_REQUESTS, message)
@@ -373,6 +375,8 @@ async fn quote(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Respo
 struct Order {
     action: Action,
     proof: Option<Proof>,
+    /// The highest fee that the operator has seen, in the smallest unit.
+    fee: Option<String>,
 }
 
 /// Once there is a passkey for this name, a session alone must not move the stake, and
@@ -407,15 +411,17 @@ async fn act(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Respons
     };
     let done = blocking(app, move |app| {
         let order = serde_json::from_slice::<Order>(&body);
-        let Order { action, proof } =
+        let Order { action, proof, fee } =
             order.map_err(|_| Refusal::Message("This is not an action.".into()))?;
+        // Without one, nothing that costs a fee is sent
+        let shown = fee.as_deref().map(actions::units).transpose()?;
         let named = auth::host_of(&headers, &app.0.dir).ok_or(Refusal::Internal)?;
         let purpose = Purpose::Action {
             session,
             action: actions::hash_of(&action),
         };
         confirm(app, &named, purpose, proof)?;
-        actions::act(app, action)?;
+        actions::act(app, action, shown.unwrap_or(Amount::ZERO))?;
         // The next state shows what has just happened
         *lock(&app.0.cache) = None;
         Ok(())
@@ -552,7 +558,11 @@ async fn remove_passkey(State(app): State<App>, headers: HeaderMap, body: Bytes)
         confirm(&app, &named, purpose, proof).map_err(IntoResponse::into_response)?;
         if let Some(code) = auth::stored_code(&app.0.dir) {
             let removed = app.0.passkeys.remove(&code, &named.name, &id);
-            removed.map_err(|error| Refusal::from(error).into_response())?;
+            let removed = removed.map_err(|error| Refusal::from(error).into_response())?;
+            // Whoever logged in with it must not stay, or have more rights than before
+            if removed {
+                app.0.auth.end_others(&session);
+            }
         }
         Ok(StatusCode::NO_CONTENT)
     };

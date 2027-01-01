@@ -27,10 +27,19 @@ const MAX_ANSWER_BYTES: usize = 128 * 1024;
 /// Remembered ids per peer. Forgetting one only costs a repeated offer.
 const MAX_KNOWN: usize = 10_000;
 /// Messages that may wait until this node has the block before. Enough for two
-/// slots with all votes of 32 validators.
+/// slots with all votes of 32 validators. Nobody has checked them yet, so peers
+/// share the room, see [`Engine::keep_for_later`].
 const MAX_EARLY: usize = 256;
-/// Proposals and votes that this node waits for. Far more than there can be.
-const MAX_WANTED: usize = 1_000;
+/// Parts of a snapshot that are asked for at the same time.
+const PIECES_IN_FLIGHT: usize = 4;
+/// Proposals and votes that one peer can make this node wait for. A limit for all of
+/// them together would let one take the room of the others.
+const MAX_WANTED_PER_PEER: usize = 256;
+/// The same for transactions. About as many as a pool can hold.
+const MAX_REQUESTED_PER_PEER: usize = 2_000;
+/// Transactions that answer one request. Less than a connection may have waiting to be
+/// sent. Whoever asked for more asks again later.
+const MAX_REQUEST_BYTES: usize = 3_000_000;
 /// Invalid transactions a peer may send. Some are normal, because two nodes can
 /// be a block apart. Recovers by one per second.
 const MAX_BAD_TRANSACTIONS: u32 = 100;
@@ -45,6 +54,8 @@ const VOTE_TIMEOUT_MS: u64 = 1_000;
 /// How long a peer may take for a block it claims to have. A 100 KB block needs
 /// up to 5 seconds on a very bad connection, see docs/PHASE-0B.md.
 const ANSWER_TIMEOUT_MS: u64 = 10_000;
+/// A download has this much time for each of its blocks, on top of the time above.
+const PER_BLOCK_MS: u64 = 5_000;
 /// The same for a part of a snapshot. The other node may have to read its whole state
 /// first.
 const PIECE_TIMEOUT_MS: u64 = 30_000;
@@ -70,6 +81,8 @@ pub trait Chain {
     /// fingerprint. While an upgrade starts, both the old and the new ones are fine.
     fn accepts_rules(&self, rules: &Hash) -> bool;
     fn tip(&self) -> &Header;
+    /// No block can be higher at this time, since each one has a slot of its own.
+    fn max_height(&self) -> u64;
     fn header(&self, height: u64) -> anyhow::Result<Option<Header>>;
     /// A block with all transactions, or `None` if it is not available.
     fn block(&self, height: u64) -> anyhow::Result<Option<Block>>;
@@ -210,13 +223,15 @@ pub struct Engine {
     peers: BTreeMap<PeerId, Peer>,
     /// Blocks being downloaded to catch up.
     download: Option<Download>,
-    /// Parts of a snapshot on their way, and when to give up on them.
-    pieces: BTreeMap<PeerId, (Piece, u64)>,
+    /// Who the snapshot comes from.
+    source: Option<Source>,
     /// Since when nobody has the snapshot that this node wants.
     in_vain_since: Option<u64>,
-    /// A new block and a proposal that still lack some transactions.
+    /// A new block that still lacks some transactions.
     new_block: Option<Assembly<NewBlock>>,
-    proposal: Option<Assembly<NewProposal>>,
+    /// The same for proposals, by their slot. Those of the two newest slots, so that
+    /// one that comes early does not push out the one before.
+    proposals: BTreeMap<u64, Assembly<NewProposal>>,
     /// Block of the last proposal that was passed on, even if it is invalid. Others
     /// may still ask for its transactions, and must not think that nobody answers.
     passed_on: Option<Block>,
@@ -233,6 +248,10 @@ pub struct Engine {
     /// Hashes of all proposals and votes that have arrived, valid or not.
     seen: BTreeSet<Hash>,
     wanted: BTreeMap<Hash, Wanted>,
+    /// Counts connections and downloads, see [`Peer::turn`].
+    turns: u64,
+    /// Whom the last download was from.
+    last_source: Option<PeerId>,
     /// Transactions on their way, and when to give up on them. Keeps the node
     /// from requesting the same one from every peer that offers it.
     requested: BTreeMap<Hash, u64>,
@@ -248,10 +267,14 @@ struct Peer {
     /// Highest block it has proven to have.
     height: u64,
     /// Highest block it says it has, although this node does not know the validators
-    /// who decided on it. Good enough to ask for the blocks before that one.
+    /// who decided on it. Good enough to ask for the blocks before that one, and for
+    /// nothing else.
     claim: u64,
-    /// Whether it has sent blocks that this node was missing.
-    has_helped: bool,
+    /// When it joined the queue for downloads. The one who has waited longest is next.
+    turn: u64,
+    /// Proposals, votes and transactions that it has offered and this node waits for.
+    wanted: BTreeSet<Hash>,
+    requested: BTreeSet<Hash>,
     /// Oldest block it had when it connected.
     first_block: u64,
     /// When to ask for all its waiting transactions. Happens only while this node
@@ -282,6 +305,14 @@ struct Peer {
     bad_since: u64,
 }
 
+impl Peer {
+    /// Whether this is a second connection to a node, opened by the other side. News
+    /// go over the own one, which surely leads there.
+    fn repeats(&self, dialled: &BTreeSet<[u8; 16]>) -> bool {
+        !self.outgoing && self.node.is_some_and(|node| dialled.contains(&node))
+    }
+}
+
 /// A proposal or vote that was offered, but has not arrived yet.
 struct Wanted {
     /// Who else has it.
@@ -289,12 +320,25 @@ struct Wanted {
     deadline: u64,
 }
 
+/// The peer whose outline of a snapshot this node follows. Only it is asked for the
+/// parts, since others may cut the same state in another way.
+struct Source {
+    peer: PeerId,
+    /// Whether its outline has arrived.
+    outlined: bool,
+    /// What is on its way, and when to give up on it.
+    asked: BTreeMap<Piece, u64>,
+}
+
 struct Download {
     peer: PeerId,
     /// Headers of the blocks that still have to arrive, and the proof for them.
     /// `None` until that arrives.
     proven: Option<(VecDeque<Header>, Certificate)>,
+    /// For the next answer.
     deadline: u64,
+    /// For all of them together.
+    until: u64,
 }
 
 /// A block whose transactions are being collected. `T` is the message that
@@ -422,10 +466,10 @@ impl Engine {
             votes,
             peers: BTreeMap::new(),
             download: None,
-            pieces: BTreeMap::new(),
+            source: None,
             in_vain_since: None,
             new_block: None,
-            proposal: None,
+            proposals: BTreeMap::new(),
             passed_on: None,
             early: Vec::new(),
             early_height: 0,
@@ -434,49 +478,48 @@ impl Engine {
             new_votes: Vec::new(),
             seen: BTreeSet::new(),
             wanted: BTreeMap::new(),
+            turns: 0,
+            last_source: None,
             requested: BTreeMap::new(),
             announced: chain.tip().id(),
             output: Vec::new(),
         }
     }
 
-    /// Number of peers that have introduced themselves.
+    /// Number of nodes that have introduced themselves.
     pub fn peer_count(&self) -> usize {
-        self.peers.values().filter(|p| p.node.is_some()).count()
+        let nodes = self.peers.values().filter_map(|peer| peer.node);
+        nodes.collect::<BTreeSet<_>>().len()
     }
 
     /// Milliseconds that a message to each peer and its answer take together.
     /// Leaves out peers that were not measured yet.
     pub fn latencies(&self) -> impl Iterator<Item = (PeerId, u64)> {
+        let dialled = self.dialled();
         let peers = self.peers.iter();
+        let peers = peers.filter(move |(_, peer)| !peer.repeats(&dialled));
         peers.filter_map(|(id, peer)| Some((*id, peer.latency?)))
     }
 
     /// Whether some peer has blocks that this node lacks. Nothing it could propose
-    /// or decide matters then.
+    /// or decide matters then. Only what was proven counts: a validator stops proposing
+    /// because of this, so nobody may cause it without a reason.
     pub fn is_behind(&self, chain: &impl Chain) -> bool {
         let height = chain.tip().height;
-        let ahead = |peer: &Peer| peer.height.max(peer.claim) > height;
-        !chain.is_anchored() || self.peers.values().any(ahead)
+        !chain.is_anchored() || self.peers.values().any(|peer| peer.height > height)
     }
 
-    /// The same, but only believes what was proven, or claimed by somebody whose
-    /// earlier claims were true. A validator stops proposing because of this, so
-    /// nobody may cause it without a reason.
-    fn is_surely_behind(&self, chain: &impl Chain) -> bool {
-        let height = chain.tip().height;
-        let ahead = |peer: &Peer| {
-            let claim = if peer.has_helped { peer.claim } else { 0 };
-            peer.height.max(claim) > height
-        };
-        !chain.is_anchored() || self.peers.values().any(ahead)
-    }
-
-    /// Highest block that any peer has, as far as this node knows. Tells how far a
-    /// node that catches up still has to go.
+    /// Highest block that any peer has proven to have. Tells how far a node that
+    /// catches up still has to go.
     pub fn best_height(&self) -> u64 {
-        let heights = self.peers.values().map(|peer| peer.height.max(peer.claim));
+        let heights = self.peers.values().map(|peer| peer.height);
         heights.max().unwrap_or(0)
+    }
+
+    /// Nodes that this one has a connection to which it opened itself.
+    fn dialled(&self) -> BTreeSet<[u8; 16]> {
+        let peers = self.peers.values().filter(|peer| peer.outgoing);
+        peers.filter_map(|peer| peer.node).collect()
     }
 
     /// `outgoing` tells whether this node opened the connection.
@@ -492,7 +535,9 @@ impl Engine {
             node: None,
             height: 0,
             claim: 0,
-            has_helped: false,
+            turn: self.turns + 1,
+            wanted: BTreeSet::new(),
+            requested: BTreeSet::new(),
             first_block: 0,
             votes: false,
             offers: false,
@@ -509,6 +554,7 @@ impl Engine {
             bad_transactions: 0,
             bad_since: now,
         };
+        self.turns += 1;
         self.peers.insert(id, peer);
         let hello = Hello {
             version: VERSION,
@@ -613,16 +659,19 @@ impl Engine {
         let height = chain.tip().height;
         self.new_block
             .take_if(|assembly| assembly.announced.header.height <= height);
-        self.proposal
-            .take_if(|assembly| assembly.announced.header.height <= height);
+        self.proposals
+            .retain(|_, assembly| assembly.announced.header.height > height);
         let deadlines = [
             self.download.as_ref().map(|d| (d.peer, d.deadline)),
             self.new_block.as_ref().map(|a| (a.peer, a.deadline)),
-            self.proposal.as_ref().map(|a| (a.peer, a.deadline)),
         ];
-        let pieces = self.pieces.iter();
-        let pieces = pieces.map(|(peer, (_, deadline))| (*peer, *deadline));
-        for (peer, deadline) in deadlines.into_iter().flatten().chain(pieces) {
+        let proposals = self.proposals.values().map(|a| (a.peer, a.deadline));
+        let pieces = self.source.iter().flat_map(|source| {
+            let deadlines = source.asked.values();
+            deadlines.map(|deadline| (source.peer, *deadline))
+        });
+        let deadlines = deadlines.into_iter().flatten();
+        for (peer, deadline) in deadlines.chain(proposals).chain(pieces) {
             if now > deadline {
                 late.insert(peer);
             }
@@ -633,7 +682,7 @@ impl Engine {
         self.forget_old_votes(chain);
         self.offer_votes();
         self.ask_again_for_votes(now);
-        let behind = self.is_surely_behind(chain);
+        let behind = self.is_behind(chain);
         chain.tick(behind, self.peer_count() > 0)?;
         self.advance(chain, now)
     }
@@ -650,9 +699,10 @@ impl Engine {
     fn forget(&mut self, id: PeerId) {
         self.peers.remove(&id);
         self.download.take_if(|download| download.peer == id);
-        self.pieces.remove(&id);
+        self.source.take_if(|source| source.peer == id);
         self.new_block.take_if(|assembly| assembly.peer == id);
-        self.proposal.take_if(|assembly| assembly.peer == id);
+        self.proposals.retain(|_, assembly| assembly.peer != id);
+        self.early.retain(|(peer, _)| *peer != id);
     }
 
     fn peer(&mut self, id: PeerId) -> &mut Peer {
@@ -728,10 +778,21 @@ impl Engine {
                 self.send(id, Message::Snapshot { block, content });
             }
             Message::Snapshot { block, content } => {
-                if self.expects(id, Piece::Outline, &block, chain) {
+                if self.expects(id, Piece::Outline, &block, chain, now) {
                     match content {
-                        Some((header, outline)) => chain.add_outline(header, outline)?,
-                        None => self.peer(id).snapshots = false,
+                        Some((header, outline)) => {
+                            let parts = outline.len();
+                            chain.add_outline(header, outline)?;
+                            if let Some(source) = &mut self.source {
+                                source.outlined = true;
+                                // Asked for with another outline in mind, and not
+                                // in this one
+                                source.asked.retain(
+                                    |piece, _| !matches!(piece, Piece::Part(n) if *n >= parts),
+                                );
+                            }
+                        }
+                        None => self.give_up_source(id),
                     }
                 }
             }
@@ -749,21 +810,25 @@ impl Engine {
                 number,
                 entries,
             } => {
-                if self.expects(id, Piece::Part(number), &block, chain) {
+                if self.expects(id, Piece::Part(number), &block, chain, now) {
                     match entries {
                         Some(entries) => chain.add_part(number, entries)?,
-                        None => self.peer(id).snapshots = false,
+                        None => self.give_up_source(id),
                     }
                 }
             }
             Message::GetBlockTransactions { block, positions } => {
                 let passed_on = || self.passed_on.clone().filter(|b| b.header.id() == block);
                 if let Some(found) = chain.block_with_id(&block)?.or_else(passed_on) {
-                    let transactions = positions
-                        .iter()
-                        .map(|position| found.transactions.get(usize::from(*position)).cloned())
-                        .collect::<Option<Vec<_>>>()
-                        .filter(|some| some.len() <= found.transactions.len())
+                    // In the order of the block, so the answer is never larger than it
+                    let in_order = positions.windows(2).all(|two| two[0] < two[1]);
+                    let transactions = in_order
+                        .then(|| positions.iter())
+                        .and_then(|positions| {
+                            let found = &found.transactions;
+                            let get = |at: &u16| found.get(usize::from(*at)).cloned();
+                            positions.map(get).collect::<Option<Vec<_>>>()
+                        })
                         .ok_or_else(|| misbehaved("asked for impossible transactions"))?;
                     let answer = Message::BlockTransactions {
                         block,
@@ -787,16 +852,10 @@ impl Engine {
                 if ids.len() > MAX_IDS {
                     return Err(misbehaved("too many ids"));
                 }
-                if self.is_surely_behind(chain) {
+                if self.is_behind(chain) {
                     self.peer(id).ask_waiting = Some(now);
                 } else {
-                    let wanted: Vec<Hash> = ids
-                        .iter()
-                        .filter(|id| {
-                            chain.waiting(id).is_none() && !self.requested.contains_key(*id)
-                        })
-                        .copied()
-                        .collect();
+                    let wanted = self.choose_transactions(id, &ids, chain);
                     if !wanted.is_empty() {
                         let deadline = now + TRANSACTION_TIMEOUT_MS;
                         self.requested
@@ -852,30 +911,30 @@ impl Engine {
         if hello.node == self.node {
             return Err(Failure::Peer(DisconnectReason::Duplicate));
         }
-        let other = self.peers.iter().find(|(_, p)| p.node == Some(hello.node));
-        if let Some((other, other_outgoing)) = other.map(|(id, p)| (*id, p.outgoing)) {
-            // Two nodes that call each other at the same moment must agree on
-            // which connection to keep, or both get closed. The one that the
-            // node with the smaller id has opened survives
-            let outgoing = self.peer(id).outgoing;
-            let preferred = outgoing == (self.node < hello.node);
-            if outgoing == other_outgoing || !preferred {
-                // The old one may be dead without anybody having noticed. It has
-                // to answer now, or the next attempt succeeds. It is not replaced
-                // at once, because anyone could claim to be this node
-                let old = self.peer(other);
-                if old.doubted.is_none() {
-                    old.doubted = Some(now);
-                    self.send(other, Message::Ping);
-                }
-                return Err(Failure::Peer(DisconnectReason::Duplicate));
+        // The id proves nothing, because every node tells it to everybody. So it only
+        // turns away a second connection in the same direction: nobody can close one
+        // that this node has opened by calling it. If both have called each other,
+        // both connections stay, and news only go over the own one
+        let outgoing = self.peer(id).outgoing;
+        let mut others = self.peers.iter();
+        let other = others.find(|(_, p)| p.node == Some(hello.node) && p.outgoing == outgoing);
+        if let Some(other) = other.map(|(id, _)| *id) {
+            // The old one may be dead without anybody having noticed. It has to
+            // answer now, or the next attempt succeeds
+            let old = self.peer(other);
+            if old.doubted.is_none() {
+                old.doubted = Some(now);
+                self.send(other, Message::Ping);
             }
-            self.disconnect(other, DisconnectReason::Duplicate);
+            return Err(Failure::Peer(DisconnectReason::Duplicate));
         }
         // Before the rules are compared, because this may prove that it is this
         // node that has to be updated
         let (mut height, mut claim) = (0, 0);
         if let Some((header, certificate)) = &hello.tip {
+            if header.height > chain.max_height() {
+                return Err(misbehaved("a block from the future"));
+            }
             let ours = chain.header(header.height)?;
             if ours.as_ref() == Some(header) {
                 height = header.height;
@@ -895,7 +954,8 @@ impl Engine {
         }
         let is_new = hello.node[12..15] == NEWEST[..3];
         let speaks = |version| is_new && hello.node[15] >= version;
-        if hello.votes {
+        let repeats = !outgoing && self.dialled().contains(&hello.node);
+        if hello.votes && !repeats {
             for message in chain.round() {
                 let key = key(&message);
                 remember(&mut self.peer(id).known, [key]);
@@ -979,10 +1039,20 @@ impl Engine {
         if !linked {
             return Err(misbehaved("the headers are not a chain"));
         }
+        // Everybody who sends blocks stops where the validators change, because only
+        // those of the last block have signed
+        if (headers.iter()).any(|header| header.validators_root != last.validators_root) {
+            return Err(misbehaved("one proof for several lists of validators"));
+        }
+        let proven = last.height;
+        let peer = self.peer(id);
+        peer.height = peer.height.max(proven);
         // Votes may have brought some of these blocks in the meantime
         let ours = chain.tip();
         match headers.iter().find(|header| header.height > ours.height) {
             None => {
+                // Whatever it has claimed, this was all that it could show
+                self.peer(id).claim = 0;
                 self.download = None;
                 return Ok(());
             }
@@ -994,11 +1064,12 @@ impl Engine {
             }
             Some(_) => {}
         }
-        self.peer(id).has_helped = true;
+        let until = now + ANSWER_TIMEOUT_MS + headers.len() as u64 * PER_BLOCK_MS;
         self.download = Some(Download {
             peer: id,
             proven: Some((headers.into(), certificate)),
             deadline: now + ANSWER_TIMEOUT_MS,
+            until,
         });
         Ok(())
     }
@@ -1012,16 +1083,21 @@ impl Engine {
         now: u64,
     ) -> Result<(), Failure> {
         let download = self.download.as_mut().filter(|d| d.peer == id);
-        let Some((headers, certificate)) = download.and_then(|download| {
-            download.deadline = now + ANSWER_TIMEOUT_MS;
-            download.proven.as_mut()
-        }) else {
+        let Some(Download {
+            proven: Some((headers, certificate)),
+            deadline,
+            until,
+            ..
+        }) = download
+        else {
             // Leftover of a download that another source has made obsolete
             return Ok(());
         };
         if headers.pop_front().as_ref() != Some(&block.header) {
             return Err(misbehaved("another block than promised"));
         }
+        // Only what was expected buys time
+        *deadline = (*until).min(now + ANSWER_TIMEOUT_MS);
         let certificate = headers.is_empty().then(|| certificate.clone());
         if certificate.is_some() {
             self.download = None;
@@ -1041,6 +1117,9 @@ impl Engine {
     ) -> Result<(), Failure> {
         let height = new.header.height;
         let ours = chain.tip().height;
+        if height > chain.max_height() {
+            return Err(misbehaved("a block from the future"));
+        }
         if height > ours {
             match chain.check_final(&new.header, &new.certificate) {
                 Err(ImportError::UnknownValidators) => {
@@ -1056,7 +1135,10 @@ impl Engine {
         peer.height = peer.height.max(height);
         remember(&mut peer.known, new.transactions.iter().copied());
         // Anything else is downloaded in order, see `catch_up`
-        if height != ours + 1 || self.new_block.is_some() || self.download.is_some() {
+        // A request that has no proof yet may come from a mere claim, and must not
+        // keep this node from taking the block
+        let downloading = self.download.as_ref().is_some_and(|d| d.proven.is_some());
+        if height != ours + 1 || self.new_block.is_some() || downloading {
             return Ok(());
         }
         // Validators have it since it was proposed
@@ -1078,11 +1160,19 @@ impl Engine {
             self.relay(Message::Proposal(new.clone()), chain);
             return Ok(chain.consider(new, block)?);
         }
-        let slot = |new: &NewProposal| new.proposal.ballot.slot;
-        let newer = |other: &Assembly<NewProposal>| slot(&new) > slot(&other.announced);
-        if self.proposal.as_ref().is_none_or(newer) {
-            self.proposal = Some(Assembly::new(id, new, chain, now));
-            self.continue_proposal(chain)?;
+        let slot = new.proposal.ballot.slot;
+        let older = self
+            .proposals
+            .keys()
+            .next()
+            .is_some_and(|oldest| slot < *oldest);
+        if !self.proposals.contains_key(&slot) && !(older && self.proposals.len() > 1) {
+            let assembly = Assembly::new(id, new, chain, now);
+            self.proposals.insert(slot, assembly);
+            while self.proposals.len() > 2 {
+                self.proposals.pop_first();
+            }
+            self.continue_proposal(slot, chain)?;
         }
         Ok(())
     }
@@ -1100,11 +1190,12 @@ impl Engine {
         {
             return self.continue_new_block(chain);
         }
-        let proposal = self.proposal.as_mut();
-        if let Some(assembly) = proposal.filter(|a| a.peer == id && a.id == block)
+        let mut proposals = self.proposals.iter_mut();
+        let found = proposals.find(|(_, a)| a.peer == id && a.id == block);
+        if let Some((&slot, assembly)) = found
             && assembly.fill(transactions)
         {
-            return self.continue_proposal(chain);
+            return self.continue_proposal(slot, chain);
         }
         Ok(())
     }
@@ -1128,14 +1219,14 @@ impl Engine {
         Ok(())
     }
 
-    fn continue_proposal(&mut self, chain: &mut impl Chain) -> Result<(), Failure> {
-        let Some(mut assembly) = self.proposal.take() else {
+    fn continue_proposal(&mut self, slot: u64, chain: &mut impl Chain) -> Result<(), Failure> {
+        let Some(mut assembly) = self.proposals.remove(&slot) else {
             return Ok(());
         };
         match assembly.collect()? {
             Err(positions) => {
                 self.ask_for_transactions(assembly.peer, assembly.id, positions);
-                self.proposal = Some(assembly);
+                self.proposals.insert(slot, assembly);
             }
             Ok(block) => {
                 let new = assembly.announced;
@@ -1156,9 +1247,23 @@ impl Engine {
 
     fn keep_for_later(&mut self, id: PeerId, message: Message, chain: &impl Chain) {
         self.early_height = chain.tip().height;
-        if self.early.len() < MAX_EARLY {
-            self.early.push((id, message));
+        if self.early.len() >= MAX_EARLY {
+            // Room is taken from whoever holds the most, as long as that is more
+            // than this peer would then hold
+            let mut held: BTreeMap<PeerId, usize> = BTreeMap::new();
+            for (peer, _) in &self.early {
+                *held.entry(*peer).or_default() += 1;
+            }
+            let own = held.get(&id).copied().unwrap_or(0);
+            let most = held.into_iter().max_by_key(|(_, count)| *count);
+            let Some((most, _)) = most.filter(|(_, count)| *count > own + 1) else {
+                return;
+            };
+            if let Some(newest) = self.early.iter().rposition(|(peer, _)| *peer == most) {
+                self.early.remove(newest);
+            }
         }
+        self.early.push((id, message));
     }
 
     fn has_arrived(&mut self, id: PeerId, message: &Message) {
@@ -1184,8 +1289,9 @@ impl Engine {
     }
 
     fn push(&mut self, key: Hash, message: &Message, to: impl Fn(&Peer) -> bool) {
+        let dialled = self.dialled();
         for (id, peer) in &mut self.peers {
-            if peer.votes && !peer.known.contains(&key) && to(peer) {
+            if peer.votes && !peer.repeats(&dialled) && !peer.known.contains(&key) && to(peer) {
                 remember(&mut peer.known, [key]);
                 self.output.push(Output::Send(*id, message.clone()));
             }
@@ -1218,8 +1324,9 @@ impl Engine {
     /// Offers all that is new since the last tick, in one message per peer.
     fn offer_votes(&mut self) {
         let new = std::mem::take(&mut self.new_votes);
+        let dialled = self.dialled();
         for (id, peer) in &mut self.peers {
-            if !peer.votes || !peer.offers {
+            if !peer.votes || !peer.offers || peer.repeats(&dialled) {
                 continue;
             }
             let lacking = new.iter().filter(|key| !peer.known.contains(*key));
@@ -1234,17 +1341,26 @@ impl Engine {
     }
 
     fn ask_for_votes(&mut self, id: PeerId, keys: Vec<Hash>, now: u64) {
-        remember(&mut self.peer(id).known, keys.iter().copied());
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        remember(&mut peer.known, keys.iter().copied());
         let mut missing = Vec::new();
         for key in keys {
             if self.seen.contains(&key) {
                 continue;
             }
-            let has_room = self.wanted.len() < MAX_WANTED;
+            if peer.wanted.len() >= MAX_WANTED_PER_PEER {
+                peer.wanted.retain(|key| self.wanted.contains_key(key));
+                if peer.wanted.len() >= MAX_WANTED_PER_PEER {
+                    break;
+                }
+            }
+            peer.wanted.insert(key);
             match self.wanted.get_mut(&key) {
                 Some(wanted) if wanted.others.contains(&id) => {}
                 Some(wanted) => wanted.others.push(id),
-                None if has_room => {
+                None => {
                     let wanted = Wanted {
                         others: Vec::new(),
                         deadline: now + VOTE_TIMEOUT_MS,
@@ -1252,12 +1368,28 @@ impl Engine {
                     self.wanted.insert(key, wanted);
                     missing.push(key);
                 }
-                None => {}
             }
         }
         if !missing.is_empty() {
             self.send(id, Message::GetVotes(missing));
         }
+    }
+
+    /// Those of the offered transactions to ask this peer for.
+    fn choose_transactions(&mut self, id: PeerId, ids: &[Hash], chain: &impl Chain) -> Vec<Hash> {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return Vec::new();
+        };
+        let mut chosen = BTreeSet::new();
+        peer.requested.retain(|id| self.requested.contains_key(id));
+        let room = MAX_REQUESTED_PER_PEER.saturating_sub(peer.requested.len());
+        let lacking = ids.iter().filter(|id| {
+            chain.waiting(id).is_none() && !self.requested.contains_key(*id) && chosen.insert(**id)
+        });
+        // In the order of the offer, in which each one can be accepted
+        let lacking: Vec<Hash> = lacking.take(room).copied().collect();
+        peer.requested.extend(&lacking);
+        lacking
     }
 
     /// Asks the next one if somebody has not sent what it offered.
@@ -1283,9 +1415,16 @@ impl Engine {
     }
 
     fn send_transactions(&mut self, to: PeerId, ids: &[Hash], chain: &impl Chain) {
-        let (mut answer, mut bytes) = (Vec::new(), 0);
-        for tx in ids.iter().filter_map(|id| chain.waiting(id)) {
-            bytes += tx.encode().len();
+        let (mut answer, mut bytes, mut total) = (Vec::new(), 0, 0);
+        let mut sent = BTreeSet::new();
+        // Each one once, however often it was asked for
+        let once = ids.iter().filter(|id| sent.insert(**id));
+        for tx in once.filter_map(|id| chain.waiting(id)) {
+            let len = tx.encode().len();
+            if total + len > MAX_REQUEST_BYTES {
+                break;
+            }
+            (bytes, total) = (bytes + len, total + len);
             answer.push(tx.clone());
             if bytes >= MAX_ANSWER_BYTES {
                 self.send(to, Message::Transactions(std::mem::take(&mut answer)));
@@ -1318,7 +1457,7 @@ impl Engine {
 
     fn announce(&mut self, chain: &mut impl Chain, now: u64) -> anyhow::Result<()> {
         // Until then, blocks are old news and transactions cannot be judged
-        if self.is_surely_behind(chain) {
+        if self.is_behind(chain) {
             return Ok(());
         }
         for (id, peer) in &mut self.peers {
@@ -1327,6 +1466,7 @@ impl Engine {
             }
         }
         let new_transactions = chain.take_new_transactions();
+        let dialled = self.dialled();
         let tip = chain.tip().id();
         if tip != self.announced {
             self.announced = tip;
@@ -1336,7 +1476,7 @@ impl Engine {
             {
                 let message = Message::NewBlock(NewBlock::new(&block, certificate));
                 for (id, peer) in &mut self.peers {
-                    if peer.node.is_some() && peer.height < height {
+                    if peer.node.is_some() && !peer.repeats(&dialled) && peer.height < height {
                         self.output.push(Output::Send(*id, message.clone()));
                     }
                 }
@@ -1348,7 +1488,7 @@ impl Engine {
                 .filter(|tx| !peer.known.contains(*tx))
                 .copied()
                 .collect();
-            if peer.node.is_some() && !news.is_empty() {
+            if peer.node.is_some() && !peer.repeats(&dialled) && !news.is_empty() {
                 for some in news.chunks(MAX_IDS) {
                     let message = Message::HaveTransactions(some.to_vec());
                     self.output.push(Output::Send(*id, message));
@@ -1361,37 +1501,71 @@ impl Engine {
 
     /// Whether this node has asked the peer for exactly this. Does not wait for it anymore
     /// afterwards.
-    fn expects(&mut self, id: PeerId, piece: Piece, block: &Hash, chain: &impl Chain) -> bool {
-        let expected = chain.wanted_snapshot().as_ref() == Some(block)
-            && self
-                .pieces
-                .get(&id)
-                .is_some_and(|(other, _)| *other == piece);
+    fn expects(
+        &mut self,
+        id: PeerId,
+        piece: Piece,
+        block: &Hash,
+        chain: &impl Chain,
+        now: u64,
+    ) -> bool {
+        if chain.wanted_snapshot().as_ref() != Some(block) {
+            return false;
+        }
+        let source = self.source.as_mut().filter(|source| source.peer == id);
+        // Nothing tells what a part should look like before the outline is there
+        let source = source.filter(|source| source.outlined || piece == Piece::Outline);
+        let Some(source) = source else {
+            return false;
+        };
+        let expected = source.asked.remove(&piece).is_some();
         if expected {
-            self.pieces.remove(&id);
+            // The others may only just have started on their way
+            let deadlines = source.asked.values_mut();
+            deadlines.for_each(|deadline| *deadline = now + PIECE_TIMEOUT_MS);
         }
         expected
     }
 
-    /// Requests one piece from everybody who has nothing else to send.
+    /// The source does not have what its outline promised. It is not asked again, but
+    /// nothing is wrong with it.
+    fn give_up_source(&mut self, id: PeerId) {
+        self.peer(id).snapshots = false;
+        self.source = None;
+    }
+
+    /// Asks one peer for its outline and for parts of it. If an outline is known from
+    /// before, the parts are asked for right away, since most peers cut the state in the
+    /// same way. The answers arrive after the outline of this peer, and are checked
+    /// against that one.
     fn ask_for_snapshot(&mut self, block: Hash, chain: &mut impl Chain, now: u64) {
-        let peers = self.peers.iter();
-        let idle = peers.filter(|(id, peer)| peer.snapshots && !self.pieces.contains_key(id));
-        let idle: Vec<PeerId> = idle.map(|(id, _)| *id).collect();
-        let mut requested: BTreeSet<Piece> = self.pieces.values().map(|(p, _)| *p).collect();
-        for id in idle {
-            let Some(piece) = chain.next_piece(&requested) else {
-                break;
-            };
-            requested.insert(piece);
-            self.pieces.insert(id, (piece, now + PIECE_TIMEOUT_MS));
-            let request = match piece {
-                Piece::Outline => Message::GetSnapshot(block),
-                Piece::Part(number) => Message::GetSnapshotPart { block, number },
-            };
-            self.send(id, request);
+        let deadline = now + PIECE_TIMEOUT_MS;
+        if self.source.is_none() {
+            let mut peers = self.peers.iter();
+            if let Some((&id, _)) = peers.find(|(_, peer)| peer.snapshots) {
+                self.source = Some(Source {
+                    peer: id,
+                    outlined: false,
+                    asked: BTreeMap::from([(Piece::Outline, deadline)]),
+                });
+                self.send(id, Message::GetSnapshot(block));
+            }
         }
-        if !self.pieces.is_empty() || self.peer_count() == 0 {
+        if let Some(source) = &mut self.source {
+            while source.asked.len() < PIECES_IN_FLIGHT {
+                let requested = source.asked.keys().copied().collect();
+                let Some(piece) = chain.next_piece(&requested) else {
+                    break;
+                };
+                source.asked.insert(piece, deadline);
+                let request = match piece {
+                    Piece::Outline => Message::GetSnapshot(block),
+                    Piece::Part(number) => Message::GetSnapshotPart { block, number },
+                };
+                self.output.push(Output::Send(source.peer, request));
+            }
+        }
+        if self.source.is_some() || self.peer_count() == 0 {
             self.in_vain_since = None;
             return;
         }
@@ -1407,21 +1581,29 @@ impl Engine {
         if let Some(block) = chain.wanted_snapshot() {
             return self.ask_for_snapshot(block, chain, now);
         }
+        self.source = None;
         if self.download.is_some() || self.new_block.is_some() {
             return;
         }
         let height = chain.tip().height;
         let best = |peer: &Peer| peer.height.max(peer.claim);
         let useful = |peer: &Peer| best(peer) > height && peer.first_block <= height + 1;
-        let useful = self.peers.iter().filter(|(_, peer)| useful(peer));
-        // Proven blocks before mere claims
-        let Some((&id, _)) = useful.max_by_key(|(_, peer)| (peer.height, peer.claim)) else {
+        let useful = self.peers.iter_mut().filter(|(_, peer)| useful(peer));
+        // Everybody gets a turn, so nobody can keep this node from asking the others.
+        // The last one only comes again at once if there is nobody else
+        let last = self.last_source;
+        let Some((&id, peer)) = useful.min_by_key(|(id, peer)| (last == Some(**id), peer.turn))
+        else {
             return;
         };
+        self.turns += 1;
+        peer.turn = self.turns;
+        self.last_source = Some(id);
         self.download = Some(Download {
             peer: id,
             proven: None,
             deadline: now + ANSWER_TIMEOUT_MS,
+            until: now + ANSWER_TIMEOUT_MS,
         });
         self.send(id, Message::GetBlocks { from: height + 1 });
     }

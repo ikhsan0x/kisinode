@@ -95,6 +95,8 @@ await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'tota
 | Time between blocks | 6 seconds, but **there are only blocks when there are transactions**. Use `block.timestamp` to measure time, never `block.number` |
 | `blockhash(n)` | Only the previous block. Older ones are zero, because browsers do not keep them |
 | `block.prevrandao` | The random number of the block, see below. Before block 286 it was the id of the previous block, which anybody could guess |
+| `selfdestruct` | A contract that is made and destroyed in the same transaction and names itself as the receiver destroys its KISI for good, as on Ethereum |
+| Long inputs | Every byte costs 300 gas, and a call can use 16,777,216. Above about 55 KB nothing is left for the contract, so the call fails |
 | `ecrecover` | Exists, but no account of Kisinode can make such a signature |
 | Built-in functions | Some have other prices, and three groups are missing. See below |
 
@@ -162,6 +164,8 @@ They exist on the public network since block 498 (December 29, 2026), and on oth
 | `0x4b49534900000000000000000000000000000004` | Scheduled calls, `KisiScheduler` ([KIP-12](../kips/kip-12.md)) |
 | `0x4b49534900000000000000000000000000000005` | Names that end in `.kisi`, `KisiNames` ([KIP-14](../kips/kip-14.md)) |
 | `0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed` | CreateX, as on Ethereum ([KIP-13](../kips/kip-13.md)) |
+
+Registering a name takes two steps that only have to be one block apart. So whoever builds blocks could hold a registration back and take the name. A later version with a waiting time between the steps would prevent that ([KIP-14](../kips/kip-14.md#security)).
 
 How to use them, with Solidity and viem, is in [DAPPS.md](DAPPS.md#random-numbers). The addresses and ABIs for websites are in `contracts.js` of [the library](../sdk/README.md).
 

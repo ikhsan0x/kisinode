@@ -83,6 +83,7 @@
 		if (error instanceof DOMException) return t().finger.canceled;
 		const message = error instanceof Error ? error.message : String(error);
 		if (message === 'many') return t().login.many;
+		if (message === 'fee') return t().dearer;
 		if (message === 'confirm') return withCode ? t().login.wrong : t().finger.wrong;
 		return `${t().refused} ${message}`;
 	}
@@ -98,7 +99,13 @@
 		run(async () => {
 			const wanted = action!;
 			const proof = !guarded ? undefined : withCode ? { code } : await node.finger({ for: 'action', action: wanted });
-			await node.act(wanted, proof);
+			try {
+				await node.act(wanted, proof, fee);
+			} catch (error) {
+				// Shows the new price, which has to be confirmed again
+				if (error instanceof Error && error.message === 'fee') fee = await node.quote(wanted);
+				throw error;
+			}
 			dialog?.close();
 		});
 

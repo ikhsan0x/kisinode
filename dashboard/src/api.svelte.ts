@@ -81,8 +81,9 @@ class Node {
 		return (await this.ask('/api/quote', action)).fee;
 	}
 
-	async act(action: Action, proof?: Proof) {
-		await this.ask('/api/action', { action, proof });
+	/** `fee` is the highest one that was shown, and the node signs no higher one. */
+	async act(action: Action, proof?: Proof, fee?: string) {
+		await this.ask('/api/action', { action, proof, fee });
 		await this.refresh();
 	}
 

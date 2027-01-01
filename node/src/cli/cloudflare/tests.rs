@@ -954,3 +954,72 @@ fn the_unit_keeps_the_token_off_the_command_line() {
     );
     assert!(start.contains("--no-autoupdate") && start.contains("--metrics 127.0.0.1:"));
 }
+
+#[cfg(unix)]
+#[test]
+fn only_a_short_plain_file_with_a_name_is_read_from_the_folder_of_the_node() {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path();
+    let file = dir.join("dashboard-host");
+    assert_eq!(read_host(dir), None);
+    fs::write(&file, "Old.Example.com\n").unwrap();
+    assert_eq!(read_host(dir).as_deref(), Some("old.example.com"));
+    for content in [
+        "",
+        "a:b",
+        "single",
+        &format!("a.example{}", " ".repeat(300)),
+    ] {
+        fs::write(&file, content).unwrap();
+        assert_eq!(read_host(dir), None, "{content:?}");
+    }
+    fs::remove_file(&file).unwrap();
+    fs::write(dir.join("elsewhere"), "other.example.com").unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere"), &file).unwrap();
+    assert_eq!(read_host(dir), None, "a link");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert_eq!(read_host(dir), None, "a folder");
+    fs::remove_dir(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    // Returns at once, although nobody writes
+    assert_eq!(read_host(dir), None, "a pipe");
+    // A name waits in it, which stays there as long as somebody has it open
+    let mut reading = fs::OpenOptions::new();
+    let flags = rustix::fs::OFlags::NONBLOCK.bits().cast_signed();
+    std::os::unix::fs::OpenOptionsExt::custom_flags(reading.read(true), flags);
+    let _kept = reading.open(&file).unwrap();
+    let mut writer = fs::OpenOptions::new().write(true).open(&file).unwrap();
+    writer.write_all(b"other.example.com").unwrap();
+    drop(writer);
+    assert_eq!(read_host(dir), None, "a pipe with a name in it");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_folder_of_the_node_is_not_copied() {
+    let mut lab = Lab::new();
+    let elsewhere = lab.path("elsewhere");
+    fs::write(&elsewhere, "other.example.com").unwrap();
+    let file = lab.path("data").join("dashboard-host");
+    std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+    lab.connect(NAME).unwrap();
+    lab.disconnect(false).unwrap();
+    assert!(!file.exists());
+    assert_eq!(fs::read_to_string(elsewhere).unwrap(), "other.example.com");
+}
+
+#[test]
+fn only_a_name_is_put_back() {
+    let folder = tempfile::tempdir().unwrap();
+    dashboard::write_host(folder.path(), Some(NAME)).unwrap();
+    let note = Note {
+        name: NAME.into(),
+        dir: folder.path().into(),
+        previous_host: Some("not-a-name".into()),
+        ..Note::default()
+    };
+    restore_host(&note).unwrap();
+    assert!(!folder.path().join("dashboard-host").exists());
+}

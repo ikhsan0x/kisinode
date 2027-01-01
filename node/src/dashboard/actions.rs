@@ -39,6 +39,8 @@ pub enum Refusal {
     Confirm,
     /// Too many wrong codes or passkeys.
     TooMany,
+    /// The fee has risen above the one that the operator has seen.
+    Dearer,
     Internal,
 }
 
@@ -122,7 +124,7 @@ pub fn follow(node: &Node, last: &mut Option<Last>, now: u64) -> anyhow::Result<
 }
 
 /// Amounts come in the smallest unit, as digits.
-fn units(text: &str) -> Result<Amount, Refusal> {
+pub(super) fn units(text: &str) -> Result<Amount, Refusal> {
     let is_number = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let number = is_number.then(|| text.parse().ok()).flatten();
     number
@@ -247,7 +249,8 @@ pub fn quote(app: &App, action: Action) -> Result<Amount, Refusal> {
     reading(|| prepare(&node, account, stake)?.highest_fee())
 }
 
-pub fn act(app: &App, action: Action) -> Result<(), Refusal> {
+/// Signs no higher fee than `shown`.
+pub fn act(app: &App, action: Action, shown: Amount) -> Result<(), Refusal> {
     let account = account(app)?;
     let stake = stake_action(&action, account.address())?;
     // Kept to the end, so that two requests cannot both find nothing waiting
@@ -259,7 +262,13 @@ pub fn act(app: &App, action: Action) -> Result<(), Refusal> {
             return Err(Refusal::Busy);
         }
         let prepared = stake.map(|stake| prepare(&node, account, stake));
-        Ok(prepared.transpose()?.map(|p| p.sign(account)))
+        let prepared = prepared.transpose()?;
+        if let Some(prepared) = &prepared
+            && prepared.highest_fee()? > shown
+        {
+            return Err(Refusal::Dearer);
+        }
+        Ok(prepared.map(|p| p.sign(account)))
     })?;
     let Some(tx) = prepared else {
         let stop = matches!(action, Action::Stop);

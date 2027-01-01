@@ -26,7 +26,12 @@ const PASSKEY_FILE: &str = "dashboard-passkeys";
 /// Under one name.
 const MAX_PASSKEYS: usize = 10;
 const CHALLENGE_LIFE: Duration = Duration::from_secs(2 * 60);
-const MAX_CHALLENGES: usize = 32;
+/// Anybody may ask for one to log in with, so these have room of their own.
+const MAX_LOGIN_CHALLENGES: usize = 32;
+/// Of one session, so that it cannot push out those of another.
+const MAX_CHALLENGES_OF_SESSION: usize = 8;
+/// Of all sessions together.
+const MAX_SESSION_CHALLENGES: usize = auth::MAX_SESSIONS * MAX_CHALLENGES_OF_SESSION;
 
 /// The person was there, and was recognized.
 const USER_PRESENT: u8 = 0x01;
@@ -340,11 +345,15 @@ impl Passkeys {
         Ok(Ok(()))
     }
 
-    pub fn remove(&self, code: &Hash, host: &str, id: &str) -> Result<()> {
+    /// Whether there was such a passkey.
+    pub fn remove(&self, code: &Hash, host: &str, id: &str) -> Result<bool> {
         let _turn = lock(&self.turn);
         let mut stored = self.read(code);
+        let before = stored.keys.len();
         stored.keys.retain(|key| key.host != host || key.id != id);
-        self.write(&stored)
+        let removed = stored.keys.len() < before;
+        self.write(&stored)?;
+        Ok(removed)
     }
 
     /// Checks that one of the passkeys of this host has signed, and remembers its
@@ -389,6 +398,18 @@ pub enum Purpose {
     },
 }
 
+impl Purpose {
+    /// The session that has asked, or `None` before a login.
+    fn session(self) -> Option<Hash> {
+        match self {
+            Self::Login => None,
+            Self::Add { session } | Self::Action { session, .. } | Self::Remove { session, .. } => {
+                Some(session)
+            }
+        }
+    }
+}
+
 /// Names the passkey that is to be removed.
 pub fn hash_of(id: &str) -> Hash {
     tagged_hash("KISI-v1/dashboard-passkey", &[id.as_bytes()])
@@ -415,8 +436,25 @@ impl Challenges {
     /// Apart from [`Self::make`] only for tests, which have recorded signatures.
     pub fn keep(&self, value: Hash, purpose: Purpose, host: &str, now: Instant) {
         let mut all = lock(&self.0);
-        if all.len() >= MAX_CHALLENGES {
-            all.remove(0);
+        all.retain(|c| now.duration_since(c.made) < CHALLENGE_LIFE);
+        // The oldest of the same asker goes, if it has as many as it may
+        let asker = purpose.session();
+        let limit = match asker {
+            Some(_) => MAX_CHALLENGES_OF_SESSION,
+            None => MAX_LOGIN_CHALLENGES,
+        };
+        let of_asker = |c: &Challenge| c.purpose.session() == asker;
+        if all.iter().filter(|c| of_asker(c)).count() >= limit {
+            if let Some(oldest) = all.iter().position(of_asker) {
+                all.remove(oldest);
+            }
+        } else if asker.is_some() {
+            let of_sessions = |c: &Challenge| c.purpose.session().is_some();
+            if all.iter().filter(|c| of_sessions(c)).count() >= MAX_SESSION_CHALLENGES
+                && let Some(oldest) = all.iter().position(of_sessions)
+            {
+                all.remove(oldest);
+            }
         }
         all.push(Challenge {
             value,
@@ -706,15 +744,52 @@ mod tests {
         let soon = start + CHALLENGE_LIFE - Duration::from_secs(1);
         assert!(all.take(&make(), add, "localhost", soon));
         assert!(!all.take(&make(), add, "localhost", start + CHALLENGE_LIFE));
-        let first = make();
-        let second = make();
-        (2..=MAX_CHALLENGES).for_each(|_| _ = make());
-        assert!(
-            !all.take(&first, add, "localhost", start),
-            "the oldest went"
-        );
-        assert!(all.take(&second, add, "localhost", start));
         assert_ne!(make(), make());
+    }
+
+    #[test]
+    fn challenges_are_limited_for_each_asker_alone() {
+        let all = Challenges::default();
+        let start = Instant::now();
+        let make = |purpose| all.make(purpose, "localhost", start);
+        let take = |value, purpose| all.take(value, purpose, "localhost", start);
+        let one = Purpose::Add { session: [1; 32] };
+        let two = Purpose::Remove {
+            session: [2; 32],
+            id: [0; 32],
+        };
+        let other = make(two);
+        let login = make(Purpose::Login);
+        let (first, second) = (make(one), make(one));
+        (2..=MAX_CHALLENGES_OF_SESSION).for_each(|_| _ = make(one));
+        assert!(!take(&first, one), "the oldest of its own went");
+        assert!(take(&second, one));
+        assert!(take(&other, two), "not one of another session");
+        assert!(take(&login, Purpose::Login), "not one for logging in");
+
+        let other = make(two);
+        let first = make(Purpose::Login);
+        let second = make(Purpose::Login);
+        (2..=MAX_LOGIN_CHALLENGES).for_each(|_| _ = make(Purpose::Login));
+        assert!(!take(&first, Purpose::Login), "the oldest went");
+        assert!(take(&second, Purpose::Login));
+        assert!(take(&other, two), "not one of a session");
+    }
+
+    #[test]
+    fn challenges_of_many_sessions_are_limited_together() {
+        let all = Challenges::default();
+        let start = Instant::now();
+        for session in 0..=u8::MAX {
+            let add = Purpose::Add {
+                session: [session; 32],
+            };
+            all.make(add, "localhost", start);
+        }
+        assert_eq!(lock(&all.0).len(), MAX_SESSION_CHALLENGES);
+        // Those whose time has passed make room
+        all.make(Purpose::Login, "localhost", start + CHALLENGE_LIFE);
+        assert_eq!(lock(&all.0).len(), 1);
     }
 
     #[test]

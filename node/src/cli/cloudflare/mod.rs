@@ -11,7 +11,7 @@ mod tests;
 
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -33,6 +33,8 @@ const NODE_SERVICE: &str = "kisinode.service";
 const NOTE: &str = "cloudflare.json";
 const TOKEN: &str = "tunnel-token";
 const PROGRAM: &str = "cloudflared";
+/// A longer file holds no name of a host.
+const MAX_HOST_FILE: u64 = 300;
 /// How many seconds the tunnel gets to connect.
 const PATIENCE: u32 = 60;
 const DASHBOARD: &str = "http://127.0.0.1:5476";
@@ -859,15 +861,38 @@ fn email_list(text: &str) -> Result<Vec<String>> {
     Ok(emails)
 }
 
+/// Root reads this in a folder that belongs to the user of the node, so only a short
+/// file of its own is read, never a link, and only a name comes out of it.
 fn read_host(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join("dashboard-host")).ok()?;
-    Some(text.trim().to_owned()).filter(|host| !host.is_empty())
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        // Without blocking, or a pipe put there would stop the command
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, flags.bits().cast_signed());
+    }
+    let file = options.open(dir.join("dashboard-host")).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_HOST_FILE + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > MAX_HOST_FILE {
+        return None;
+    }
+    host_name(&text).ok()
 }
 
 /// Puts the public name of before back, unless somebody has set another since.
 fn restore_host(note: &Note) -> Result<()> {
     if read_host(&note.dir).as_deref() == Some(note.name.as_str()) {
-        dashboard::write_host(&note.dir, note.previous_host.as_deref())?;
+        let previous = note.previous_host.as_deref();
+        let previous = previous.and_then(|name| host_name(name).ok());
+        dashboard::write_host(&note.dir, previous.as_deref())?;
     }
     Ok(())
 }

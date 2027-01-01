@@ -318,3 +318,24 @@ fn a_damaged_snapshot_is_not_offered() {
     assert_eq!(chain.snapshot(&id).unwrap(), None);
     assert_eq!(chain.snapshot_part(&id, 0).unwrap(), None);
 }
+
+/// Others name heights, and a database holds no number above `i64::MAX`.
+#[test]
+fn a_height_that_no_database_can_hold_is_simply_absent() {
+    let mut store = Store::in_memory().unwrap();
+    append(&mut store, update(0, vec![(key(0), Some(vec![1]))]));
+    append(&mut store, update(1, vec![]));
+    for height in [i64::MAX as u64 + 1, u64::MAX] {
+        assert!(store.header(height).unwrap().is_none());
+        assert!(store.block(height).unwrap().is_none());
+        assert!(store.certificate(height).unwrap().is_none());
+        assert!(store.signers(height).unwrap().is_none());
+        assert!(store.outcomes(height).unwrap().is_none());
+        assert!(store.automatic(height).unwrap().is_none());
+        assert_eq!(all_entries(&store, height), []);
+        assert!(store.touched_accounts(height).unwrap().is_empty());
+        assert!(store.transaction_ids(height).unwrap().is_empty());
+        let logs = store.transactions_with_logs(height..=height, &[], &[], 10);
+        assert_eq!(logs.unwrap(), []);
+    }
+}

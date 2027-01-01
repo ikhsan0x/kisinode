@@ -313,9 +313,20 @@ words_not_logged "$words"
 words_not_logged "$(echo "$words" | cut -d' ' -f1-3)"
 
 step "A new login code"
+# Notes whether what runs as the node's user has the terminal
+mkdir "$WORK/shim-terminal"
+cat >"$WORK/shim-terminal/runuser" <<EOF
+#!/bin/sh
+if (exec 3<>/dev/tty) 2>/dev/null || [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; then
+	echo "\$*" >>"$WORK/with-terminal"
+fi
+exec $(command -v runuser) "\$@"
+EOF
+chmod 755 "$WORK/shim-terminal/runuser"
 # `script` hands its standard input to the terminal, so the installer is a file here
-setsid -w script -qefc "sh $WORK/good.sh code" /dev/null </dev/null >"$WORK/out" 2>&1 || fail "no code"
+setsid -w script -qefc "PATH=$WORK/shim-terminal:$PATH sh $WORK/good.sh code" /dev/null </dev/null >"$WORK/out" 2>&1 || fail "no code"
 said "Login code"
+[ ! -e "$WORK/with-terminal" ] || fail "the node's user got the terminal: $(cat "$WORK/with-terminal")"
 ! install good code || fail "wrote a code without a terminal"
 
 printf '\nAll tests of the installer passed.\n'

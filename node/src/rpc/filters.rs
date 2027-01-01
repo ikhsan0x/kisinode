@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::{
     INVALID_PARAMS, LIMIT_EXCEEDED, RpcError, SERVER_ERROR,
-    methods::{Reply, block, logs_between, logs_of},
+    methods::{Reply, block, logs_between},
     params::Params,
     views::{self, bytes},
 };
@@ -47,10 +47,14 @@ pub struct Watch {
 impl Watch {
     /// Starts with whatever comes next.
     pub fn new(node: &Node, topic: Topic) -> Result<Self, RpcError> {
-        if let Topic::Logs(filter) = &topic {
-            // Now rather than later, when nobody would see the mistake
-            logs_between(node, filter, 1, 0)?;
-        }
+        let topic = match topic {
+            Topic::Logs(filter) => {
+                // Now rather than later, when nobody would see the mistake
+                logs_between(node, &filter, 1, 0)?;
+                Topic::Logs(only_known(&filter))
+            }
+            topic => topic,
+        };
         Ok(Self {
             topic,
             height: node.tip().height,
@@ -123,7 +127,6 @@ impl Filters {
             },
             "eth_newFilter" => Topic::Logs(params.0[0].clone()),
             "eth_getFilterChanges" => return Some(self.changes(node, params)),
-            "eth_getFilterLogs" => return Some(self.logs(node, params)),
             "eth_uninstallFilter" => {
                 let id = params.quantity(0);
                 return Some(id.map(|id| self.lock().remove(&id).is_some().into()));
@@ -155,24 +158,41 @@ impl Filters {
         Ok(watch.news(node, true)?.into())
     }
 
-    fn logs(&self, node: &Node, params: &Params<'_>) -> Reply {
+    /// What to look for to answer `eth_getFilterLogs`.
+    pub fn logs(&self, params: &Params<'_>) -> Reply {
         let id = params.quantity(0)?;
-        let filter = match self.lock().get_mut(&id) {
+        match self.lock().get_mut(&id) {
             Some((Watch { topic, .. }, asked)) => {
                 *asked = Instant::now();
                 match topic {
-                    Topic::Logs(filter) => filter.clone(),
-                    _ => return Err(RpcError::new(SERVER_ERROR, "this filter has no logs")),
+                    Topic::Logs(filter) => Ok(filter.clone()),
+                    _ => Err(RpcError::new(SERVER_ERROR, "this filter has no logs")),
                 }
             }
-            None => return Err(unknown()),
-        };
-        logs_of(node, &filter)
+            None => Err(unknown()),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, (Watch, Instant)>> {
-        self.0.lock().expect("nothing panics with this lock")
+        // A mistake in one filter must not take away those of everybody
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A filter without anything that has no meaning, because it stays in memory. What is left
+/// of a valid one is short.
+fn only_known(filter: &Value) -> Value {
+    let mut known = json!({ "address": filter["address"], "topics": filter["topics"] });
+    for name in ["fromBlock", "toBlock", "blockHash"] {
+        // Long enough for every number and hash
+        let value = filter[name].as_str().filter(|text| text.len() <= 100);
+        if let Some(value) = value {
+            known[name] = value.into();
+        } else if filter[name].is_number() {
+            known[name] = filter[name].clone();
+        }
+    }
+    known
 }
 
 /// The words of geth, after which ethers makes a new one.

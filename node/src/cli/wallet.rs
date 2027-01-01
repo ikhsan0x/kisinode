@@ -1,5 +1,6 @@
 use std::{
     io::Write,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::LazyLock,
     time::Duration,
@@ -21,13 +22,17 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::contract;
+use super::{contract, serve};
 
 /// For scripts. Other programs of the same user can read it, so people should
 /// type the password instead.
 const PASSWORD_VARIABLE: &str = "KISINODE_PASSWORD";
 /// For services: the path of a file with the password, which only they can read.
 const PASSWORD_FILE_VARIABLE: &str = "KISINODE_PASSWORD_FILE";
+
+/// Highest possible fee in KISI that is signed without `--max-fee`. A usual transaction
+/// costs far less than one.
+const MAX_FEE: &str = "10";
 
 /// How long `send` waits for the transaction to be included.
 const WAIT: Duration = Duration::from_secs(60);
@@ -72,6 +77,13 @@ pub struct Api {
     /// Address of the API of a node.
     #[arg(long, default_value = "http://127.0.0.1:5474")]
     node: String,
+    /// Sign for the network with this number. Needed if the node is on another computer
+    /// and its network is not the public one.
+    #[arg(long, value_name = "N")]
+    chain_id: Option<u64>,
+    /// Sign a transaction that can cost up to this many KISI in fees, instead of 10.
+    #[arg(long, value_name = "KISI")]
+    max_fee: Option<Amount>,
 }
 
 pub fn run(command: Command) -> Result<()> {
@@ -187,11 +199,26 @@ fn password_from_environment() -> Result<Option<Zeroizing<String>>> {
     };
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("cannot read the password in {}", path.display()))?;
+    #[cfg(unix)]
+    warn_if_others_can_read(&path);
     let text = Zeroizing::new(text);
     // Editors and `echo` end the file with a new line, which is not meant
     let line = text.strip_suffix('\n').unwrap_or(&text);
     let line = line.strip_suffix('\r').unwrap_or(line);
     Ok(Some(Zeroizing::new(line.to_owned())))
+}
+
+#[cfg(unix)]
+fn warn_if_others_can_read(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path).map(|found| found.permissions().mode());
+    if mode.is_ok_and(|mode| mode & 0o044 != 0) {
+        eprintln!(
+            "Warning: other users can read the password in {0}. Only its owner should: \
+             chmod 600 {0}",
+            path.display()
+        );
+    }
 }
 
 fn prompt(text: &str) -> Result<Zeroizing<String>> {
@@ -279,8 +306,10 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
             .and_then(Result::ok)
             .context("the answer of the node is damaged")
     };
+    let chain_id = number(&prepared.chain_id)?.try_into()?;
+    api.check_chain(chain_id)?;
     let position = Position {
-        chain_id: number(&prepared.chain_id)?.try_into()?,
+        chain_id,
         nonce: number(&prepared.nonce)?.try_into()?,
         first: prepared.needs_public_key,
     };
@@ -292,6 +321,7 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
         (fee.max, fee.tip) = (Amount::ZERO, Amount::ZERO);
     }
     let gas_limit = number(&prepared.gas)?.try_into()?;
+    api.check_fee(fee.max, gas_limit)?;
     let tx = sign(&account, position, action, gas_limit, fee, &random());
 
     let id = api.submit(&tx)?;
@@ -317,6 +347,40 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
 }
 
 impl Api {
+    /// A signature counts on the network that it names, and the node is the one who names
+    /// it here. So a node on another computer must not be able to choose.
+    fn check_chain(&self, chain_id: u64) -> Result<()> {
+        let expected = match self.chain_id {
+            Some(number) => number,
+            // Whoever runs on this computer is trusted, test networks included
+            None if is_local(&self.node) => return Ok(()),
+            None => serve::public_chain_id()?,
+        };
+        ensure!(
+            chain_id == expected,
+            "the node at {} belongs to network {chain_id}, not {expected}. If you mean to \
+             sign for network {chain_id}, add --chain-id {chain_id}",
+            self.node
+        );
+        Ok(())
+    }
+
+    /// The node also suggests the price and the gas.
+    fn check_fee(&self, price: Amount, gas_limit: u64) -> Result<()> {
+        let most = match self.max_fee {
+            Some(amount) => amount,
+            None => MAX_FEE.parse().map_err(|_| anyhow!("MAX_FEE is wrong"))?,
+        };
+        let fee = price.checked_mul(gas_limit);
+        ensure!(
+            fee.is_some_and(|fee| fee <= most),
+            "the fee could be up to {} KISI, more than {most}. If that is right, raise \
+             the limit with --max-fee",
+            fee.map_or_else(|| "countless".to_owned(), |fee| fee.to_string())
+        );
+        Ok(())
+    }
+
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.read(AGENT.get(format!("{}{path}", self.node)).call())
     }
@@ -360,6 +424,20 @@ impl Api {
     }
 }
 
+/// Whether the address of an API names this computer.
+fn is_local(url: &str) -> bool {
+    // The same type that the requests are made with, so both see the same host
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Shared, so that many requests in a row use the same connection.
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
@@ -369,3 +447,58 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .build()
         .into()
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn api(node: &str, chain_id: Option<u64>) -> Api {
+        Api {
+            node: node.to_owned(),
+            chain_id,
+            max_fee: None,
+        }
+    }
+
+    #[test]
+    fn only_a_node_on_this_computer_chooses_the_network() {
+        let public = serve::public_chain_id().unwrap();
+        let other = public + 1;
+        for local in [
+            "http://127.0.0.1:5474",
+            "http://localhost:5474",
+            "http://LOCALHOST",
+            "http://[::1]:5474",
+        ] {
+            assert!(api(local, None).check_chain(other).is_ok(), "{local}");
+            // Unless a number was named
+            assert!(api(local, Some(public)).check_chain(other).is_err());
+        }
+        for remote in [
+            "http://192.168.1.5:5474",
+            "https://node.example.org",
+            "http://127.0.0.1.example.org",
+            "http://127.0.0.1@example.org",
+            "http://localhost:5474@example.org",
+            "http://[::2]:5474",
+            "not a url",
+        ] {
+            assert!(api(remote, None).check_chain(other).is_err(), "{remote}");
+            assert!(api(remote, None).check_chain(public).is_ok(), "{remote}");
+            assert!(api(remote, Some(other)).check_chain(other).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_high_fee_has_to_be_allowed() {
+        let mut api = api("http://127.0.0.1:5474", None);
+        let price = Amount::from_units(1_000_000_000_000);
+        // Ten million gas at this price are ten KISI
+        assert!(api.check_fee(price, 10_000_000).is_ok());
+        assert!(api.check_fee(price, 10_000_001).is_err());
+        assert!(api.check_fee(Amount::from_units(u128::MAX), 2).is_err());
+        api.max_fee = Some("11".parse().unwrap());
+        assert!(api.check_fee(price, 11_000_000).is_ok());
+        assert!(api.check_fee(price, 11_000_001).is_err());
+    }
+}

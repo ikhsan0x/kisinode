@@ -1,17 +1,19 @@
 //! JSON-RPC over a WebSocket, which also tells clients about news by itself.
 
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{net::IpAddr, time::Duration};
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use kisi_chain::hex;
 use serde_json::{Value, json};
-use tokio::{sync::OwnedSemaphorePermit, time::timeout};
+use tokio::time::timeout;
 
 use super::{
     Guard, INTERNAL_ERROR, LIMIT_EXCEEDED, RpcError, Server, answer, failure,
     filters::{Topic, Watch, topic_of},
+    limit::Place,
     params::Params,
+    sending,
 };
 use crate::random;
 
@@ -26,12 +28,7 @@ struct Subscription {
 }
 
 /// Serves one connection until either side closes it. `_place` is given back then.
-pub async fn serve(
-    socket: WebSocket,
-    server: Server,
-    visitor: IpAddr,
-    _place: Option<OwnedSemaphorePermit>,
-) {
+pub async fn serve(socket: WebSocket, server: Server, visitor: IpAddr, _place: Option<Place>) {
     let (mut sink, mut stream) = socket.split();
     let mut changes = server.node.changes();
     let mut subscriptions: Vec<Subscription> = Vec::new();
@@ -82,7 +79,11 @@ pub async fn serve(
             }
         };
         for message in messages {
-            let message = Message::Text(message.to_string().into());
+            let message = message.to_string();
+            if let Some(guard) = &server.guard {
+                guard.charge(visitor, sending(&message));
+            }
+            let message = Message::Text(message.into());
             // Whoever reads too slowly must not fill up the memory of the node
             if !matches!(timeout(WRITE_TIMEOUT, sink.send(message)).await, Ok(Ok(()))) {
                 return;
@@ -175,8 +176,5 @@ fn news(
 
 /// So many connections can be open at the same time.
 pub const MAX_CONNECTIONS: usize = 200;
-
-/// Gives a connection its place, if there is one left.
-pub fn place(guard: &Arc<Guard>) -> Option<OwnedSemaphorePermit> {
-    guard.connections.clone().try_acquire_owned().ok()
-}
+/// The same for one visitor.
+pub const MAX_CONNECTIONS_EACH: usize = 20;

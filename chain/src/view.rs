@@ -47,6 +47,11 @@ impl<S: Storage> Chain for ChainView<'_, S> {
         self.node.spec().fingerprint(self.slot())
     }
 
+    fn max_height(&self) -> u64 {
+        // With the same tolerance for clocks as `check_final`
+        self.slot() + 1
+    }
+
     fn accepts_rules(&self, rules: &Hash) -> bool {
         // The message took a while, and no two clocks agree exactly
         let slot = self.slot();
@@ -221,6 +226,10 @@ impl<S: Storage> Chain for ChainView<'_, S> {
 
     fn submit(&mut self, tx: Transaction) -> Result<TransactionVerdict> {
         use InvalidTransaction as Invalid;
+        // Which key has to sign is then decided by transactions that wait, and the
+        // peer may hold other ones than this node
+        let rests_on_pool = tx.body.action.sponsor().is_some()
+            || tx.body.nonce > self.node.account(tx.body.sender)?.nonce;
         match self.node.submit(tx) {
             Ok(_) => Ok(TransactionVerdict::Accepted),
             Err(SubmitError::Invalid(Invalid::NonceTooHigh { .. })) => {
@@ -241,6 +250,12 @@ impl<S: Storage> Chain for ChainView<'_, S> {
             ))
             | Err(SubmitError::Invalid(Invalid::Stake(_)))
             | Err(SubmitError::Pool(_)) => Ok(TransactionVerdict::NotNeeded),
+            Err(SubmitError::Invalid(Invalid::Malformed(
+                TransactionError::Signature(_)
+                | TransactionError::MissingPublicKey
+                | TransactionError::RedundantPublicKey
+                | TransactionError::NoSession,
+            ))) if rests_on_pool => Ok(TransactionVerdict::NotNeeded),
             Err(SubmitError::Invalid(_) | SubmitError::TooLargeForBlock) => {
                 Ok(TransactionVerdict::Invalid)
             }

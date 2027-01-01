@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use kisi_consensus::Memory;
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Extended, Genesis, Transaction,
+    Action, Address, Amount, ChainSpec, Extended, Genesis, MAX_TRANSACTION_LEN, Transaction,
     block::{Block, Header},
     consensus::Certificate,
     crypto::{Hash, PublicKey},
@@ -263,6 +263,10 @@ impl<S: Storage> Node<S> {
 
     /// Checks a transaction and queues it for the next block.
     pub fn submit(&mut self, tx: Transaction) -> Result<Hash, SubmitError> {
+        // First, before any work is spent on it
+        if tx.encode().len() > MAX_TRANSACTION_LEN {
+            return Err(PoolError::TooLong.into());
+        }
         let body = &tx.body;
         let slot = self.next_slot();
         let rules = self.spec.rules_at(slot);
@@ -362,10 +366,13 @@ impl<S: Storage> Node<S> {
         block: &Block,
         certificate: Option<&Certificate>,
     ) -> Result<(), BlockError> {
-        // A validator has already checked it when it was proposed
-        let result = match self.round.take_candidate(&block.header.id()) {
-            Some((candidate, result)) if candidate == *block => result,
-            _ => verify_block(&self.spec, &self.tip, &self.store, block)?,
+        // A validator has already checked it when it was proposed. The candidate stays
+        // if this is another copy, since the vote on it goes on
+        let id = block.header.id();
+        let checked = self.round.candidate(&id) == Some(block);
+        let result = match checked.then(|| self.round.take_candidate(&id)).flatten() {
+            Some((_, result)) => result,
+            None => verify_block(&self.spec, &self.tip, &self.store, block)?,
         };
         self.append(block, certificate, result)?;
         Ok(())
@@ -405,5 +412,53 @@ impl<S: Storage> Node<S> {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kisi_core::{
+        Rules, TransactionBody,
+        wallet::{Account, SeedPhrase},
+    };
+
+    use super::*;
+    use crate::RecentStore;
+
+    /// The length comes first, so a transaction that has nothing else right either is
+    /// refused for it.
+    #[test]
+    fn a_transaction_that_is_too_long_is_refused_before_anything_else() {
+        let account = Account::new(&SeedPhrase::from_entropy(&[0; 32]), 0, 0);
+        let genesis = Genesis {
+            chain_id: 1,
+            start_time: 0,
+            rules: Rules::default(),
+            community_pool: Address::from_bytes([0xcc; 20]),
+            validators: vec![account.public_key()],
+            balances: vec![],
+            nonces: vec![],
+        };
+        let spec = ChainSpec::new(genesis, vec![]).unwrap();
+        let store = RecentStore::load(account.address(), 10, Vec::new()).unwrap();
+        let mut node = Node::with_store(spec, store).unwrap();
+        let body = TransactionBody {
+            chain_id: 2,
+            nonce: 7,
+            sender: account.address(),
+            gas_limit: 29_000_000,
+            max_fee_per_gas: Amount::ZERO,
+            max_tip_per_gas: Amount::ZERO,
+            action: Action::Call {
+                to: account.address(),
+                value: Amount::ZERO,
+                input: vec![0; MAX_TRANSACTION_LEN],
+            },
+        };
+        let refused = node.submit(account.sign(body, true, &[0; 32]));
+        assert!(matches!(
+            refused,
+            Err(SubmitError::Pool(PoolError::TooLong))
+        ));
     }
 }

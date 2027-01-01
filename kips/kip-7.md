@@ -40,6 +40,13 @@ Addresses and amounts are hexadecimal. `connect` works for everybody. Everything
 
 **What the wallet shows.** The origin, every single call with its amount and receiver, the most that the fee can be, and all limits of a session. It asks the network first, and does not offer to sign what would be refused.
 
+**Requests that the wallet refuses** with -32602, because a screen could not show them truly:
+
+- `openSession` whose `targets` name the same contract twice. Each function is 4 bytes, and `tokens` is a hexadecimal number with `0x` in front, or `null`.
+- `signTypedData` whose domain or message has a field that its type does not name, or lacks one that it names.
+
+The wallet shows the primary type and the whole domain of typed data. The token limit of a session only covers `transfer`, `transferFrom`, `approve` and `increaseAllowance` ([KIP-3](kip-3.md)). The wallet warns about every other function of a target with a limit. The limit counts amounts, so for NFTs it means nothing.
+
 **Signatures** use ML-DSA-44 with the context `KISI-v1/contract`, so none of them can be used as a transaction. A signature has 2,420 bytes, and contracts check it with `0x4b02`. An account that has never sent a transaction has no key on the chain. Then the wallet adds its public key of 1,312 bytes. Whoever checks this has to see that
 
 1. the address belongs to this key,

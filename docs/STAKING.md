@@ -123,7 +123,10 @@ If the page closes, the others wait for its votes until the next election. After
 
 - **The wallet is on the server together with its password**, or it could not start by itself after a restart. Whoever becomes root there can take it. So use a wallet that is only for the validator.
 - **The dashboard cannot send KISI to anybody, and never shows the words.** It can only register, add, withdraw and claim stake of this wallet, and stop or start the validator. Somebody who breaks in could stop it or withdraw the stake, but not steal it.
-- A login code of 128 random bits, of which only the hash is stored. Five wrong tries per minute, sessions of 12 hours. Fingerprints (passkeys) are optional. Once there is one, every action needs it or the code. They use P-256, because browsers have nothing else, so they are not safe from quantum computers. Votes and transactions do not depend on them.
+- A login code of 128 random bits, of which only the hash is stored. Five wrong tries per minute, sessions of 12 hours. Fingerprints (passkeys) are optional, and adding one needs the code.
+- **A passkey only guards the name that it was added under**, such as `localhost` or the public name. Under a name that has one, every action and the removal of a passkey need a fingerprint or the code. Under a name without one, a session is enough, and so it is at `127.0.0.1` and `[::1]`, which can have none. Removing a passkey ends every other session.
+- An action is not signed with a higher fee than the one that was shown.
+- Passkeys use P-256, because browsers have nothing else, so they are not safe from quantum computers. Votes and transactions do not depend on them.
 - It only answers to `localhost` and to one name of the operator, and only to pages from there. It offers nothing of the API of the node.
 - `kisinode dashboard connect` puts it under a name at Cloudflare, through a tunnel from the inside: first the login of Cloudflare Access, then the tunnel, and the DNS record last, so it is never open without a guard. The API token is only kept in memory. Cloudflare can see what the page shows.
 - *Stop* leaves properly, like in browsers, and stays that way after a restart.

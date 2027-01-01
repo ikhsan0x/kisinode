@@ -85,7 +85,8 @@ This proof needs two things, and the code guards both:
 - Headers contain a fingerprint of the list of validators (`validators_root`).
 - One certificate proves all blocks before it, because every header contains the id of its parent. Nodes only keep the certificate of the newest block, of every 16th height, and of **the last block of every list of validators**, plus the numbers of the signers of all blocks.
 - A node that catches up asks for blocks up to the next multiple of 16, or until the list of validators changes. Headers and the certificate come first, and are checked **before** any block is run.
-- A node that is far behind does not know the validators of the newest block yet, because they were elected in a block that it does not have. Such a claim is only a hint to start downloading. Validators do not stop proposing because of it, unless it comes from somebody who has already sent a correct block.
+- Appointed validators that an upgrade has replaced prove nothing about later blocks. A certificate counts only if it comes from the appointed list in force for the block after the tip or from a later one, and once validators are elected, from no appointed list at all.
+- A node that is far behind does not know the validators of the newest block yet, because they were elected in a block that it does not have. Such a claim is only a hint to start downloading: a node never counts as behind because of it, and goes on proposing, checking in and passing on news. Only proven blocks do that. A claim of a block that cannot exist yet, since each block has a slot of its own, ends the connection.
 
 | Validators | Size of a certificate |
 |---|---|
@@ -121,7 +122,7 @@ An example of the list:
 ## How votes spread
 
 - A node sends its **own** proposals and votes to all servers that it is connected to.
-- It only offers those of **others** by their hash, once every 0.1 seconds, and sends them when asked. If whoever has offered something does not answer within one second, somebody else is asked. With 7 validators that are all connected, one block takes 91 deliveries of votes, and the minimum is 84.
+- It only offers those of **others** by their hash, once every 0.1 seconds, and sends them when asked. If whoever has offered something does not answer within one second, somebody else is asked. Each peer can make a node wait for 256 of them at most, so nobody can take the room of the others. With 7 validators that are all connected, one block takes 91 deliveries of votes, and the minimum is 84.
 - A node that passes on a proposal remembers its content until the next one, even if it turns out to be wrong. Otherwise a proposer that cheats could make honest validators believe that the others do not answer.
 - Offers exist since version 4 of the protocol. Nodes of version 3 refuse any other version number, so version 4 is hidden in the last four bytes of the node id in the first message.
 
@@ -141,7 +142,7 @@ A checkpoint is good for **5 days** (5/7 of the time that withdrawing takes, `tr
 **A snapshot** is the whole state after one block. With a checkpoint, a node can start there and skip everything before:
 
 - Every node keeps the state after the first block of every sixth period (six hours). Servers keep the last 30, browsers the last 2. A checkpoint is always one of these blocks.
-- The state is cut into parts of at most 100 KB by the first bits of the keys. An *outline* has the hashes of all parts, which together give the `state_root` in the header of the checkpoint. So **every part is checked the moment it arrives**, no matter who has sent it, and somebody who sends nonsense is disconnected. Different parts can come from different nodes.
+- The state is cut into parts of at most 100 KB by the first bits of the keys. An *outline* has the hashes of all parts, which together give the `state_root` in the header of the checkpoint. So **every part is checked the moment it arrives**, and somebody who sends nonsense is disconnected. The same state can be cut in more than one way, so the outline and the parts come from one node at a time, and only that node is blamed if they do not fit. If it leaves, another one is asked for its outline. Parts that have arrived are kept if the new outline is the same.
 - When everything is there, the node builds the tree again, compares its root once more, and replaces its data in one step. From then on it checks every block completely, like all others.
 - An outline names a lone entry in full. With only its hash, somebody could pass off a whole branch as one entry, and honest parts would then look wrong.
 - It works up to a state of about 200 MB. After that, the outline needs another level.

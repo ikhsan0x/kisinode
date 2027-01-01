@@ -192,3 +192,66 @@ fn tools_see_the_calls_that_blocks_make() {
     let history = ask("eth_feeHistory", json!(["0x2", "latest", [50]]));
     assert_eq!(history["reward"].as_array().unwrap().len(), 2);
 }
+
+/// Returns 2.5 MB of zeros, for the price of one call.
+const TALKATIVE: &str = "0x622625a05ff3";
+
+fn asked(body: &Value) -> Value {
+    let server = super::Server {
+        node: SharedNode::new(node()),
+        guard: None,
+        filters: std::sync::Arc::default(),
+    };
+    super::answer(&server, &serde_json::to_vec(body).unwrap(), || Ok(()))
+}
+
+#[test]
+fn answers_have_a_longest_length() {
+    let to = address(Address::from_bytes([0x11; 20]));
+    let changes = json!({ to.as_str().unwrap(): { "code": TALKATIVE } });
+    let call = json!({ "to": to });
+    let one = json!({
+        "id": 1, "method": "eth_call", "params": [call, "latest", changes],
+    });
+    let batch = asked(&vec![one; 20].into());
+    assert_eq!(batch.as_array().unwrap().len(), 20);
+    assert_eq!(batch[0]["result"].as_str().unwrap().len(), 5_000_002);
+    assert_eq!(batch[19]["error"]["code"], super::LIMIT_EXCEEDED);
+    let len = batch.to_string().len();
+    assert!(len < 20_000_000, "the answer has {len} bytes");
+
+    let block = json!({ "stateOverrides": changes, "calls": vec![call; 20] });
+    let many = json!({
+        "id": 1, "method": "eth_simulateV1", "params": [{ "blockStateCalls": [block] }],
+    });
+    let len = asked(&many).to_string().len();
+    assert!(len < 20_000_000, "the answer has {len} bytes");
+}
+
+#[test]
+fn filters_keep_only_what_they_need() {
+    let node = node();
+    let filters = Filters::default();
+    let ask = |method: &str, params: Value| {
+        let params = super::params::Params(&params);
+        match method {
+            "eth_getFilterLogs" => filters.logs(&params),
+            _ => filters.call(&node, method, &params).unwrap(),
+        }
+        .unwrap_or_else(|error| panic!("{method}: {}", error.message))
+    };
+    let long = "0".repeat(100_000);
+    let filter = json!({
+        "fromBlock": "0x1",
+        "toBlock": long,
+        "address": address(KISI_SCHEDULER),
+        "topics": [null],
+        "note": long,
+    });
+    let id = ask("eth_newFilter", json!([filter]));
+    let kept = ask("eth_getFilterLogs", json!([id]));
+    let expected = json!({
+        "fromBlock": "0x1", "address": address(KISI_SCHEDULER), "topics": [null],
+    });
+    assert_eq!(kept, expected);
+}

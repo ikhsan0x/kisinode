@@ -16,7 +16,7 @@ const KEEP_MS = 10 * 60_000;
 let known: { network: string; checkpoint: Checkpoint; until: number } | undefined;
 
 interface Answer {
-	result: { network: string; height: string; hash: string; checkpoint: string } | null;
+	result: { network: string; height: string; hash: string } | null;
 }
 
 const ask = (url: string, init?: RequestInit) =>
@@ -32,8 +32,10 @@ async function find(network: string, { RPC_URL, EXPLORER_URL }: Sources): Promis
 	});
 	const { result } = (await reply.json()) as Answer;
 	if (!result || result.network !== `0x${network}`) return undefined;
+	const height = Number(result.height);
+	// Anything else could make the block below say more than what is compared
+	if (!Number.isSafeInteger(height) || !/^0x[0-9a-f]{64}$/.test(result.hash)) return undefined;
 	if (EXPLORER_URL) {
-		const height = Number(result.height);
 		const other = await ask(`${EXPLORER_URL}/api/v1/blocks/${height}`);
 		const { hash } = (await other.json()) as { hash?: string };
 		if (hash !== result.hash) {
@@ -41,7 +43,8 @@ async function find(network: string, { RPC_URL, EXPLORER_URL }: Sources): Promis
 			return undefined;
 		}
 	}
-	return { block: result.checkpoint, seen: Math.floor(Date.now() / 1000) };
+	// Built from what both servers have named, not from a third field of one of them
+	return { block: `${height}:${result.hash.slice(2)}`, seen: Math.floor(Date.now() / 1000) };
 }
 
 export async function answerCheckpoint(network: string, sources: Sources): Promise<Response> {

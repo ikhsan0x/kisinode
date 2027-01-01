@@ -19,7 +19,7 @@ mod views;
 use std::{
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -35,11 +35,11 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::net::TcpListener;
 
 use crate::{SharedNode, network::address_in};
 use filters::Filters;
-use limit::Limiter;
+use limit::{Limiter, Places};
 
 /// Room for a batch, or for the largest transaction as hexadecimal text.
 const MAX_REQUEST_LEN: usize = 512 * 1024;
@@ -47,6 +47,13 @@ const MAX_REQUEST_LEN: usize = 512 * 1024;
 const MAX_BATCH: usize = 100;
 /// Requests of all visitors that may wait for the node at the same time.
 const MAX_WAITING: usize = 32;
+/// The same for one visitor. Browsers open six connections to a website.
+const MAX_WAITING_EACH: usize = 8;
+/// Length of all answers to one batch together. Whoever asks for more only gets the first
+/// ones, because the whole answer has to fit into the memory of a small server.
+const MAX_ANSWER_LEN: usize = 10_000_000;
+/// Time that sending one byte counts like, so that long answers use up a budget too.
+const BYTE: Duration = Duration::from_nanos(50);
 
 const PARSE_ERROR: i64 = -32_700;
 const INVALID_REQUEST: i64 = -32_600;
@@ -93,9 +100,9 @@ struct Server {
 
 struct Guard {
     limiter: Mutex<Limiter>,
-    waiting: Semaphore,
+    waiting: Arc<Places>,
     /// For WebSockets, which stay open.
-    connections: Arc<Semaphore>,
+    connections: Arc<Places>,
     started: Instant,
     proxy_header: Option<HeaderName>,
 }
@@ -122,8 +129,8 @@ pub async fn serve_public(
 ) -> Result<()> {
     let guard = Guard {
         limiter: Mutex::new(Limiter::default()),
-        waiting: Semaphore::new(MAX_WAITING),
-        connections: Arc::new(Semaphore::new(socket::MAX_CONNECTIONS)),
+        waiting: Places::new(MAX_WAITING, MAX_WAITING_EACH),
+        connections: Places::new(socket::MAX_CONNECTIONS, socket::MAX_CONNECTIONS_EACH),
         started: Instant::now(),
         proxy_header,
     };
@@ -163,7 +170,7 @@ async fn greet(
         _ => IpAddr::from([127, 0, 0, 1]),
     };
     let place = match &server.guard {
-        Some(guard) => match socket::place(guard) {
+        Some(guard) => match guard.connections.take(visitor) {
             Some(place) => Some(place),
             None => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         },
@@ -180,6 +187,11 @@ async fn answer_local(State(server): State<Server>, body: Bytes) -> Response {
         Ok(reply) => Json(reply).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+fn json_response(text: String) -> Response {
+    let kind = HeaderValue::from_static("application/json");
+    ([(header::CONTENT_TYPE, kind)], text).into_response()
 }
 
 /// Lets websites use this node.
@@ -213,7 +225,7 @@ async fn answer_visitor(
         let reply = failure(&Value::Null, RpcError::new(LIMIT_EXCEEDED, message));
         allow_websites((StatusCode::TOO_MANY_REQUESTS, Json(reply)).into_response())
     };
-    let Ok(_place) = guard.waiting.try_acquire() else {
+    let Some(_place) = guard.waiting.take(visitor) else {
         return too_much("the node is busy, try again later");
     };
     if !guard.may_ask(visitor) {
@@ -222,12 +234,13 @@ async fn answer_visitor(
     let payer = Guard::payer(Some(&guard), visitor);
     let reply = tokio::task::spawn_blocking(move || {
         let mut pay = payer;
-        let reply = answer(&server, &body, &mut pay);
+        let reply = answer(&server, &body, &mut pay).to_string();
         let _ = pay();
+        guard.charge(visitor, sending(&reply));
         reply
     });
     match reply.await {
-        Ok(reply) => allow_websites(Json(reply).into_response()),
+        Ok(reply) => allow_websites(json_response(reply)),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -267,13 +280,33 @@ impl Guard {
         self.limiter().may_ask(visitor, self.started.elapsed())
     }
 
-    fn charge(&self, visitor: IpAddr, spent: std::time::Duration) {
+    fn charge(&self, visitor: IpAddr, spent: Duration) {
         let now = self.started.elapsed();
         self.limiter().charge(visitor, spent, now);
     }
 
     fn limiter(&self) -> std::sync::MutexGuard<'_, Limiter> {
         self.limiter.lock().expect("the limiter does not panic")
+    }
+}
+
+/// What the length of an answer costs.
+fn sending(reply: &str) -> Duration {
+    BYTE * u32::try_from(reply.len()).unwrap_or(u32::MAX)
+}
+
+/// About the length of its text.
+fn length_of(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 5,
+        Value::String(text) => text.len() + 2,
+        Value::Array(values) => values.iter().map(|value| length_of(value) + 1).sum(),
+        Value::Object(fields) => {
+            let fields = fields.iter();
+            fields
+                .map(|(name, value)| name.len() + length_of(value) + 4)
+                .sum()
+        }
     }
 }
 
@@ -287,17 +320,24 @@ fn answer(
         let error = RpcError::new(PARSE_ERROR, "the request is not JSON");
         return failure(&Value::Null, error);
     };
+    let mut total = 0;
     let mut one = |request: &Value| {
         let id = &request["id"];
         let result = may_go_on().and_then(|()| {
+            if total >= MAX_ANSWER_LEN {
+                let message = "the answers to this batch are too long, ask for less at once";
+                return Err(RpcError::new(LIMIT_EXCEEDED, message));
+            }
             let method = request["method"].as_str();
             let method = method.ok_or(RpcError::new(INVALID_REQUEST, "the method is missing"))?;
             methods::call(&server.node, &server.filters, method, &request["params"])
         });
-        match result {
+        let reply = match result {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(error) => failure(id, error),
-        }
+        };
+        total += length_of(&reply);
+        reply
     };
     match &request {
         Value::Array(batch) if batch.is_empty() || batch.len() > MAX_BATCH => {

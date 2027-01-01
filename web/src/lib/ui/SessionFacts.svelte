@@ -25,7 +25,7 @@
 				<span>{#await nameFunction(target.contract, name)}0x{name}{:then text}{text}{/await}</span>
 			{/each}
 		</p>
-		<TokenLimit {target} />
+		<TokenLimit targets={permissions.targets} index={i} />
 	</div>
 {/each}
 

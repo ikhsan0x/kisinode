@@ -347,6 +347,17 @@ impl ChainSpec {
         sets.find(|validators| validators.root() == *root)
     }
 
+    /// Like [`ChainSpec::appointed_with_root`], but only if this set decides on the
+    /// block after one in `parent_slot`, or is going to later.
+    pub fn appointed_from_with_root(&self, parent_slot: u64, root: &Hash) -> Option<&ValidatorSet> {
+        let current = self
+            .appointed
+            .iter()
+            .rposition(|(slot, _)| *slot <= parent_slot);
+        let mut sets = self.appointed.iter().skip(current.unwrap_or(0));
+        sets.find_map(|(_, validators)| (validators.root() == *root).then_some(validators))
+    }
+
     /// Tells nodes with different rules apart. Upgrades that still lie in the
     /// future do not count, so that nodes can be updated one after the other.
     pub fn fingerprint(&self, slot: u64) -> Hash {

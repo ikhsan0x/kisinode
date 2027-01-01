@@ -114,6 +114,13 @@ impl<S: Storage> Node<S> {
         self.begin_to_vote(key, seed, Guard::Claim, device)
     }
 
+    /// Starts again like a device that has never checked in, after blocks were skipped.
+    pub(crate) fn forget_claim(&mut self) {
+        let careful = self.signer.as_ref().filter(|s| s.guard == Guard::Claim);
+        let me = careful.map(|s| Address::from_first_key(&s.key.public_key()));
+        self.claim = me.map(Claim::new);
+    }
+
     /// Stops to check in, so that this validator is not elected again. It still has to
     /// vote until [`Duty::is_free`], or its votes will be missing.
     pub fn leave(&mut self) {

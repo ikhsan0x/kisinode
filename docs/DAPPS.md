@@ -79,6 +79,10 @@ if (await verifyMessage({ address, message, signature })) { /* … */ }
 
 Always put the name of your website and a new number into the text. Otherwise somebody else could use the signature.
 
+## Typed data
+
+The wallet shows the primary type, the domain and the message of `eth_signTypedData_v4`, and refuses what it could not show truly: a field of the domain or the message that its type does not name, or a named one that is missing.
+
 ## Sessions
 
 For games and everything with many small steps. The person agrees once to limits, and the network enforces them. Afterwards your website signs by itself, and each transaction costs about a quarter.
@@ -97,7 +101,8 @@ await session.wait(hash);
 
 - `Session.restore(provider)` finds it again after a reload, or returns `null`.
 - A session has 256 keys, and every transaction uses one, also those that the person sends with the wallet meanwhile.
-- It can only call the functions that you name. For tokens, add `tokens` with the most that it may move.
+- It can only call the functions that you name. For tokens, add `tokens` with the most that it may move. It only counts `transfer`, `transferFrom`, `approve` and `increaseAllowance`, and the wallet warns about every other function that you name beside a limit. The limit counts amounts, so for NFTs it means nothing.
+- Name each contract once. The wallet refuses a request that names one twice.
 - The keys are in the IndexedDB of your website. **Whoever can run a script on your website can use them**, so ask for small limits, and set a content security policy.
 
 ## Random numbers

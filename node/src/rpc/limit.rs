@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     net::{IpAddr, Ipv6Addr},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -35,6 +36,64 @@ impl Limiter {
         }
         let full_at = self.full_at.entry(household(visitor)).or_default();
         *full_at = (*full_at).max(now) + spent.max(MINIMUM) * SHARE;
+    }
+}
+
+/// Places for what goes on at the same time, such as open connections. Nobody can take all
+/// of them alone.
+pub struct Places {
+    /// For everybody together.
+    all: usize,
+    /// For one visitor.
+    each: usize,
+    /// How many each visitor has now. Nobody is in it without any.
+    taken: Mutex<BTreeMap<IpAddr, usize>>,
+}
+
+/// Free again as soon as this is dropped.
+pub struct Place {
+    places: Arc<Places>,
+    visitor: IpAddr,
+}
+
+impl Places {
+    pub fn new(all: usize, each: usize) -> Arc<Self> {
+        Arc::new(Self {
+            all,
+            each,
+            taken: Mutex::default(),
+        })
+    }
+
+    /// `None` if there is none left for this visitor.
+    pub fn take(self: &Arc<Self>, visitor: IpAddr) -> Option<Place> {
+        let visitor = household(visitor);
+        let mut taken = self.taken();
+        let own = taken.get(&visitor).copied().unwrap_or(0);
+        if own >= self.each || taken.values().sum::<usize>() >= self.all {
+            return None;
+        }
+        taken.insert(visitor, own + 1);
+        Some(Place {
+            places: self.clone(),
+            visitor,
+        })
+    }
+
+    fn taken(&self) -> MutexGuard<'_, BTreeMap<IpAddr, usize>> {
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut taken = self.places.taken();
+        match taken.get_mut(&self.visitor) {
+            Some(own) if *own > 1 => *own -= 1,
+            _ => {
+                taken.remove(&self.visitor);
+            }
+        }
     }
 }
 
@@ -89,6 +148,21 @@ mod tests {
         assert!(limiter.may_ask(parse("2001:db8:0:1::1"), SECOND));
         limiter.charge(parse("::ffff:10.0.0.1"), SECOND * 3, SECOND);
         assert!(!limiter.may_ask(parse("10.0.0.1"), SECOND));
+    }
+
+    #[test]
+    fn nobody_takes_all_places() {
+        let places = Places::new(3, 2);
+        let [a, b, c] = ["10.0.0.1", "10.0.0.2", "10.0.0.3"].map(|text| text.parse().unwrap());
+        let first = places.take(a).unwrap();
+        let _second = places.take(a).unwrap();
+        assert!(places.take(a).is_none(), "more than one visitor may have");
+        let other = places.take(b).unwrap();
+        assert!(places.take(c).is_none(), "more than there are");
+        drop(first);
+        assert!(places.take(a).is_some());
+        drop(other);
+        assert_eq!(places.taken().len(), 1);
     }
 
     #[test]

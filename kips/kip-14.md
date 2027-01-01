@@ -29,7 +29,7 @@ The contract is at `0x4b49534900000000000000000000000000000005`, with the source
 
 A year is 365 days. The money goes to the community pool. What was sent too much comes back.
 
-**Registering** takes two transactions, so that nobody can copy a name that waits for its block:
+**Registering** takes two transactions, so that somebody who sees the second one waiting cannot simply copy the name:
 
 1. `commit(bytes32 commitment)`, with `keccak256(abi.encode(name, owner, secret))`.
 2. `register(bytes32 name, address owner, uint8 numYears, bytes32 secret)`, in a later block, and within a day.
@@ -60,6 +60,7 @@ None. Addresses work as before.
 
 ## Security
 
+- **Whoever builds blocks could still take a name.** A commitment only has to be one block old. A validator that sees `register` waiting could hold it back for one block, commit to the name in that block, and register it first in the next one. A later version of the contract would prevent this with a waiting time between the two steps.
 - **Wallets must always show the address next to the name**, and ask the own node, never a server.
 - `0` and `o`, or `1` and `l`, look alike. Showing the address is the only protection.
 - A name can lead to somebody else after it was sold or has run out. A wallet looks it up again for every payment, and warns if the answer differs from the last time.

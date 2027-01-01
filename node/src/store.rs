@@ -193,7 +193,7 @@ impl Store {
         let mut query = self.db.prepare_cached(
             "SELECT address, account FROM accounts WHERE height = ? ORDER BY address",
         )?;
-        let rows = query.query_map([sql(height)?], |row| {
+        let rows = query.query_map([at(height)], |row| {
             Ok((row.get::<_, [u8; 20]>(0)?, row.get::<_, Vec<u8>>(1)?))
         })?;
         rows.map(|row| {
@@ -217,7 +217,7 @@ impl Store {
         let mut query =
             "SELECT DISTINCT height, position FROM logs WHERE height BETWEEN ? AND ?".to_owned();
         let mut values: Vec<Value> = vec![
-            sql(*heights.start())?.into(),
+            sql((*heights.start()).min(i64::MAX as u64))?.into(),
             sql((*heights.end()).min(i64::MAX as u64))?.into(),
         ];
         if !addresses.is_empty() {
@@ -247,7 +247,7 @@ impl Store {
         let mut query = self
             .db
             .prepare_cached("SELECT id FROM transactions WHERE height = ? ORDER BY position")?;
-        let ids = query.query_map([sql(height)?], |row| row.get(0))?;
+        let ids = query.query_map([at(height)], |row| row.get(0))?;
         Ok(ids.collect::<Result<_, _>>()?)
     }
 
@@ -337,7 +337,7 @@ impl Storage for Store {
     fn header(&self, height: u64) -> Result<Option<Header>> {
         self.db
             .prepare_cached("SELECT header FROM blocks WHERE height = ?")?
-            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .query_row([at(height)], |row| row.get::<_, Vec<u8>>(0))
             .optional()?
             .map(|bytes| decode(&bytes))
             .transpose()
@@ -355,7 +355,7 @@ impl Storage for Store {
     fn certificate(&self, height: u64) -> Result<Option<Certificate>> {
         self.db
             .prepare_cached("SELECT certificate FROM certificates WHERE height = ?")?
-            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .query_row([at(height)], |row| row.get::<_, Vec<u8>>(0))
             .optional()?
             .map(|bytes| decode(&bytes))
             .transpose()
@@ -364,7 +364,7 @@ impl Storage for Store {
     fn signers(&self, height: u64) -> Result<Option<Vec<u16>>> {
         self.db
             .prepare_cached("SELECT signers FROM blocks WHERE height = ?")?
-            .query_row([sql(height)?], |row| row.get::<_, Option<Vec<u8>>>(0))
+            .query_row([at(height)], |row| row.get::<_, Option<Vec<u8>>>(0))
             .optional()?
             .flatten()
             .map(|bytes| decode(&bytes))
@@ -381,7 +381,7 @@ impl Storage for Store {
         let mut query = self.db.prepare_cached(
             "SELECT body, witness FROM transactions WHERE height = ? ORDER BY position",
         )?;
-        let rows = query.query_map([sql(height)?], |row| {
+        let rows = query.query_map([at(height)], |row| {
             Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
         })?;
         let mut transactions = Vec::new();
@@ -421,7 +421,7 @@ impl Storage for Store {
     fn outcomes(&self, height: u64) -> Result<Option<Vec<Outcome>>> {
         self.db
             .prepare_cached("SELECT outcomes FROM outcomes WHERE height = ?")?
-            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .query_row([at(height)], |row| row.get::<_, Vec<u8>>(0))
             .optional()?
             .map(|bytes| decode(&bytes))
             .transpose()
@@ -430,7 +430,7 @@ impl Storage for Store {
     fn automatic(&self, height: u64) -> Result<Option<Automatic>> {
         self.db
             .prepare_cached("SELECT calls FROM automatic WHERE height = ?")?
-            .query_row([sql(height)?], |row| row.get::<_, Vec<u8>>(0))
+            .query_row([at(height)], |row| row.get::<_, Vec<u8>>(0))
             .optional()?
             .map(|bytes| decode(&bytes))
             .transpose()
@@ -536,7 +536,7 @@ impl Storage for Store {
             "SELECT key, value, max(version) FROM state_values
              WHERE key BETWEEN ? AND ? AND version <= ? GROUP BY key ORDER BY key",
         )?;
-        let rows = query.query_map(params![first, last, sql(height)?], |row| {
+        let rows = query.query_map(params![first, last, at(height)], |row| {
             Ok((row.get(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
         })?;
         let entries =
@@ -760,6 +760,12 @@ impl StateStore for Store {
             .optional()?;
         Ok(newest.flatten())
     }
+}
+
+/// For reading at a height that somebody else has named. Nothing is ever stored at
+/// one that the database cannot hold, so such a height is simply absent.
+fn at(height: u64) -> i64 {
+    i64::try_from(height).unwrap_or(-1)
 }
 
 /// SQLite integers are signed.

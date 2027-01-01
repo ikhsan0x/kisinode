@@ -166,8 +166,14 @@ impl Server {
         self.raw("POST", path, &headers, &body.to_string())
     }
 
+    /// Like the page: the price first, if there is one, then the order with it.
     fn order(&self, action: &Value) -> Answer {
-        self.post("/api/action", &json!({ "action": action }))
+        let quote = self.post("/api/quote", action);
+        let mut order = json!({ "action": action });
+        if quote.status == 200 {
+            order["fee"] = quote.json()["fee"].clone();
+        }
+        self.post("/api/action", &order)
     }
 
     fn state(&self) -> Value {
@@ -855,4 +861,51 @@ fn challenges_are_handed_out_to_those_who_may_use_them() {
     assert_eq!(address.status, 422);
     server.cookie = cookie;
     assert_eq!(server.listed(HOST)[0]["id"], vectors::ID);
+}
+
+#[test]
+fn nothing_is_signed_with_a_higher_fee_than_the_one_shown() {
+    let server = Server::logged_in(APPOINTED);
+    let action = json!({"kind": "register", "amount": kisi(20), "commission": 5});
+    let quote = server.post("/api/quote", &action);
+    assert_eq!(quote.status, 200, "{}", quote.body);
+    let fee = units(&quote.json()["fee"]);
+    for shown in [None, Some((fee - 1).to_string())] {
+        let mut order = json!({ "action": action });
+        if let Some(shown) = shown {
+            order["fee"] = json!(shown);
+        }
+        let answer = server.post("/api/action", &order);
+        assert_eq!(answer.status, 409, "{}", answer.body);
+        assert_eq!(answer.json()["message"], "fee");
+        assert!(server.app.0.node.lock().waiting_ids().is_empty());
+    }
+    let order = json!({ "action": action, "fee": fee.to_string() });
+    let answer = server.post("/api/action", &order);
+    assert_eq!(answer.status, 202, "{}", answer.body);
+}
+
+#[test]
+fn removing_a_passkey_ends_every_other_session() {
+    let (mut server, code) = Server::with_passkey();
+    let owner = server.cookie.clone();
+    server.expect(vectors::LOGIN_CHALLENGE, Purpose::Login);
+    let by_passkey = json!({ "passkey": proof(vectors::login()) });
+    let other = cookie_of(&server.here("/api/login", by_passkey));
+    let status = |server: &mut Server, cookie: &str| {
+        server.cookie = cookie.to_owned();
+        let headers = [("Host", HOST), ("Cookie", cookie)];
+        server.raw("GET", "/api/state", &headers, "").status
+    };
+    // Nothing of that name is there, so nothing changes
+    server.cookie = owner.clone();
+    let body = json!({ "id": "unknown", "proof": { "code": code } });
+    assert_eq!(server.here("/api/passkey/remove", body).status, 204);
+    assert_eq!(status(&mut server, &other), 200);
+
+    server.cookie = owner.clone();
+    let body = json!({ "id": vectors::ID, "proof": { "code": code } });
+    assert_eq!(server.here("/api/passkey/remove", body).status, 204);
+    assert_eq!(status(&mut server, &other), 401);
+    assert_eq!(status(&mut server, &owner), 200);
 }

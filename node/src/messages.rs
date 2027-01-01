@@ -149,6 +149,7 @@ impl Explain for PoolError {
             }
             Self::TooManyFromSender => "Too many transactions of this account are waiting.",
             Self::Full => "The queue of the node is full. Try again later.",
+            Self::TooLong => "The transaction is too long. At most 64 KiB are allowed.",
         }
         .into()
     }

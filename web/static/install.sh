@@ -66,8 +66,20 @@ ask() {
 }
 
 # The node's user runs everything that writes into its folder. Root never does,
-# so a link planted there cannot lead root anywhere else
+# so a link planted there cannot lead root anywhere else.
+#
+# What needs no typing runs in a session of its own, with pipes only, so that
+# nothing of that user can reach the terminal of root
 as_node() {
+	status=0
+	output=$(setsid -w runuser -u "$NODE_USER" -- env KISINODE_PASSWORD_FILE="$PASSWORD" "$@" </dev/null 2>&1) ||
+		status=$?
+	[ -z "$output" ] || printf '%s\n' "$output"
+	return "$status"
+}
+
+# Only to make or restore a wallet, which asks or shows something in the terminal
+as_node_in_terminal() {
 	runuser -u "$NODE_USER" -- env KISINODE_PASSWORD_FILE="$PASSWORD" "$@"
 }
 
@@ -91,7 +103,7 @@ check_system() {
 	[ "$major" -gt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -ge 35 ]; } ||
 		die "this system is too old (glibc $libc, needed is 2.35). Use Ubuntu 22.04, Debian 12 or newer."
 	[ -d /run/systemd/system ] || die "systemd is not running here, and the node runs as a systemd service."
-	for command in curl sha256sum systemctl runuser useradd base64 timeout; do
+	for command in curl sha256sum systemctl runuser useradd base64 timeout setsid; do
 		command -v "$command" >/dev/null 2>&1 || die "the command '$command' is missing. Please install it first."
 	done
 	case $WANT in
@@ -185,7 +197,7 @@ make_hidden_wallet() {
 make_new_wallet() {
 	tell ""
 	# The words go from the program straight to the terminal, never into a log
-	as_node "$BIN" wallet create "$WALLET.new" >/dev/tty || die "cannot make the wallet."
+	as_node_in_terminal "$BIN" wallet create "$WALLET.new" >/dev/tty || die "cannot make the wallet."
 	# Noted first: if the script stops now, the next run knows about it
 	: >"$NOTES/words-unconfirmed"
 	as_node mv "$WALLET.new" "$WALLET"
@@ -205,7 +217,7 @@ restore_wallet() {
 	[ "$ANSWER" = yes ] || die "stopped. No wallet was made."
 	tell "Type or paste the 24 words on one line, with spaces. They stay invisible."
 	for try in 1 2 3; do
-		if as_node "$BIN" wallet restore "$WALLET.new" >/dev/tty; then
+		if as_node_in_terminal "$BIN" wallet restore "$WALLET.new" >/dev/tty; then
 			as_node mv "$WALLET.new" "$WALLET"
 			return
 		fi
@@ -375,8 +387,9 @@ start_node() {
 }
 
 show_code() {
+	code_text=$(as_node "$BIN" dashboard code "$DATA") || die "cannot make a login code: $code_text"
 	tell ""
-	as_node "$BIN" dashboard code "$DATA" >/dev/tty || die "cannot make a login code."
+	tell "$code_text"
 }
 
 welcome() {

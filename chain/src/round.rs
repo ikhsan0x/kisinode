@@ -230,13 +230,14 @@ impl<S: Storage> Node<S> {
         self.restart_round()
     }
 
-    /// Forgets that this node has already made sure of being the only one with its key.
+    /// Forgets that this node has already made sure of being the only one with its key,
+    /// as if it had just been started.
     pub(crate) fn listen_first(&mut self) {
-        if let Some(signer) = &mut self.signer
-            && let Guard::Listening(listening) = &mut signer.guard
-        {
-            *listening = true;
+        if let Some(signer) = &mut self.signer {
             signer.since = None;
+            if let Guard::Listening(listening) = &mut signer.guard {
+                *listening = true;
+            }
         }
     }
 
@@ -647,9 +648,10 @@ impl<S: Storage> Node<S> {
         if *root == self.round.root {
             return Some(current);
         }
-        // Once others were elected, nobody may decide by appointment anymore. The
-        // keys of those people may be in other hands by then
-        let appointed = self.spec.appointed_with_root(root);
+        // Once others were elected, nobody may decide by appointment anymore, and
+        // neither may those whom an upgrade has replaced. The keys of those people may
+        // be in other hands by then
+        let appointed = self.spec.appointed_from_with_root(self.tip.slot, root);
         appointed.filter(|_| !current.is_elected())
     }
 

@@ -6,7 +6,7 @@ Nama seperti `budi.kisi` bisa diketik di mana pun alamat bisa diketik. Buka **Se
 
 1. Di **Cari nama**, ketik namanya tanpa `.kisi`, lalu pilih **Cari**.
 2. Kalau masih bebas, pilih berapa lama, dari 1 sampai 10 tahun, lalu pilih **Daftarkan**.
-3. Konfirmasi sekali. Pendaftaran butuh dua transaksi, supaya tidak ada yang bisa mendahului Anda. Biarkan halaman terbuka sekitar satu menit.
+3. Konfirmasi sekali. Pendaftaran butuh dua transaksi, supaya orang lain tidak bisa begitu saja menyalin nama Anda, meski pembuat blok masih bisa menahan pendaftaran Anda dan mengambil nama itu lebih dulu. Biarkan halaman terbuka sekitar satu menit.
 
 Nama terdiri dari 3 sampai 32 karakter: `a` sampai `z`, `0` sampai `9`, dan tanda hubung. Tanda hubung tidak boleh di awal atau akhir, dan tidak boleh berdampingan. Beberapa nama, seperti `wallet` atau `support`, tidak bisa dimiliki siapa pun, karena bisa dipakai penipu.
 

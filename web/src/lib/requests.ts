@@ -1,11 +1,13 @@
 /** What other websites can ask this wallet for, in a window of its own. The other side is
  * in `sdk/src/popup.ts`, and the rules are in kips/kip-7.md. */
-import { hashMessage, hashTypedData, hexToString, isHex, type Hex } from 'viem';
+import { hashMessage, hexToString, isHex, type Hex } from 'viem';
 import { app } from './app.svelte';
 import { fromUnits } from './format';
 import type { Call, Key, Permissions, Prepared, Wish } from './node/types';
 import { RpcError, rpc } from './rpc';
+import { Refused, readTargets } from './sessionTargets';
 import { settings } from './settings.svelte';
+import { signedTypedData } from './typedData';
 
 /** Codes of EIP-1193. */
 export const REJECTED = 4001;
@@ -27,8 +29,8 @@ export type Asked =
 	| { kind: 'connect' }
 	| { kind: 'send'; calls: Call[] }
 	| { kind: 'message'; text: string; hash: Hex }
-	/** `fields` are shown as they are. */
-	| { kind: 'typed'; name: string; contract?: string; fields: string; hash: Hex }
+	/** Only what is signed. `fields` are shown as they are. */
+	| { kind: 'typed'; type: string; domain: Record<string, unknown>; contract?: string; fields: string; hash: Hex }
 	| { kind: 'open'; number: number; root: string; permissions: Permissions }
 	| { kind: 'close'; number: number };
 
@@ -75,24 +77,21 @@ export async function read(origin: string, method: string, params: any): Promise
 				return { kind: 'message', text: readable(raw), hash: hashMessage(message) };
 			}
 			case 'signTypedData': {
-				const typed = JSON.parse(params.data);
-				const { name = '', verifyingContract, chainId } = typed.domain ?? {};
+				const { type, domain, message, hash } = signedTypedData(JSON.parse(params.data));
+				const { chainId, verifyingContract } = domain;
 				// A permission for another chain would be of no use to anybody honest
 				if (chainId !== undefined && Number(chainId) !== app.chainId) fail();
 				return {
 					kind: 'typed',
-					name: String(name),
-					contract: verifyingContract && (await toKisi(verifyingContract)),
-					fields: JSON.stringify(typed.message, null, 2),
-					hash: hashTypedData(typed)
+					type,
+					domain,
+					contract: verifyingContract === undefined ? undefined : await toKisi(String(verifyingContract)),
+					fields: JSON.stringify(message, null, 2),
+					hash
 				};
 			}
 			case 'openSession': {
-				const targets = (params.targets as any[]).map(async ({ contract, functions, tokens }) => ({
-					contract: await toKisi(contract),
-					functions: (functions as string[]).map((name) => name.replace(/^0x/, '')),
-					tokens: tokens as string | null
-				}));
+				const targets = await readTargets(params.targets, toKisi);
 				return {
 					kind: 'open',
 					number: Number(params.number),
@@ -101,7 +100,7 @@ export async function read(origin: string, method: string, params: any): Promise
 						expires: Number(params.expires),
 						limit: inKisi(params.limit),
 						payments: params.payments === true,
-						targets: await Promise.all(targets)
+						targets
 					}
 				};
 			}
@@ -109,6 +108,8 @@ export async function read(origin: string, method: string, params: any): Promise
 				return { kind: 'close', number: Number(params.number) };
 		}
 	} catch (error) {
+		// It says already what is wrong
+		if (error instanceof Refused) throw new RequestError(INVALID, error.message);
 		console.error(error);
 		throw new RequestError(INVALID, `the parameters of ${method} cannot be read`);
 	}

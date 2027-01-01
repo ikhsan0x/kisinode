@@ -37,6 +37,8 @@ use crate::{Node, SharedNode, random, unix_time};
 
 /// Every browser of the network may keep a connection to a public server.
 const MAX_INCOMING: usize = 500;
+/// Of those, from one address, or one /64 of IPv6, which is usually one customer.
+const MAX_PER_ADDRESS: usize = 20;
 /// Messages that may wait for a slow peer. Enough for a full batch of blocks, or
 /// for all votes of two slots.
 const MAX_QUEUED: usize = 160;
@@ -82,6 +84,8 @@ struct Hub {
     events: mpsc::Sender<Event>,
     next_id: Arc<AtomicU64>,
     banned: Arc<Mutex<BTreeMap<IpAddr, Instant>>>,
+    /// How many incoming connections each address has.
+    incoming: Arc<Mutex<BTreeMap<IpAddr, usize>>>,
 }
 
 /// Runs until the storage fails. Prints the address it listens on.
@@ -95,6 +99,7 @@ pub async fn run(node: SharedNode, config: Config) -> Result<()> {
         events,
         next_id: Arc::default(),
         banned: Arc::default(),
+        incoming: Arc::default(),
     };
     if let Some(address) = config.listen {
         let listener = TcpListener::bind(address)
@@ -189,7 +194,7 @@ fn decide(
                         if let (Some(ip), DisconnectReason::Misbehaved(_)) = (peer.ip, &reason) {
                             let mut banned = banned.lock().expect("no code panics with this lock");
                             banned.retain(|_, until| *until > Instant::now());
-                            banned.insert(ip, Instant::now() + BAN);
+                            banned.insert(subscriber(ip), Instant::now() + BAN);
                         }
                     }
                 }
@@ -328,6 +333,14 @@ async fn accept(listener: TcpListener, proxy_header: Option<HeaderName>, hub: Hu
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         };
+        // Without a proxy, the address is known before anything is read
+        let direct = match &proxy_header {
+            None if !is_shared(address.ip()) => match hub.take_place(address.ip()) {
+                Some(place) => Some(place),
+                None => continue,
+            },
+            _ => None,
+        };
         // Closed at once if there is no room, so that they try somebody else
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
@@ -336,6 +349,8 @@ async fn accept(listener: TcpListener, proxy_header: Option<HeaderName>, hub: Hu
         let proxy_header = proxy_header.clone();
         tokio::spawn(async move {
             let _slot = slot;
+            let _direct = direct;
+            let mut forwarded = None;
             let _ = socket.set_nodelay(true);
             let mut ip = Some(address.ip());
             let check = |request: &Request, response: Response| {
@@ -343,7 +358,13 @@ async fn accept(listener: TcpListener, proxy_header: Option<HeaderName>, hub: Hu
                     ip = address_in(request.headers(), header);
                 }
                 if ip.is_some_and(|ip| hub.is_banned(ip)) {
-                    return Err(forbidden());
+                    return Err(refusal(StatusCode::FORBIDDEN));
+                }
+                if let (Some(_), Some(ip)) = (&proxy_header, ip) {
+                    forwarded = hub.take_place(ip);
+                    if forwarded.is_none() {
+                        return Err(refusal(StatusCode::TOO_MANY_REQUESTS));
+                    }
                 }
                 Ok(response)
             };
@@ -356,15 +377,55 @@ async fn accept(listener: TcpListener, proxy_header: Option<HeaderName>, hub: Hu
     }
 }
 
-/// The address that a proxy wrote into this header.
+/// The address that a proxy wrote into this header. Of a list, only the last entry is
+/// from the proxy. Anything before it may come from the visitor.
 pub(crate) fn address_in(headers: &HeaderMap, header: &HeaderName) -> Option<IpAddr> {
-    let value = headers.get(header)?;
-    value.to_str().ok()?.trim().parse().ok()
+    let value = headers.get_all(header).iter().next_back()?;
+    let last = value.to_str().ok()?.rsplit(',').next()?;
+    last.trim().parse().ok()
 }
 
-fn forbidden() -> ErrorResponse {
+/// What limits and bans count as one: an IPv4 address, or a /64 of IPv6.
+fn subscriber(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
+        ip => ip,
+    }
+}
+
+/// Addresses of the own machine and network, which many may share.
+fn is_shared(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [first, second, ..] = ip.octets();
+            let carrier = first == 100 && (64..128).contains(&second);
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || carrier
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
+/// One of the incoming connections of an address, until it is dropped.
+struct Place {
+    incoming: Arc<Mutex<BTreeMap<IpAddr, usize>>>,
+    address: IpAddr,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut incoming = self.incoming.lock().expect("no code panics with this lock");
+        if let Some(count) = incoming.get_mut(&self.address) {
+            *count -= 1;
+            if *count == 0 {
+                incoming.remove(&self.address);
+            }
+        }
+    }
+}
+
+fn refusal(status: StatusCode) -> ErrorResponse {
     let mut response = ErrorResponse::new(None);
-    *response.status_mut() = StatusCode::FORBIDDEN;
+    *response.status_mut() = status;
     response
 }
 
@@ -403,7 +464,22 @@ async fn dial(url: &str) -> Result<WebSocketStream<tokio_tungstenite::MaybeTlsSt
 impl Hub {
     fn is_banned(&self, ip: IpAddr) -> bool {
         let banned = self.banned.lock().expect("no code panics with this lock");
-        banned.get(&ip).is_some_and(|until| *until > Instant::now())
+        let until = banned.get(&subscriber(ip));
+        until.is_some_and(|until| *until > Instant::now())
+    }
+
+    /// `None` if this address has all that it may.
+    fn take_place(&self, ip: IpAddr) -> Option<Place> {
+        let address = subscriber(ip);
+        let mut incoming = self.incoming.lock().expect("no code panics with this lock");
+        let count = incoming.entry(address).or_default();
+        (*count < MAX_PER_ADDRESS).then(|| {
+            *count += 1;
+            Place {
+                incoming: self.incoming.clone(),
+                address,
+            }
+        })
     }
 
     /// Serves one connection until either side closes it.
@@ -455,5 +531,33 @@ impl Hub {
         }
         let _ = timeout(Duration::from_secs(1), sink.close()).await;
         let _ = self.events.send(Event::Disconnected(id)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_addresses_that_many_share() {
+        let shared = |text: &str| is_shared(text.parse().unwrap());
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.0.1",
+            "100.64.0.1",
+            "100.127.255.255",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(shared(ip), "{ip}");
+        }
+        for ip in ["203.0.113.1", "100.63.0.1", "100.128.0.1", "2001:db8::1"] {
+            assert!(!shared(ip), "{ip}");
+        }
     }
 }

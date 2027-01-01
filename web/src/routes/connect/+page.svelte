@@ -128,6 +128,10 @@
 		}
 	}
 
+	/** What a domain has besides the fields that have a line of their own. */
+	const otherFields = (domain: Record<string, unknown>) =>
+		Object.entries(domain).filter(([name]) => !['name', 'version', 'chainId', 'verifyingContract'].includes(name));
+
 	const functionOf = ({ item }: Explained) => signatureOf(item);
 	const titles = $derived({
 		connect: text.connectTitle,
@@ -204,8 +208,16 @@
 				<p class="small muted">{text.messageNote}</p>
 			{:else if asked.kind === 'typed'}
 				<Group>
-					<Fact label={text.app}>{asked.name || '–'}</Fact>
-					{#if asked.contract}<Fact label={t().contracts.contract}>{nameOf(asked.contract)}</Fact>{/if}
+					<Fact label={text.type}>{asked.type}</Fact>
+					<Fact label={text.app}>{asked.domain.name || '–'}</Fact>
+					<Fact label={text.version}>{asked.domain.version ?? '–'}</Fact>
+					<Fact label={text.chain}>{asked.domain.chainId ?? '–'}</Fact>
+					<Fact label={t().contracts.contract}>
+						{#if asked.contract}<AddressText address={asked.contract} />{:else}–{/if}
+					</Fact>
+					{#each otherFields(asked.domain) as [label, value] (label)}
+						<Fact {label}>{JSON.stringify(value)}</Fact>
+					{/each}
 				</Group>
 				<pre class="card">{asked.fields}</pre>
 				<Note>{text.typedNote}</Note>
