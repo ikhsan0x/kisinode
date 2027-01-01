@@ -13,7 +13,7 @@ import {
 import interfaces from '../../../../contracts/build/kit.json';
 import { app } from '../app.svelte';
 import { explain, t } from '../i18n/index.svelte';
-import { rpc } from '../rpc';
+import { rpc, RpcError } from '../rpc';
 
 export const ABIS = interfaces as unknown as Record<
 	'KisiFactory' | 'KisiToken' | 'KisiCollection' | 'SharedWallet' | 'SharedWalletFactory' | 'KisiProofs',
@@ -65,6 +65,8 @@ export interface Seen<T> {
 
 /** The most blocks that a node searches at once. */
 const RANGE = 10_000;
+/** Of the error if too much was asked for at once. */
+const LIMIT_EXCEEDED = -32_005;
 
 /** What has been read already. Blocks never change, so only the newest are missing. */
 interface Memory {
@@ -99,13 +101,22 @@ export async function events<T>(
 	return [...memory.all] as Seen<T>[];
 }
 
+type Log = { address: Hex; topics: [Hex, ...Hex[]]; data: Hex; transactionHash: Hex; blockNumber: Hex };
+
 async function readOn(memory: Memory, address: string | undefined, abi: Abi, topics: unknown): Promise<void> {
 	const newest = Number(await rpc.ask<Hex>('eth_blockNumber'));
-	for (let from = memory.next; from <= newest; from += RANGE) {
-		const range = { fromBlock: `0x${from.toString(16)}`, toBlock: `0x${Math.min(from + RANGE - 1, newest).toString(16)}` };
-		type Log = { address: Hex; topics: [Hex, ...Hex[]]; data: Hex; transactionHash: Hex; blockNumber: Hex };
+	let range = RANGE;
+	while (memory.next <= newest) {
+		const to = Math.min(memory.next + range - 1, newest);
+		const logs = await logsBetween(memory.next, to, address, topics);
+		if (!logs && to > memory.next) {
+			// Strangers can fill any range with events, and it stays like that. So look at less
+			range = Math.ceil((to - memory.next + 1) / 2);
+			continue;
+		}
 		const found: Seen<unknown>[] = [];
-		for (const log of await rpc.ask<Log[]>('eth_getLogs', { address, topics, ...range })) {
+		// One block that is too much for the server is left out. Events are only hints
+		for (const log of logs ?? []) {
 			try {
 				const { args } = decodeEventLog({ abi, topics: log.topics, data: log.data });
 				found.push({ args, address: log.address, id: log.transactionHash, height: Number(log.blockNumber) });
@@ -114,9 +125,23 @@ async function readOn(memory: Memory, address: string | undefined, abi: Abi, top
 			}
 		}
 		memory.all.push(...found);
-		memory.next = Math.min(from + RANGE - 1, newest) + 1;
+		memory.next = to + 1;
+		range = Math.min(range * 2, RANGE);
 	}
 	memory.at = Date.now();
+}
+
+/** `null` if there are too many for one answer. */
+async function logsBetween(from: number, to: number, address: string | undefined, topics: unknown): Promise<Log[] | null> {
+	const range = { fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` };
+	try {
+		return await rpc.ask<Log[]>('eth_getLogs', { address, topics, ...range });
+	} catch (error) {
+		// The same code can mean that this visitor has asked too often
+		const isTooMuch = error instanceof RpcError && error.code === LIMIT_EXCEEDED && error.message.includes('range');
+		if (isTooMuch) return null;
+		throw error;
+	}
 }
 
 const times = new Map<number, number>();

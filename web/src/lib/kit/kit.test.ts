@@ -4,7 +4,7 @@ import { address, fakeNode, freshSettings, hexAddress } from '../../../scripts/f
 import { app } from '../app.svelte';
 import { t } from '../i18n/index.svelte';
 import type { Call, Status } from '../node/types';
-import { rpc } from '../rpc';
+import { rpc, RpcError } from '../rpc';
 import { ABIS, cleanText, events, forgetEvents, read } from './contracts';
 import * as proofs from './proofs';
 import { forgetIssued, issuedHere, keepIssued } from './issued';
@@ -220,6 +220,38 @@ describe('a shared wallet', () => {
 		ask.mockImplementation((async (method: string) => (method === 'eth_blockNumber' ? '0x2ee5' : [])) as any);
 		expect(await look()).toHaveLength(2);
 		expect(ranges()[2]).toEqual([12_001, 12_005]);
+	});
+
+	test('looks at fewer blocks at once if a server finds too much there', async () => {
+		const ask = server(ABIS.SharedWallet, 'Proposed', [claim(pay)], 12_000);
+		const answer = ask.getMockImplementation()!;
+		const asked: [number, number][] = [];
+		// Strangers have filled some blocks, and one of them all alone
+		const few = (from: number, to: number) => to < 5_000 || from > 5_010 || (to - from < 3 && !(from <= 5_005 && to >= 5_005));
+		ask.mockImplementation((async (method: string, filter: any) => {
+			if (method !== 'eth_getLogs') return answer(method);
+			const [from, to] = [Number(filter.fromBlock), Number(filter.toBlock)];
+			asked.push([from, to]);
+			if (!few(from, to)) throw new RpcError(-32_005, 'the request matches too many logs, use a smaller range of blocks');
+			return answer(method, filter);
+		}) as any);
+		const look = () => events(hexAddress('e'), ABIS.SharedWallet, 'Proposed');
+		expect((await look()).length).toBeGreaterThan(2);
+		const read = asked.filter(([from, to]) => few(from, to));
+		const blocks = read.flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => from + i));
+		expect(blocks).toEqual(Array.from({ length: 12_001 }, (_, i) => i).filter((height) => height !== 5_005));
+		expect(asked.length).toBeLessThan(60);
+
+		// Whoever asks too often has to wait, and not ask even more
+		forgetEvents();
+		asked.length = 0;
+		ask.mockImplementation((async (method: string) => {
+			if (method !== 'eth_getLogs') return answer(method);
+			asked.push([0, 0]);
+			throw new RpcError(-32_005, 'rate limit exceeded, try again later');
+		}) as any);
+		await expect(look()).rejects.toThrow('rate limit');
+		expect(asked).toHaveLength(1);
 	});
 
 	test('calls it a payment only if nothing else can happen', async () => {
