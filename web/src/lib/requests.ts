@@ -67,7 +67,8 @@ export async function read(origin: string, method: string, params: any): Promise
 				const calls = (params.calls as any[]).map(async ({ to, value, data }) => ({
 					to: await toKisi(to),
 					value: inKisi(value),
-					input: data === undefined || isHex(data, { strict: true }) ? (data ?? '0x') : fail()
+					// In one spelling, since the names of functions are looked up by it
+					input: data === undefined ? '0x' : isHex(data, { strict: true }) ? (data.toLowerCase() as Hex) : fail()
 				}));
 				return { kind: 'send', calls: await Promise.all(calls) };
 			}

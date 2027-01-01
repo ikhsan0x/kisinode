@@ -69,6 +69,11 @@ describe('a request', () => {
 		});
 	});
 
+	test('is read in one spelling, in which functions are found', async () => {
+		const calls = [{ to: hexAddress('2'), data: '0x095EA7B3ABcd' }];
+		expect(await read(SITE, 'send', { from, calls })).toMatchObject({ calls: [{ input: '0x095ea7b3abcd' }] });
+	});
+
 	test('with nonsense is refused', async () => {
 		for (const call of [{ to: 'x' }, { to: hexAddress('2'), data: 'abc' }, { to: hexAddress('2'), value: 'much' }]) {
 			expect(await codeOf(read(SITE, 'send', { from, calls: [call] }))).toBe(-32602);

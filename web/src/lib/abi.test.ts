@@ -111,6 +111,8 @@ describe('the name of a function', () => {
 	test('is only a guess for contracts that nobody knows', async () => {
 		expect(await explainCall(game, input)).toMatchObject({ item: { name: 'approve' }, namedBy: 'guessed' });
 		expect(await explainCall(game, 'deadbeef')).toBeNull();
+		const loud = await explainCall(game, input.toUpperCase());
+		expect(loud).toEqual(await explainCall(game, input));
 	});
 
 	test('comes from what the user has saved, if there is that', async () => {
