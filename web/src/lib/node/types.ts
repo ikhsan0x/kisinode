@@ -242,6 +242,8 @@ export interface TransactionView {
 	failed: boolean;
 	/** Payments of tokens. Only those of the user, if the block is gone. */
 	tokens: TokenPayment[];
+	/** Whether there may be more of them than are listed. */
+	moreTokens: boolean;
 	/** Both are only known once the transaction is in a block. */
 	fee: string | null;
 	gasPrice: string | null;

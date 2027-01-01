@@ -224,6 +224,7 @@ export const en: Messages = {
 		self: 'Sent to yourself',
 		between: (from, to) => `${from} to ${to}`,
 		rotated: 'Changed the account key',
+		moreTokens: 'There may be more payments of tokens. The events show all that is known.',
 		queued: 'Shared with the network',
 		waiting: 'Waiting for a block',
 		countdown: 'seconds until it is in a block',

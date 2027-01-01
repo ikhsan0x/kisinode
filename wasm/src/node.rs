@@ -7,10 +7,11 @@ use std::{
 use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
-    ChainView, Checkpoint, Device, Duty, Fault, Fee, Node, OwnCalls, OwnTransaction, PoolError,
-    Position, RecentStore, Storage, SubmitError, TOKEN_GAS, Token, TokenTransfer, Witness,
+    ChainView, Checkpoint, Device, Duty, Fault, Fee, MAX_LOGS, Node, OwnCalls, OwnTransaction,
+    PoolError, Position, RecentStore, Storage, SubmitError, TOKEN_GAS, Token, TokenTransfer,
+    Witness,
     explorer::{BlockSummary, Explorer, dispersal, gas_price, kind, paid_fee, receiver, signers},
-    genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas,
+    genesis_file, hex, hex_address, in_turns, revert_reason, sign, suggested_fee, transfer_gas,
     trusted_slots, unhex, unhex_vec,
 };
 use kisi_core::{
@@ -287,6 +288,8 @@ struct TransactionView {
     failed: bool,
     /// Payments of tokens. Only those of the user, if the block is gone.
     tokens: Vec<TokenPayment>,
+    /// Whether there may be more of them than are listed.
+    more_tokens: bool,
     /// Both are only known once the transaction is in a block.
     fee: Option<String>,
     gas_price: Option<String>,
@@ -1430,19 +1433,39 @@ impl WebNode {
         }))
     }
 
-    fn payments_in(&self, logs: &[Log]) -> Result<Vec<TokenPayment>, JsError> {
+    /// Payments of tokens in the order in which they have happened, and whether there are
+    /// more. If there are too many, those of the user and of different tokens come first:
+    /// any contract can write logs that look like payments.
+    fn payments_in(&self, logs: &[Log]) -> Result<(Vec<TokenPayment>, bool), JsError> {
+        let transfers: Vec<_> = logs.iter().filter_map(TokenTransfer::read).collect();
+        let mut places = in_turns(transfers.iter().map(|transfer| &transfer.token));
+        places.sort_by_key(|place| {
+            let transfer = &transfers[*place];
+            transfer.from != self.address && transfer.to != self.address
+        });
         let mut payments = Vec::new();
-        for transfer in logs.iter().filter_map(TokenTransfer::read).take(MAX_TOKENS) {
-            if let Some(token) = self.token(transfer.token)? {
-                payments.push(TokenPayment {
-                    token,
-                    from: transfer.from.to_string(),
-                    to: transfer.to.to_string(),
-                    units: units_text(&transfer.units),
-                });
+        // Of old transactions, only so many logs are kept
+        let mut is_cut = logs.len() == MAX_LOGS;
+        for place in places {
+            let transfer = &transfers[place];
+            let Some(token) = self.token(transfer.token)? else {
+                continue;
+            };
+            if payments.len() == MAX_TOKENS {
+                is_cut = true;
+                break;
             }
+            let payment = TokenPayment {
+                token,
+                from: transfer.from.to_string(),
+                to: transfer.to.to_string(),
+                units: units_text(&transfer.units),
+            };
+            payments.push((place, payment));
         }
-        Ok(payments)
+        payments.sort_by_key(|(place, _)| *place);
+        let payments = payments.into_iter().map(|(_, payment)| payment);
+        Ok((payments.collect(), is_cut))
     }
 
     fn describe(
@@ -1455,6 +1478,9 @@ impl WebNode {
         let fee = place.and_then(|at| paid_fee(body, at.base_fee, at.outcome.receipt.gas_used));
         let price = place.and_then(|at| gas_price(body, at.base_fee));
         let to = receiver(body).or(place.and_then(|at| at.outcome.created));
+        let (tokens, more_tokens) = receipt.map_or(Ok(Default::default()), |receipt| {
+            self.payments_in(&receipt.logs)
+        })?;
         Ok(TransactionView {
             id: hex(&body.id()),
             height: place.map(|at| at.height),
@@ -1495,7 +1521,8 @@ impl WebNode {
             permissions: Permissions::of(&body.action),
             nonce: body.nonce,
             failed: receipt.is_some_and(|receipt| !receipt.success),
-            tokens: receipt.map_or(Ok(Vec::new()), |receipt| self.payments_in(&receipt.logs))?,
+            tokens,
+            more_tokens,
             fee: fee.map(|fee| fee.to_string()),
             gas_price: price.map(|price| price.to_string()),
             dispersed: self.dispersed(body)?,
@@ -1533,7 +1560,7 @@ impl WebNode {
         if payments.is_empty() {
             payments.push(None);
         }
-        let mut tokens = self.payments_in(&own.logs)?;
+        let (mut tokens, more_tokens) = self.payments_in(&own.logs)?;
         let views = payments.into_iter().enumerate().map(|(place, payment)| {
             let (contract, amount) = payment.unwrap_or((SYSTEM_SENDER, Amount::ZERO));
             let id = hex(&own.id);
@@ -1559,6 +1586,7 @@ impl WebNode {
                 nonce: 0,
                 failed: false,
                 tokens: std::mem::take(&mut tokens),
+                more_tokens: more_tokens && place == 0,
                 fee: None,
                 gas_price: None,
                 dispersed: None,

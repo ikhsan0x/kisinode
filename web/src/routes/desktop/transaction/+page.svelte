@@ -57,7 +57,7 @@
 				{#if tx.dispersed}
 					<Panel title={t().transaction.recipients}><Facts><TransactionMany {tx} /></Facts></Panel>
 				{/if}
-				{#if tx.tokens.length > 0}
+				{#if tx.tokens.length > 0 || tx.moreTokens}
 					<Panel title={t().transaction.tokens}><Facts><TransactionTokens {tx} /></Facts></Panel>
 				{/if}
 				{#if tx.targets.length > 1}

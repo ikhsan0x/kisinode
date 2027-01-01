@@ -47,7 +47,7 @@
 		{#if tx.dispersed}
 			<Group title={t().transaction.recipients}><TransactionMany {tx} /></Group>
 		{/if}
-		{#if tx.tokens.length > 0}
+		{#if tx.tokens.length > 0 || tx.moreTokens}
 			<Group title={t().transaction.tokens}><TransactionTokens {tx} /></Group>
 		{/if}
 		{#if tx.targets.length > 1}

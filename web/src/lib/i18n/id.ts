@@ -221,6 +221,7 @@ export const id = {
 		self: 'Kirim ke diri sendiri',
 		between: (from: string, to: string) => `${from} ke ${to}`,
 		rotated: 'Ganti kunci akun',
+		moreTokens: 'Mungkin masih ada pembayaran token lain. Daftar event menampilkan semua yang diketahui.',
 		queued: 'Dibagikan ke jaringan',
 		waiting: 'Menunggu blok',
 		countdown: 'detik lagi masuk blok',

@@ -21,3 +21,4 @@
 		</span>
 	</Payment>
 {/each}
+{#if tx.moreTokens}<p class="small muted">{t().transaction.moreTokens}</p>{/if}

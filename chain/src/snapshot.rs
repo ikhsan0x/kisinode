@@ -103,6 +103,8 @@ pub(crate) struct Trust {
     arriving: Option<Arriving>,
     /// Outlines of own snapshots, for others.
     outlines: BTreeMap<Hash, (Header, Outline)>,
+    /// Own snapshots whose content is not what it should be.
+    misfits: BTreeSet<Hash>,
     /// Height of this node and since when it has it, in Unix seconds. `None` before it had
     /// a chance to get blocks.
     progress: Option<(u64, u64)>,
@@ -369,6 +371,7 @@ impl<S: Storage> Node<S> {
         self.mempool = Mempool::default();
         self.proofs.clear();
         self.trust.outlines.clear();
+        self.trust.misfits.clear();
         self.start_round(validators);
         Ok(())
     }
@@ -377,6 +380,10 @@ impl<S: Storage> Node<S> {
     pub(crate) fn snapshot(&mut self, block: &Hash) -> Result<Option<(Header, Outline)>> {
         if let Some(known) = self.trust.outlines.get(block) {
             return Ok(Some(known.clone()));
+        }
+        // Or everybody who asks for it would make this node read the whole state again
+        if self.trust.misfits.contains(block) {
+            return Ok(None);
         }
         let heights = self.store.snapshots()?;
         let mut found = None;
@@ -393,6 +400,7 @@ impl<S: Storage> Node<S> {
             }
         }
         self.trust.outlines.retain(|id, _| ids.contains(id));
+        self.trust.misfits.retain(|id| ids.contains(id));
         let Some(header) = found else {
             return Ok(None);
         };
@@ -400,6 +408,7 @@ impl<S: Storage> Node<S> {
         // An older version of this program does not know what it has to keep. If somebody
         // went back to one for a while, that is no reason to stop
         if outline.root() != Some(header.state_root) {
+            self.trust.misfits.insert(*block);
             return Ok(None);
         }
         let snapshot = (header, outline);

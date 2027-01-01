@@ -144,7 +144,7 @@ pub struct OwnCalls {
 /// Longer data in a log of a transaction that is kept forever is cut off.
 const MAX_LOG_DATA: usize = 1_024;
 /// Likewise for more logs than this.
-const MAX_LOGS: usize = 64;
+pub const MAX_LOGS: usize = 64;
 /// What strangers have sent and is larger than this...
 const LARGE: usize = 4_096;
 /// ...is not kept forever, but only the newest ones. Else they could fill up a phone. A
@@ -175,10 +175,30 @@ pub fn mentions(log: &Log, address: Address) -> bool {
     addresses.any(|found| found == address)
 }
 
+/// Places of logs in the order in which they matter: first one of each contract, then a
+/// second one of each. Or one contract could hide with its logs what others have done.
+pub fn in_turns<'a>(contracts: impl IntoIterator<Item = &'a Address>) -> Vec<usize> {
+    let mut counts = BTreeMap::new();
+    let turns = contracts.into_iter().enumerate().map(|(place, contract)| {
+        let turn: &mut usize = counts.entry(contract).or_default();
+        *turn += 1;
+        (*turn, place)
+    });
+    let mut turns: Vec<_> = turns.collect();
+    turns.sort_unstable();
+    turns.into_iter().map(|(_, place)| place).collect()
+}
+
 /// Leaves what is kept forever: only logs that mention the address, and not too much.
 fn keep_own_logs(logs: &mut Vec<Log>, address: Address) {
     logs.retain(|log| mentions(log, address));
-    logs.truncate(MAX_LOGS);
+    if logs.len() > MAX_LOGS {
+        let mut kept = in_turns(logs.iter().map(|log| &log.address));
+        kept.truncate(MAX_LOGS);
+        let kept: BTreeSet<_> = kept.into_iter().collect();
+        let mut place = 0..;
+        logs.retain(|_| place.next().is_some_and(|place| kept.contains(&place)));
+    }
     logs.iter_mut()
         .for_each(|log| log.data.truncate(MAX_LOG_DATA));
 }
@@ -761,6 +781,27 @@ fn decode<T: BorshDeserialize>(bytes: &[u8]) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A contract can write any logs, so one alone must not take all places.
+    #[test]
+    fn many_logs_of_one_contract_do_not_hide_those_of_others() {
+        let [me, real, fake] = [1, 2, 3].map(|byte| Address::from_bytes([byte; 20]));
+        let mut topic = [0; 32];
+        topic[12..].copy_from_slice(me.as_bytes());
+        let log = |address, data: usize| Log {
+            address,
+            topics: vec![topic],
+            data: (data as u32).to_be_bytes().to_vec(),
+        };
+        let mut logs: Vec<_> = (0..MAX_LOGS + 40).map(|i| log(fake, i)).collect();
+        logs.push(log(real, 0));
+        logs.push(log(fake, MAX_LOGS + 40));
+        keep_own_logs(&mut logs, me);
+        assert_eq!(logs.len(), MAX_LOGS);
+        assert_eq!(logs.last(), Some(&log(real, 0)));
+        let first: Vec<_> = (0..MAX_LOGS - 1).map(|i| log(fake, i)).collect();
+        assert_eq!(logs[..MAX_LOGS - 1], first);
+    }
 
     /// Strangers decide how much they send, and a phone has to keep it.
     #[test]
