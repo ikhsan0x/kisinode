@@ -54,7 +54,8 @@ enum Table {
     Claim = 12,
     /// Height of a snapshot and any other key that nothing but it and older ones need.
     Kept = 13,
-    /// Heights of the snapshots.
+    /// Height of a snapshot to the header of its block, once that block is gone.
+    /// Until then, and in the data of older versions, to nothing.
     Snapshots = 14,
     /// Header of the block whose state this node has started from.
     Base = 15,
@@ -375,6 +376,12 @@ impl RecentStore {
             for table in [Table::Certificates, Table::Signers] {
                 self.delete(table.key(&[&key[1..]]));
             }
+            // Nobody could start from a snapshot without its header
+            let snapshot = Table::Snapshots.key(&[&key[1..]]);
+            if self.entries.contains_key(&snapshot) {
+                let header = header_of(&self.entries[&key]);
+                self.put(snapshot, header.map_or_else(Vec::new, |h| encode(&h)));
+            }
             // No two elections have the same result, so nobody else needs it
             let mut blocks = self.table(Table::Blocks).map(|(_, block)| root_of(block));
             if let (Some(root), Some(next)) = (blocks.next(), blocks.next())
@@ -408,6 +415,10 @@ impl Storage for RecentStore {
         }
         if let Some(block) = self.block(height)? {
             return Ok(Some(block.header));
+        }
+        let snapshot = Table::Snapshots.key(&[&height.to_be_bytes()]);
+        if let Some(header) = self.entries.get(&snapshot).filter(|h| !h.is_empty()) {
+            return decode(header).map(Some);
         }
         Ok(self.base()?.filter(|base| base.height == height))
     }
@@ -678,11 +689,13 @@ impl StateStore for RecentStore {
     }
 }
 
+fn header_of(block: &[u8]) -> Option<Header> {
+    Header::deserialize(&mut &block[..]).ok()
+}
+
 /// Fingerprint of the validators of a stored block.
 fn root_of(block: &[u8]) -> Hash {
-    Header::deserialize(&mut &block[..])
-        .map(|header| header.validators_root)
-        .unwrap_or_default()
+    header_of(block).map_or_else(Hash::default, |header| header.validators_root)
 }
 
 /// The number right after the first byte of a key.

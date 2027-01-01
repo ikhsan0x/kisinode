@@ -160,10 +160,12 @@ impl<S: Storage> Node<S> {
     /// The newest block that others can start from. A checkpoint for those who trust the
     /// owner of this node.
     pub fn newest_snapshot(&self) -> Result<Option<Header>> {
-        let newest = self.store.snapshots()?.pop();
-        newest
-            .map(|height| self.store.header(height)?.context("a header is missing"))
-            .transpose()
+        for height in self.store.snapshots()?.into_iter().rev() {
+            if let Some(header) = self.store.header(height)? {
+                return Ok(Some(header));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether the user has been told about another block at this height.
@@ -329,7 +331,10 @@ impl<S: Storage> Node<S> {
         let mut found = None;
         let mut ids = BTreeSet::new();
         for height in heights {
-            let header = self.store.header(height)?.context("a header is missing")?;
+            // Older versions of this program have dropped some in browsers
+            let Some(header) = self.store.header(height)? else {
+                continue;
+            };
             let id = header.id();
             ids.insert(id);
             if id == *block {

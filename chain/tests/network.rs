@@ -2168,6 +2168,46 @@ fn a_new_node_starts_from_a_snapshot() {
     assert!(network.members.iter().all(|m| m.disconnects.is_empty()));
 }
 
+/// A browser forgets old blocks much sooner than the snapshots that it keeps.
+#[test]
+fn a_snapshot_outlives_its_block() {
+    let (mut network, spec) = grown_network(31, 0);
+    let few = load(&spec, 2, Disk::new());
+    network.join_as(few, None);
+    let member = network.members.len() - 1;
+    network.connect(member, 0);
+    network.run(60_000);
+    for _ in 0..4 {
+        network.pay(1, 1);
+        network.run(20_000);
+    }
+    let checkpoint = newest_checkpoint(&network, 0);
+    let store = network.members[member].node.store();
+    assert!(store.first_block().unwrap() > checkpoint.height);
+    assert!(store.block(checkpoint.height).unwrap().is_none());
+
+    for again in [false, true] {
+        if again {
+            // From what it has written
+            network.restart(member, &spec);
+        }
+        let slot = network.members[member].node.tip().slot;
+        let hello = hello_of(&spec, slot, 0xee);
+        introduce(&mut network, member, EVIL, hello);
+        let mut ask = |block| {
+            let output = tell(&mut network, member, EVIL, &Message::GetSnapshot(block));
+            match &output[..] {
+                [Output::Send(EVIL, Message::Snapshot { content, .. })] => content.clone(),
+                _ => panic!("{output:?}"),
+            }
+        };
+        assert_eq!(ask([7; 32]), None);
+        let (header, _) = ask(checkpoint.id).expect("it has this one");
+        assert_eq!(Checkpoint::from(&header), checkpoint);
+        assert_eq!(newest_checkpoint(&network, member), checkpoint);
+    }
+}
+
 #[test]
 fn a_large_snapshot_survives_a_bad_connection() {
     let (mut network, spec) = grown_network(32, 12_000);
