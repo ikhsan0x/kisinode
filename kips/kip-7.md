@@ -21,7 +21,7 @@ Wallets such as MetaMask sign with ECDSA and cannot be used here. The wallet of 
 
 | From | Message | |
 |---|---|---|
-| Wallet | `{type: "ready"}` | To anybody. It holds nothing secret |
+| Wallet | `{type: "ready"}` | To anybody, also if this browser has no wallet. So it tells nothing |
 | Website | `{type: "request", id, method, params}` | Only to the origin of the wallet |
 | Wallet | `{type: "answer", id, result}` or `{…, error: {code, message}}` | Only to the origin that has asked. Then the window closes |
 
@@ -38,7 +38,7 @@ Wallets such as MetaMask sign with ECDSA and cannot be used here. The wallet of 
 
 Addresses and amounts are hexadecimal. `connect` works for everybody. Everything else needs an account that is connected to this origin, or the answer is 4100. The other codes are those of EIP-1193, with 4001 if the person says no.
 
-**What the wallet shows.** The origin, every single call with its amount and receiver, the most that the fee can be, and all limits of a session. It asks the network first, and does not offer to sign what would be refused.
+**What the wallet shows.** The origin, every single call with its amount and receiver, the most that the fee can be, and all limits of a session. Of a call that it cannot read, it shows all bytes, and in texts also characters that are invisible or change the direction. Before it closes a session, it says if another website has opened it. It asks the network first, and does not offer to sign what would be refused.
 
 **Requests that the wallet refuses** with -32602, because a screen could not show them truly:
 
@@ -53,7 +53,7 @@ The wallet shows the primary type and the whole domain of typed data. The token 
 2. the account has still not sent anything, or it could have another key by now,
 3. `0x4b01` accepts the signature.
 
-**Sessions.** The website makes the seed, sends only the root of the keys, and keeps the seed for itself. **Before a signature leaves the browser, the website must have stored for which transaction the key was used**, and must never use it for another one.
+**Sessions.** The website makes the seed, sends only the root of the keys, and keeps the seed for itself. **Before a signature leaves the browser, the website must have stored for which transaction the key was used**, and must never use it for another one. Two sessions can have the same number, if the first one was never sent, so the keys are told apart by their root. The website should also refuse to sign a fee that is far higher than expected, because nobody looks at it.
 
 **For other libraries**, `sdk/` turns this into a provider for EIP-1193, which announces itself with EIP-6963 and knows the calls of EIP-5792.
 

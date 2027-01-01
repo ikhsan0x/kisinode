@@ -32,6 +32,10 @@ The node keeps running, but has to catch up again next time. Free some space on 
 
 Blocks are only made when there is something to record. A block is final because validators have voted for it, not because of blocks after it.
 
+## Who sees my internet address?
+
+The servers that your node connects with, and other browsers, because nodes in browsers also talk to each other directly. The nodes do not tell each other which wallet they belong to. To connect only with servers, switch off **Connect with other browsers** in the settings.
+
 ## Can I use MetaMask?
 
 Only to look. Its signatures are not post-quantum, so the network refuses its transactions.

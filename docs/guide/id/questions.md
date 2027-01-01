@@ -32,6 +32,10 @@ Node tetap jalan, tetapi harus menyusul lagi saat dibuka ulang. Kosongkan sediki
 
 Blok hanya dibuat kalau ada yang perlu dicatat. Blok final karena validator sudah memberi suara, bukan karena blok sesudahnya.
 
+## Siapa yang melihat alamat internet saya?
+
+Server yang terhubung dengan node Anda, dan browser lain, karena node di browser juga saling berbicara langsung. Node tidak saling memberi tahu wallet mana yang memakainya. Supaya hanya terhubung ke server, matikan **Terhubung ke browser lain** di pengaturan.
+
 ## Bisa pakai MetaMask?
 
 Hanya untuk melihat. Tanda tangannya tidak post-quantum, jadi jaringan menolak transaksinya.
