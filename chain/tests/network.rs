@@ -2036,7 +2036,8 @@ fn a_node_can_come_back_although_the_other_missed_its_departure() {
             }
         }
         network.run(1_000);
-        assert!(attempts > 1, "the first attempt comes too early");
+        // The other side does not wait until it has noticed
+        assert_eq!(attempts, 1);
         for member in &network.members {
             assert_eq!((member.engine.peer_count(), member.links.len()), (1, 1));
         }
@@ -3799,6 +3800,50 @@ fn a_snapshot_that_nobody_has_after_all_is_given_up() {
     assert_eq!(network.members[new].node.tip().height, 0);
 }
 
+/// Blocks that contradict the checkpoint are no reason to throw away what belongs to it.
+#[test]
+fn nobody_can_interrupt_a_snapshot_with_other_blocks() {
+    let (mut network, spec, new, _, header) = waiting_for_a_snapshot();
+    network.connect(new, 0);
+    while network.members[new].node.arrived() == Some(0.0) {
+        network.run(10);
+    }
+    let arrived = network.members[new].node.arrived();
+    assert!(arrived.is_some(), "the snapshot is too small for this test");
+    network.cut(new, 0);
+    let attack = |network: &mut Network| {
+        for number in 0..3 {
+            let mut hello = hello_of(&spec, header.slot, 0xe0 + number);
+            let mut other = header.clone();
+            other.state_root = [number; 32];
+            let certificate = Certificate {
+                slot: other.slot,
+                signatures: vec![],
+            };
+            hello.tip = Some((other, certificate));
+            introduce(network, new, EVIL + u64::from(number), hello);
+        }
+    };
+    attack(&mut network);
+    assert_eq!(network.members[new].node.arrived(), arrived);
+
+    // Nobody has it, so the node needs the blocks, whatever strangers say
+    let (mut network, spec, new, checkpoint, header) = waiting_for_a_snapshot();
+    introduce(&mut network, new, 999, hello_of(&spec, header.slot, 1));
+    let none = Message::Snapshot {
+        block: checkpoint.id,
+        content: None,
+    };
+    tell(&mut network, new, 999, &none);
+    for _ in 0..20 {
+        network.now += 1_000;
+        network.with(new, |engine, chain, now| engine.tick(chain, now));
+    }
+    assert!(network.members[new].node.arrived().is_none());
+    attack(&mut network);
+    assert!(network.members[new].node.arrived().is_none());
+}
+
 /// Parts that have arrived are worth keeping only if the next outline cuts the state
 /// in the same way.
 #[test]
@@ -4410,6 +4455,66 @@ fn downloads_take_turns() {
     let next = Message::GetBlocks { from: 17 };
     assert_eq!(requests(&output, 2), Some(next), "{output:?}");
     assert_eq!(requests(&output, 1), None);
+}
+
+/// Claims cost nothing, so they must not slow down whoever has proven to have the blocks.
+#[test]
+fn proven_blocks_come_before_mere_claims() {
+    let mut network = Network::new(1, 23);
+    grow(&mut network, 40);
+    network.join();
+    let hello = hello_from(&network, 0, 0xe1);
+    add_peer(&mut network, 1, 1, false, hello.clone());
+    for (id, node) in [(2, 0xe2), (3, 0xe3)] {
+        let mut claim = hello.clone();
+        claim.node = hello_from(&network, 0, node).node;
+        let (header, _) = claim.tip.as_mut().unwrap();
+        header.validators_root = [7; 32];
+        add_peer(&mut network, 1, id, false, claim);
+    }
+    let store = network.members[0].node.store();
+    let blocks: Vec<Block> = (1..=16).map(|h| store.block(h).unwrap().unwrap()).collect();
+    let proof = Message::Headers {
+        headers: blocks.iter().map(|block| block.header.clone()).collect(),
+        certificate: store.certificate(16).unwrap().unwrap(),
+    };
+    say_to(&mut network, 1, 1, &proof);
+    let mut output = Vec::new();
+    for block in blocks {
+        output = say_to(&mut network, 1, 1, &Message::Block(block));
+    }
+    let next = Message::GetBlocks { from: 17 };
+    assert_eq!(requests(&output, 1), Some(next), "{output:?}");
+    // But if it is slow, the others get a chance
+    network.now += 11_000;
+    let output = network.with(1, |engine, chain, now| engine.tick(chain, now));
+    assert!(requests(&output, 2).is_some(), "{output:?}");
+}
+
+/// Every node tells its id to everybody, so somebody else may be first to use it.
+#[test]
+fn nobody_can_keep_a_node_away_with_its_id() {
+    const VICTIM: PeerId = 667;
+    let mut attack = Attack::new().introduce();
+    let hello = attack.hello();
+    let network = &mut attack.network;
+    let output = network.with(0, |engine, chain, now| {
+        engine.connected(VICTIM, false, chain, now)
+    });
+    assert!(!output.is_empty());
+    let output = tell(network, 0, VICTIM, &Message::Hello(hello));
+    let closed = |output: &[Output]| {
+        let mut output = output.iter();
+        output.any(|action| matches!(action, Output::Disconnect(..)))
+    };
+    assert!(!closed(&output), "{output:?}");
+    // The first one may be the same node on a dead connection
+    assert!(output.contains(&Output::Send(EVIL, Message::Ping)));
+    tell(network, 0, VICTIM, &Message::Ping);
+    network.now += 5_500;
+    let output = network.with(0, |engine, chain, now| engine.tick(chain, now));
+    assert!(is_disconnected(&output));
+    assert_eq!(network.members[0].engine.peer_count(), 1);
 }
 
 #[test]

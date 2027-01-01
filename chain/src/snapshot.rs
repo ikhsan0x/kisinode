@@ -99,6 +99,8 @@ pub(crate) struct Trust {
     progress: Option<(u64, u64)>,
     /// How many others had different blocks since the last new one.
     doubts: u32,
+    /// Whether nobody had the snapshot. Then only a node that is stuck tries again.
+    in_vain: bool,
 }
 
 struct Arriving {
@@ -219,7 +221,13 @@ impl<S: Storage> Node<S> {
         }
     }
 
+    /// Anybody can claim to have other blocks. So this may bring this node to the snapshot,
+    /// which it can check, but not take it away again, or keep the node from the blocks if
+    /// nobody has that snapshot.
     pub(crate) fn doubt(&mut self) {
+        if self.trust.arriving.is_some() || self.trust.in_vain {
+            return;
+        }
         self.trust.doubts += 1;
         if self.trust.doubts >= MAX_DOUBTS {
             self.start_over();
@@ -292,6 +300,7 @@ impl<S: Storage> Node<S> {
     /// Nobody has it. Goes on with blocks.
     pub(crate) fn give_up_snapshot(&mut self) {
         self.trust.arriving = None;
+        self.trust.in_vain = true;
     }
 
     fn finish_snapshot(&mut self) -> Result<()> {

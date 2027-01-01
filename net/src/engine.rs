@@ -60,6 +60,9 @@ const ANSWER_TIMEOUT_MS: u64 = 10_000;
 const ASK_ANOTHER_AFTER_MS: u64 = 2_000;
 /// A download has this much time for each of its blocks, on top of the time above.
 const PER_BLOCK_MS: u64 = 5_000;
+/// Whoever has sent all blocks of a download in this time is asked again before those who
+/// only claim to have more.
+const QUICK_DOWNLOAD_MS: u64 = 3_000;
 /// The same for a part of a snapshot. The other node may have to read its whole state
 /// first.
 const PIECE_TIMEOUT_MS: u64 = 30_000;
@@ -254,8 +257,8 @@ pub struct Engine {
     wanted: BTreeMap<Hash, Wanted>,
     /// Counts connections and downloads, see [`Peer::turn`].
     turns: u64,
-    /// Whom the last download was from.
-    last_source: Option<PeerId>,
+    /// Whom the last download was from, and whether it was quick.
+    last_source: Option<(PeerId, bool)>,
     /// Transactions on their way, and when to give up on them. Keeps the node
     /// from requesting the same one from every peer that offers it.
     requested: BTreeMap<Hash, u64>,
@@ -336,6 +339,7 @@ struct Source {
 
 struct Download {
     peer: PeerId,
+    started: u64,
     /// Headers of the blocks that still have to arrive, and the proof for them.
     /// `None` until that arrives.
     proven: Option<(VecDeque<Header>, Certificate)>,
@@ -980,20 +984,23 @@ impl Engine {
             return Err(Failure::Peer(DisconnectReason::Duplicate));
         }
         // The id proves nothing, because every node tells it to everybody. So it only
-        // turns away a second connection in the same direction: nobody can close one
-        // that this node has opened by calling it. If both have called each other,
-        // both connections stay, and news only go over the own one
+        // turns away a second connection that this node has opened itself. Nobody can
+        // close one by calling, or keep another node away by using its id first. If both
+        // have called each other, both connections stay, and news only go over the own one
         let outgoing = self.peer(id).outgoing;
-        let mut others = self.peers.iter();
-        let other = others.find(|(_, p)| p.node == Some(hello.node) && p.outgoing == outgoing);
-        if let Some(other) = other.map(|(id, _)| *id) {
-            // The old one may be dead without anybody having noticed. It has to
-            // answer now, or the next attempt succeeds
-            let old = self.peer(other);
+        let others = self.peers.iter_mut();
+        let others = others.filter(|(_, p)| p.node == Some(hello.node) && p.outgoing == outgoing);
+        let mut is_second = false;
+        for (other, old) in others {
+            is_second = true;
+            // It may be dead without anybody having noticed, so it has to answer now
             if old.doubted.is_none() {
                 old.doubted = Some(now);
-                self.send(other, Message::Ping);
+                self.output.push(Output::Send(*other, Message::Ping));
             }
+        }
+        // The other side closes one of them, if it is the same node
+        if is_second && outgoing {
             return Err(Failure::Peer(DisconnectReason::Duplicate));
         }
         // Before the rules are compared, because this may prove that it is this
@@ -1133,8 +1140,10 @@ impl Engine {
             Some(_) => {}
         }
         let until = now + ANSWER_TIMEOUT_MS + headers.len() as u64 * PER_BLOCK_MS;
+        let started = self.download.as_ref().map_or(now, |d| d.started);
         self.download = Some(Download {
             peer: id,
+            started,
             proven: Some((headers.into(), certificate)),
             deadline: now + ANSWER_TIMEOUT_MS,
             until,
@@ -1155,6 +1164,7 @@ impl Engine {
             proven: Some((headers, certificate)),
             deadline,
             until,
+            started,
             ..
         }) = download
         else {
@@ -1168,6 +1178,9 @@ impl Engine {
         *deadline = (*until).min(now + ANSWER_TIMEOUT_MS);
         let certificate = headers.is_empty().then(|| certificate.clone());
         if certificate.is_some() {
+            if now.saturating_sub(*started) <= QUICK_DOWNLOAD_MS {
+                self.last_source = Some((id, true));
+            }
             self.download = None;
         }
         if block.header.height > chain.tip().height {
@@ -1714,17 +1727,26 @@ impl Engine {
         let useful = |peer: &Peer| best(peer) > height && peer.first_block <= height + 1;
         let useful = self.peers.iter_mut().filter(|(_, peer)| useful(peer));
         // Everybody gets a turn, so nobody can keep this node from asking the others.
-        // The last one only comes again at once if there is nobody else
+        // Claims cost nothing, so whoever has proven to have more goes first. The last one
+        // only comes again at once if there is nobody else, or if it was quick
         let last = self.last_source;
-        let Some((&id, peer)) = useful.min_by_key(|(id, peer)| (last == Some(**id), peer.turn))
-        else {
+        let Some((&id, peer)) = useful.min_by_key(|(id, peer)| {
+            let rank = match last.filter(|(last, _)| last == *id) {
+                None if peer.height > height => 0,
+                Some((_, true)) => 1,
+                None => 2,
+                Some((_, false)) => 3,
+            };
+            (rank, peer.turn)
+        }) else {
             return;
         };
         self.turns += 1;
         peer.turn = self.turns;
-        self.last_source = Some(id);
+        self.last_source = Some((id, false));
         self.download = Some(Download {
             peer: id,
+            started: now,
             proven: None,
             deadline: now + ANSWER_TIMEOUT_MS,
             until: now + ANSWER_TIMEOUT_MS,
