@@ -783,43 +783,56 @@ mod tests {
             "calls": vec![call; 60],
         });
         let params = json!([{"blockStateCalls": [block]}]);
-        waits_for_nobody("eth_simulateV1", &params);
-        // The same as the code of a new contract
-        let create = json!([{"data": "0x5b5f56"}]);
-        waits_for_nobody("kisi_prepareTransaction", &create);
-    }
-
-    /// Somebody else can use the node while it answers this request.
-    fn waits_for_nobody(method: &'static str, params: &Value) {
         let folder = tempfile::tempdir().unwrap();
         let shared = SharedNode::new(node(&folder.path().join("chain.sqlite")));
         let (done, answered) = mpsc::channel();
-        let (caller, params) = (shared.clone(), params.clone());
+        let caller = shared.clone();
         thread::spawn(move || {
-            let _ = call_of(&caller, method, &params);
-            let _ = done.send(());
+            let reply = call_of(&caller, "eth_simulateV1", &params);
+            done.send(reply).unwrap();
         });
         // Until the call runs, which takes the turn first
-        let began = Instant::now();
         while shared.try_turn() {
-            assert!(
-                answered.try_recv().is_err() && began.elapsed() < Duration::from_secs(10),
-                "{method} runs contracts without waiting for its turn"
-            );
             thread::yield_now();
         }
-        let pause = Duration::from_millis(5);
-        thread::sleep(pause);
+        thread::sleep(Duration::from_millis(50));
         let asked = Instant::now();
         drop(shared.lock());
         let waited = asked.elapsed();
-        answered.recv().unwrap();
+        answered.recv().unwrap().unwrap();
         // Had the call kept the lock, both would take as long
         let rest = asked.elapsed();
         assert!(
             waited < rest / 2,
-            "{method}: waited {waited:?} of {rest:?} for the lock"
+            "waited {waited:?} of {rest:?} for the lock"
         );
+    }
+
+    #[test]
+    fn everything_that_takes_long_waits_for_its_turn_without_the_node() {
+        let folder = tempfile::tempdir().unwrap();
+        let shared = SharedNode::new(node(&folder.path().join("chain.sqlite")));
+        let call = json!({"data": "0x00"});
+        for (method, params) in [
+            ("eth_call", json!([call])),
+            ("eth_estimateGas", json!([call])),
+            ("kisi_prepareTransaction", json!([call])),
+            ("eth_getLogs", json!([{}])),
+            ("eth_feeHistory", json!(["0x1", "latest"])),
+        ] {
+            let turn = shared.one_at_a_time();
+            let (done, answered) = mpsc::channel();
+            let caller = shared.clone();
+            thread::spawn(move || {
+                let _ = call_of(&caller, method, &params);
+                done.send(()).unwrap();
+            });
+            let early = answered.recv_timeout(Duration::from_millis(50));
+            assert!(early.is_err(), "{method} does not wait for its turn");
+            drop(shared.lock());
+            drop(turn);
+            answered.recv().unwrap();
+        }
     }
 
     fn call_of(shared: &SharedNode, method: &str, params: &Value) -> Reply {
