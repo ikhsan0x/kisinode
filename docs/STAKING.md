@@ -4,7 +4,7 @@ Who becomes a validator, where rewards come from, and when stake is lost.
 
 | Code | Content |
 |---|---|
-| `core/src/staking/` | All rules about money: delegations, elections, rewards, penalties, schedule of the emission |
+| `core/src/staking/` | All rules about money: delegations, elections, rewards, penalties, schedule of the emission. `waiting.rs` has the stake that is new |
 | `core/src/validators.rs` | Weight of the votes, and whose turn it is to propose |
 | `chain/src/duties.rs` | Check-ins and reports that a validator node sends by itself |
 | `chain/src/claim.rs` | Which one of several devices with the same wallet may vote |
@@ -28,7 +28,7 @@ Who becomes a validator, where rewards come from, and when stake is lost.
 | Refilling the faucet | Up to 5,000 KISI every period, from the pool | upgrade |
 | Fee for registering | 10 KISI, for the pool | code |
 | Smallest delegation | 1 KISI | code |
-| Commission | 0-50%, fixed when registering | code |
+| Commission | 0-50%, fixed when registering. Somebody who had to leave a full list and registers again cannot ask for more while others have stake there ([KIP-20](../kips/kip-20.md)) | code |
 | Per account | 16 validators, and 16 withdrawals that wait | code |
 | Candidates | 128. If the list is full, the smallest stake makes room | code |
 | Rewards | 70% for validators and delegators, 30% for the community pool | code |
@@ -43,11 +43,19 @@ Who becomes a validator, where rewards come from, and when stake is lost.
 - KISI that is taken back moves to another pot (one per validator and period), and can still be punished until its waiting time is over. Otherwise people could cheat and leave.
 - If less than 1 KISI of a delegation would remain, all of it is taken back.
 
+### New stake
+
+From the upgrade with [KIP-20](../kips/kip-20.md) on, what somebody delegates earns nothing in the period that is running. Before, KISI from its last slot got the rewards of the whole period.
+
+- New stake lies in **a pot of its own**, one for each validator. It can be punished and taken back like the rest, and a withdrawal takes from it first.
+- At the next election, the pot becomes a part of the others, before the votes are counted. So it adds votes as early as before.
+- Nobody knows all of its owners at that moment. So a **note** stays in the state: how many shares the whole pot has become. Each account reads it when something happens to its stake, and the last one deletes it. `Settled` shows others what an account has, as if it had read all of its notes.
+
 ## Changing the validators
 
 In the first block of every period, before its transactions:
 
-1. **Rewards** are paid by the weight in the period that has just ended. The part of validators that did not check in goes to the pool.
+1. **Rewards** are paid by the weight in the period that has just ended. The part of validators that did not check in goes to the pool. From the upgrade with [KIP-20](../kips/kip-20.md) on, a validator whose stake is smaller than its weight by now gets only what the stake earns.
 2. **Election.** Candidates that have checked in and have enough stake are sorted by stake, and the first 16 are taken. The weight of their votes is their stake in whole KISI.
 3. **The faucet** is refilled from the pool.
 
@@ -55,17 +63,21 @@ The old validators still decide on this block. The new ones begin with the next 
 
 The old list **stays** in any of these cases:
 
-- The owners of 1/3 of the weight or more have not checked in. Otherwise somebody who can hold back the check-ins of others could take over the chain. Validators that have taken back their stake or were banned count as agreeing to leave.
+- The owners of 1/3 of the weight or more have not checked in. Otherwise somebody who can hold back the check-ins of others could take over the chain. Validators that have taken back their stake or were banned count as agreeing to leave. From the upgrade with [KIP-20](../kips/kip-20.md) on, so does one whose stake is below half of its votes, and one that is no longer a candidate.
 - The total stake of the new list is below the limit of the first election.
 - The people are the same, and the share of nobody has changed by 0.1% or more. Every change makes nodes that catch up ask one more time.
 
-**Whose turn it is** comes from a hash of a seed and the number of the slot, divided by weight. The seed is a hash of the id of the last block in the period before. Whoever builds that block can influence the order a little by choosing its content. That gives no additional votes. From the upgrade with [KIP-4](../kips/kip-4.md) on, the seed is the random number of that block, so its content no longer matters.
+**Whose turn it is** comes from a hash of a seed and the number of the slot, divided by weight. The seed is a hash of the id of the last block in the period before. Whoever builds that block can influence the order a little by choosing its content. That gives no additional votes. From the upgrade with [KIP-4](../kips/kip-4.md) on, the seed is the random number of that block, so its content no longer matters. That was not true if its builder had no link to show. From the upgrade with [KIP-20](../kips/kip-20.md) on, the seed is the number of the newest block with a link.
 
 ### From appointed to elected validators
 
 On the public test network, stake can be delegated since slot 4800 (December 25, 2026, 05:20 UTC).
 
 From the slot of the upgrade on, stake can be locked and validators can register, but the validators of the genesis still decide. They are registered automatically with a commission of 0%. The first election happens at the start of the first period in which its conditions are met, without anybody restarting a program. Rewards are counted from then on. On the public network that was block 149 on December 25, 2026, with 900,000 KISI delegated to four validators.
+
+## Another key
+
+A validator votes with the first key of its account, since its address belongs to that one. From the upgrade with [KIP-20](../kips/kip-20.md) on, an account that has replaced its key loses its place at the next election, for good: somebody else may know the old one. Until then, the old key still votes. The stake can be taken back as usual.
 
 ## Checking in
 
@@ -152,7 +164,7 @@ Other commands are `kisinode stake delegate`, `withdraw` and `claim`. Without an
 | Method | Content |
 |---|---|
 | `kisi_getValidators` | All candidates, the next period, rewards per day |
-| `kisi_getStaker(address)` | Delegations and withdrawals of one account |
+| `kisi_getStaker(address)` | Delegations and withdrawals of one account. `waiting` is the part of a delegation that earns nothing before the next election |
 | `kisi_getBlock(block)` | Everything about a block: who signed it, every transaction with its kind, stakes and events, and the new balance of every account that it has touched |
 | `kisi_getCheckpoint` | The newest block that a new node can start from ([why](CONSENSUS.md#new-nodes)) |
 | `kisi_prepareTransaction({from, action})` | Fee and nonce. `action` is encoded with Borsh, in hex |
@@ -161,7 +173,7 @@ Contracts cannot delegate stake yet.
 
 ## How it is tested
 
-- `core/tests/staking.rs` counts **all money after every block**: balances, stakes and withdrawals must be exactly the genesis plus the emission. That includes a simulation of 40 years and hundreds of blocks with random actions.
+- `core/tests/staking.rs` counts **all money after every block**: balances, stakes and withdrawals must be exactly the genesis plus the emission. That includes a simulation of 40 years and hundreds of blocks with random actions. `core/tests/revised.rs` runs all of it again with the rules of KIP-20, and lets them start in the middle.
 - `chain/tests/network.rs` runs networks with validators that join, leave, crash and cheat. For browsers, it adds slow disks and three devices with the same wallet that come and go, and checks every vote that leaves them.
 - `node/tests/cli.rs` and `web/tests/browsers.js` use the real programs, from registering to getting the stake back. One part runs a validator in Chromium whose vote is needed for every block.
 

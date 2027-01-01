@@ -13,6 +13,8 @@ Validator adalah komputer yang mengesahkan blok. Makin banyak KISI di belakangny
 
 Reward dibagikan setiap jam dan langsung menambah titipan Anda. Setiap validator menyimpan sebagian sebagai **komisi**, antara 0 dan 50 persen. Komisi ditetapkan saat validator mendaftar dan tidak pernah berubah.
 
+Mulai pembaruan aturan jaringan berikutnya, KISI yang Anda tambahkan mendapat reward mulai jam berikutnya, bukan di jam yang sedang berjalan.
+
 Aplikasi menampilkan APR. Itu hanya bagian Anda kalau keadaan hari ini berlangsung setahun penuh. APR turun saat titipan bertambah, dan jaringan membayar KISI baru 10% lebih sedikit setiap tahun.
 
 ## Menarik: menunggu 7 hari

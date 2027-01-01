@@ -13,6 +13,8 @@ Validators are the computers that accept the blocks. The more KISI stand behind 
 
 Rewards are paid every hour and added to your stake. Each validator keeps a part, its **commission**, between 0 and 50 percent. It is fixed when the validator registers and never changes.
 
+From the next update of the network's rules on, KISI that you add start to earn with the next hour, not in the one that is running.
+
 The app shows an APR. It is only what your part would be if today went on for a whole year. It falls as more is delegated, and the network pays 10% less new KISI every year.
 
 ## Take it back: 7 days of waiting

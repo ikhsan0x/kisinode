@@ -34,6 +34,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - The browser worker reports to the page only from its timer. Reporting for every message made catching up three times slower.
 - `contracts/build` is committed, because the website and tests use it. After changing `contracts/src`, run `bun run build` there.
 - `contracts/src/kit` is compiled with Solidity 0.9.0, everything else with 0.8.39, because the network has installed the code of that compiler. After changing the kit, run `core/tests/kit.rs`, then `bun mutate.ts` in `contracts`, which breaks every line on purpose.
+- `contracts/src/first` holds the code that KIP-20 replaces. Nodes need it for older blocks, so it must never change, and the code after it goes on with the same storage: only ever add variables at the end.
+- The rules of KIP-20 are tested by running the old tests again (`core/tests/revised.rs`, `chain/tests/network_revised.rs`). A test that differs asks `is_revised()`.
 - A method of `node/src/rpc` that writes must not run inside `read`, which catches panics.
 - Unit tests of `web/` can import modules with runes: `web/scripts/test-setup.ts` compiles them, and `web/scripts/fake-node.ts` stands in for the node. Logic about amounts, keys, names and requests of websites needs a test there.
 - Texts of the web app live in `web/src/lib/i18n/`, in English and Indonesian. Change both. English is the default. Texts that only `/desktop` needs are in `web/src/lib/desktop/texts/`.

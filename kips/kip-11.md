@@ -17,6 +17,8 @@ KIP-4 gives every block a random number, and advises to use the one of the next 
 
 It is also hard to use correctly: somebody has to send a second transaction, and to do so within 256 blocks.
 
+[KIP-20](kip-20.md) replaces the code of this contract, once its upgrade has started. From then on, what is decided never ends without an answer.
+
 ## Rules
 
 The contract is at `0x4b49534900000000000000000000000000000003`, with the source in `contracts/src/KisiVrf.sol`.

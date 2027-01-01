@@ -103,6 +103,8 @@ This proof needs two things, and the code guards both:
 - The length of a slot cannot change, because all times are calculated from it.
 - An upgrade can also replace the list of validators, until the first election by stake. The new list applies from the block whose **parent** is in the slot of the upgrade or later.
 
+The simulations of `chain/tests/network.rs` run a second time with the rules of [KIP-20](../kips/kip-20.md), in `chain/tests/network_revised.rs`. One of them passes the slot of that upgrade with a validator that still has the old program.
+
 An example of the list:
 
 ```json

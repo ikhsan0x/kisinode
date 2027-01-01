@@ -15,6 +15,8 @@ An address can have a name such as `budi.kisi`. Names are rented for 1 to 10 yea
 
 An address has 37 characters. People compare the first and the last few, and thieves make addresses that look the same there.
 
+[KIP-20](kip-20.md) replaces the code of this contract, once its upgrade has started, and adds a waiting time of 60 seconds between the two steps.
+
 ## Rules
 
 The contract is at `0x4b49534900000000000000000000000000000005`, with the source in `contracts/src/KisiNames.sol`. The upgrade writes the address of the community pool into its slot 0.

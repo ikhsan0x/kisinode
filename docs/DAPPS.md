@@ -176,7 +176,8 @@ const needed = (await gas(dice)) - (await gas('0x0000000000000000000000000000000
 ```
 
 - You pay for the whole limit, `(limit + 800,000 + 1,000 per number) × base fee`, so do not set it far higher than needed.
-- Without an answer after 255 blocks, the request ends, and the price waits for whoever has asked, at `VRF.claim`.
+- If no block has decided after 255 blocks, the request ends, and the price waits for whoever has asked, at `VRF.claim`. From the upgrade with [KIP-20](../kips/kip-20.md) on, this is the only way to end without an answer: what is decided is delivered, even if the queue is long.
+- From that upgrade on, at most 64 requests of one contract can wait at the same time. One more fails with `TooManyRequests()`. `VRF.waitingOf(address(this))` tells how many there are.
 - **What a validator can still do:** the one that shows the last secret sees the result first. It can leave its turn to the next one, and lose the fees of its block. So it can sometimes choose between two results, but never pick one. Do not use it where that is worth more than the fees.
 
 ### With the number of a later block
@@ -192,6 +193,7 @@ uint256 number = KisiRandom.read(decidedBy, round);     // in a later transactio
 
 - **There are only blocks when there are transactions.** If nobody sends anything, the deciding block does not come. The [first lottery](../contracts/src/Lottery.sol) lets `finish()` do nothing if it is too early, so that a second click is enough.
 - Numbers are kept for 256 blocks. Afterwards, let another block decide.
+- From the upgrade with [KIP-20](../kips/kip-20.md) on, `KisiRandom.isNew(height)` tells whether the builder of a block has shown a secret. The number of any other block follows from the one before, so let a later block decide.
 - **Validators know more than others.** The one that builds the deciding block can give up its turn if it does not like the number. If it builds the block before as well, it knows the number while bets are still open. Do not use this if a validator could win something that is worth it. See [KIP-4](../kips/kip-4.md#what-it-is-good-for-and-what-not).
 
 ## Scheduled calls
@@ -309,7 +311,7 @@ contract Tip {
 }
 ```
 
-Registering takes two transactions in two blocks, so that nobody can take the name while yours waits. Without a session, that is two clicks:
+Registering takes two transactions in two blocks, so that nobody can take the name while yours waits. From the upgrade with [KIP-20](../kips/kip-20.md) on, the second one only works 60 seconds after the block of the first. Without a session, that is two clicks:
 
 ```ts
 import { addresses, namesAbi, nameWord } from './contracts.js';
@@ -319,7 +321,10 @@ const word = nameWord('budi');
 const secret = toHex(crypto.getRandomValues(new Uint8Array(32)));   // keep it until the second step
 const commitment = await reader.readContract({ ...names, functionName: 'commitmentOf', args: [word, account, secret] });
 const hash = await wallet.writeContract({ ...names, account, functionName: 'commit', args: [commitment] });
-await reader.waitForTransactionReceipt({ hash });
+const { blockNumber } = await reader.waitForTransactionReceipt({ hash });
+const { timestamp } = await reader.getBlock({ blockNumber });
+// One slot more, because the time of a block is when its slot starts
+await new Promise((done) => setTimeout(done, (Number(timestamp) + 66) * 1_000 - Date.now()));
 
 const value = await reader.readContract({ ...names, functionName: 'price', args: [word, 1] });
 await wallet.writeContract({ ...names, account, functionName: 'register', args: [word, account, 1, secret], value });
@@ -402,6 +407,6 @@ networks: {
 }
 ```
 
-The copy runs in their own EVM. It uses the gas prices of Ethereum, does not know the functions `0x4b01` to `0x4b03`, and makes none of the calls that blocks make by themselves. Neither of them can deploy to the real network, because they sign with ECDSA. Use the wallet or `kisinode contract deploy`.
+The copy runs in their own EVM. It uses the gas prices of Ethereum, does not know the functions `0x4b01` to `0x4b04`, and makes none of the calls that blocks make by themselves. Neither of them can deploy to the real network, because they sign with ECDSA. Use the wallet or `kisinode contract deploy`.
 
 Free coins for the public network come from the [faucet](https://faucet.kevincode.space). What happened to a transaction, with all inner calls, is on [KisiScan](https://kisiscan.kevincode.space).

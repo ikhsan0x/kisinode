@@ -165,7 +165,13 @@ They exist on the public network since block 498 (December 29, 2026), and on oth
 | `0x4b49534900000000000000000000000000000005` | Names that end in `.kisi`, `KisiNames` ([KIP-14](../kips/kip-14.md)) |
 | `0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed` | CreateX, as on Ethereum ([KIP-13](../kips/kip-13.md)) |
 
-Registering a name takes two steps that only have to be one block apart. So whoever builds blocks could hold a registration back and take the name. A later version with a waiting time between the steps would prevent that ([KIP-14](../kips/kip-14.md#security)).
+### Stricter rules
+
+[KIP-20](../kips/kip-20.md) is an upgrade that has no date yet (`"revised": true`). It puts new code at the addresses of `KisiVrf` and `KisiNames`. All names, requests and balances stay.
+
+- **Names:** the two steps of a registration have to be 60 seconds apart. Today, one block is enough, so whoever builds blocks could hold a registration back and take the name.
+- **Random numbers on request:** what is decided is always delivered, and at most 64 requests of one contract can wait.
+- **`0x4b04`:** tells which of the last 256 random numbers are new, for 2,100 gas.
 
 How to use them, with Solidity and viem, is in [DAPPS.md](DAPPS.md#random-numbers). The addresses and ABIs for websites are in `contracts.js` of [the library](../sdk/README.md).
 

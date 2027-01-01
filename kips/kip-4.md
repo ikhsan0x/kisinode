@@ -14,6 +14,8 @@ Every block carries a random number that nobody could know when the validators c
 
 `block.prevrandao` is the id of the previous block today, which everybody knows before they send a transaction. So a lottery on Kisinode can be cheated by anybody. The usual solution, RANDAO with BLS signatures, breaks with a quantum computer.
 
+[KIP-20](kip-20.md) changes rules 4 and 8 for blocks without a link, once its upgrade has started.
+
 ## Rules
 
 1. **Links.** A validator makes a secret and hashes it 1,024 times: `next = T("KISI-v1/random-link", link)`. `T(tag, …)` is `SHA3-256(SHA3-256(tag) ‖ …)`.
