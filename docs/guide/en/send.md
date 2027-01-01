@@ -15,7 +15,7 @@ The address is only for KISI on this test network. Other coins sent to it are lo
 1. Choose **Send**.
 2. In **To**, paste an address, type a [name](names.md) such as `budi.kisi`, or pick a contact.
 3. Type the amount and choose **Review**.
-4. Compare the first and last 4 characters of the address with the address of the receiver.
+4. Compare the whole address with that of the receiver, also in the middle. Somebody else can make an address that only begins and ends the same. So never copy one from your history, where strangers can appear too.
 5. Choose **Send now** and confirm with your password or passkey.
 
 A transfer is usually recorded within 2 to 10 seconds. **It cannot be undone**, by nobody. The network fee is shown before you send.

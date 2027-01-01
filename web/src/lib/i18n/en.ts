@@ -139,7 +139,7 @@ export const en: Messages = {
 		review: 'Review',
 		sendTo: (name) => `Send to ${name}`,
 		change: 'Change',
-		compare: 'Compare the first and last 4 characters with the address of the receiver.',
+		compare: 'Compare the whole address with that of the receiver, also in the middle. Others can make one that only begins and ends the same.',
 		total: 'Total',
 		remaining: 'Balance after',
 		confirm: 'Send now',

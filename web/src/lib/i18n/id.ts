@@ -136,7 +136,7 @@ export const id = {
 		review: 'Tinjau',
 		sendTo: (name: string) => `Kirim ke ${name}`,
 		change: 'Ubah',
-		compare: 'Cocokkan 4 huruf pertama dan terakhir dengan alamat penerima.',
+		compare: 'Cocokkan seluruh alamat dengan alamat penerima, juga bagian tengahnya. Orang lain bisa membuat alamat yang awal dan akhirnya sama.',
 		total: 'Total',
 		remaining: 'Sisa saldo',
 		confirm: 'Kirim sekarang',

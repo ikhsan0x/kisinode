@@ -15,7 +15,7 @@ Alamat ini hanya untuk KISI di jaringan uji. Koin lain yang dikirim ke sana akan
 1. Pilih **Kirim**.
 2. Di **Ke**, tempel alamat, ketik [nama](names.md) seperti `budi.kisi`, atau pilih dari kontak.
 3. Ketik jumlahnya, lalu pilih **Tinjau**.
-4. Cocokkan 4 huruf pertama dan terakhir dengan alamat penerima.
+4. Cocokkan seluruh alamat dengan alamat penerima, juga bagian tengahnya. Orang lain bisa membuat alamat yang awal dan akhirnya sama. Karena itu, jangan pernah menyalin alamat dari riwayat, tempat orang asing juga bisa muncul.
 5. Pilih **Kirim sekarang**, lalu konfirmasi dengan password atau passkey.
 
 Kiriman biasanya tercatat dalam 2 sampai 10 detik. **Kiriman tidak bisa dibatalkan** oleh siapa pun. Biaya jaringan ditampilkan sebelum Anda mengirim.
