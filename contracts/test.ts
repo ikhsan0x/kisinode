@@ -13,6 +13,7 @@ import {
 	concatHex,
 	createPublicClient,
 	defineChain,
+	domainSeparator,
 	encodeDeployData,
 	encodeFunctionData,
 	erc20Abi,
@@ -281,11 +282,52 @@ try {
 	console.log('viem and ethers can use the node');
 	await guide(viem, api, alice, token);
 	console.log('the examples of docs/DAPPS.md work');
+	await kit(viem, api, alice);
+	console.log('tools understand tokens, shared wallets and proofs');
 } finally {
 	node.kill('SIGKILL');
 	rmSync(dir, { recursive: true });
 }
 process.exit(0);
+
+/** The contracts of `src/kit` with the tools of others. What they do is in core/tests/kit.rs. */
+async function kit(viem: ReturnType<typeof createPublicClient>, api: string[], alice: Address) {
+	const build = (name: string) => join(import.meta.dir, `build/${name}.json`);
+	const abiOf = (name: string) => JSON.parse(readFileSync(build(name), 'utf8')).abi as Abi;
+	const deploy = (name: string, ...args: string[]) =>
+		after(run('contract', 'deploy', 'a.kisi', build(name), ...args, ...api), 'Contract:');
+	const tokens = {
+		address: deploy('KisiFactory', deploy('KisiToken'), deploy('KisiCollection')),
+		abi: abiOf('KisiFactory')
+	};
+	const salt = toHex(1, { size: 32 });
+	const other = getAddress(`0x${'b1'.repeat(20)}`);
+	const config = { name: 'Kopi', symbol: 'KOPI', decimals: 2, supply: 5n, cap: 9n, owner: alice };
+	const create = { ...tokens, account: alice, functionName: 'createToken' };
+	const { result } = await viem.simulateContract({ ...create, args: [config, salt] });
+	same(result, await viem.readContract({ ...tokens, functionName: 'tokenAddress', args: [alice, salt] }));
+
+	const wallets = { address: deploy('SharedWalletFactory', deploy('SharedWallet')), abi: abiOf('SharedWalletFactory') };
+	const args = [[alice, other], 2, salt];
+	const wallet = (await viem.readContract({ ...wallets, functionName: 'walletAddress', args })) as Address;
+	run('contract', 'call', 'a.kisi', wallets.address, 'createWallet(address[],uint8,bytes32)', `[${alice},${other}]`, '2', salt, ...api);
+	same(await viem.readContract({ ...wallets, functionName: 'isWallet', args: [wallet] }), true);
+	const shared = { address: wallet, abi: abiOf('SharedWallet') };
+	same(await viem.readContract({ ...shared, functionName: 'owners' }), args[0]);
+	// What a wallet shows before somebody signs
+	const { domain } = await viem.getEip712Domain({ address: wallet });
+	const expected = { name: 'Kisi Shared Wallet', version: '1', chainId: 5474, verifyingContract: wallet };
+	same({ ...expected, ...domain }, { ...domain, ...expected });
+	same(await viem.readContract({ ...shared, functionName: 'DOMAIN_SEPARATOR' }), domainSeparator({ domain: expected }));
+	await rejects(viem.simulateContract({ ...shared, account: getAddress(`0x${'b2'.repeat(20)}`), functionName: 'approve', args: [1n] }), /NotAnOwner/);
+
+	const proofs = { address: deploy('KisiProofs'), abi: abiOf('KisiProofs') };
+	const proof = [salt, alice, salt];
+	run('contract', 'call', 'a.kisi', proofs.address, 'issue(bytes32,address,bytes32,uint40,string)', ...proof, '0', 'Lulus', ...api);
+	same(await viem.readContract({ ...proofs, functionName: 'isValid', args: [alice, ...proof] }), true);
+	const [issued] = await viem.getContractEvents({ ...proofs, eventName: 'Issued', fromBlock: 0n });
+	same((issued as any).args.note, 'Lulus');
+}
 
 /** The Solidity examples of the guide, compiled exactly as they are written there. */
 function examples() {

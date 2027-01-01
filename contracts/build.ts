@@ -2,9 +2,10 @@
  * Compiles the contracts in `src` into `build`, which is committed. With `--check`,
  * only tells whether both still belong together.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import solc from 'solc';
+import newSolc from 'solc-0.9';
 import { keccak256 } from 'viem';
 
 const root = import.meta.dir;
@@ -32,40 +33,57 @@ const builtIn = {
 	MultiSend: system('multi_send'),
 	WrappedKisi: system('wrapped_kisi')
 };
+/** Newer contracts, with a newer compiler. The network has installed the others with the
+ * code of theirs, so that one must stay. */
+const kit = ['KisiCollection', 'KisiFactory', 'KisiProofs', 'KisiToken', 'SharedWallet', 'SharedWalletFactory'];
 const read = (path: string) => readFileSync(path, 'utf8');
 
-const input = {
-	language: 'Solidity',
-	sources: Object.fromEntries(
-		[...names, ...libraries].map((name) => [`${name}.sol`, { content: read(join(root, 'src', `${name}.sol`)) }])
-	),
-	settings: {
-		// The rules that `core/src/evm.rs` applies
-		evmVersion: 'osaka',
-		optimizer: { enabled: true, runs: 200 },
-		// Keep comments and file paths from changing the bytecode
-		metadata: { bytecodeHash: 'none', appendCBOR: false },
-		outputSelection: {
-			'*': {
-				'*': [
-					'abi',
-					'evm.bytecode.object',
-					'evm.deployedBytecode.object',
-					'evm.deployedBytecode.immutableReferences'
-				]
-			}
+/** Compiles these files of `src`. Any warning is a mistake. */
+function compile(compiler: typeof solc, files: string[], settings = {}) {
+	const input = {
+		language: 'Solidity',
+		sources: Object.fromEntries(files.map((file) => [file, { content: read(join(root, 'src', file)) }])),
+		settings: {
+			// The rules that `core/src/evm.rs` applies
+			evmVersion: 'osaka',
+			optimizer: { enabled: true, runs: 200 },
+			// Keep comments and file paths from changing the bytecode
+			metadata: { bytecodeHash: 'none', appendCBOR: false },
+			outputSelection: {
+				'*': {
+					'*': [
+						'abi',
+						'evm.bytecode.object',
+						'evm.deployedBytecode.object',
+						'evm.deployedBytecode.immutableReferences'
+					]
+				}
+			},
+			...settings
 		}
-	}
-};
-const imported = (path: string) => ({ contents: read(join(root, 'node_modules', path)) });
-const output = JSON.parse(solc.compile(JSON.stringify(input), { import: imported }));
-const problems = (output.errors ?? []).filter(
-	// The test contracts use `selfdestruct` and `tstore` on purpose
-	({ errorCode, severity }: { errorCode: string; severity: string }) =>
-		severity === 'error' || !['5159', '2394'].includes(errorCode)
+	};
+	const find = (path: string) => {
+		const own = join(root, 'src', path);
+		return { contents: read(existsSync(own) ? own : join(root, 'node_modules', path)) };
+	};
+	const output = JSON.parse(compiler.compile(JSON.stringify(input), { import: find }));
+	const problems = (output.errors ?? []).filter(
+		// The test contracts use `selfdestruct` and `tstore` on purpose
+		({ errorCode, severity }: { errorCode: string; severity: string }) =>
+			severity === 'error' || !['5159', '2394'].includes(errorCode)
+	);
+	for (const { formattedMessage } of problems) console.error(formattedMessage);
+	if (problems.length > 0) process.exit(1);
+	return output.contracts;
+}
+const output = compile(
+	solc,
+	[...names, ...libraries].map((name) => `${name}.sol`)
 );
-for (const { formattedMessage } of problems) console.error(formattedMessage);
-if (problems.length > 0) process.exit(1);
+const newOutput = compile(
+	newSolc,
+	kit.map((name) => `kit/${name}.sol`)
+);
 
 function keep(path: string, content: string) {
 	if (!process.argv.includes('--check')) writeFileSync(path, content);
@@ -76,7 +94,7 @@ function keep(path: string, content: string) {
 }
 
 for (const name of names) {
-	const { abi, evm } = output.contracts[`${name}.sol`][name];
+	const { abi, evm } = output[`${name}.sol`][name];
 	const json = JSON.stringify({ compiler: solc.version(), abi, bytecode: `0x${evm.bytecode.object}` });
 	keep(join(root, 'build', `${name}.json`), json + '\n');
 	const path = (builtIn as Record<string, string>)[name];
@@ -90,6 +108,13 @@ for (const name of names) {
 		console.log(name, 'installed', evm.deployedBytecode.object.length / 2, 'bytes', keccak256(`0x${evm.deployedBytecode.object}`));
 	}
 	console.log(name, evm.bytecode.object.length / 2, 'bytes');
+}
+
+for (const name of kit) {
+	const { abi, evm } = newOutput[`kit/${name}.sol`][name];
+	const json = JSON.stringify({ compiler: newSolc.version(), abi, bytecode: `0x${evm.bytecode.object}` });
+	keep(join(root, 'build', `${name}.json`), json + '\n');
+	console.log(name, evm.deployedBytecode.object.length / 2, 'bytes');
 }
 
 // CreateX is not compiled here: it is the code that runs on Ethereum, byte for byte

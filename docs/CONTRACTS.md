@@ -169,6 +169,16 @@ Registering a name takes two steps that only have to be one block apart. So whoe
 
 How to use them, with Solidity and viem, is in [DAPPS.md](DAPPS.md#random-numbers). The addresses and ABIs for websites are in `contracts.js` of [the library](../sdk/README.md).
 
+## Ready, but not on the public network yet
+
+In `contracts/src/kit`, compiled with Solidity 0.9.0:
+
+| Contract | For |
+|---|---|
+| `KisiFactory` | Tokens and collections of unique tokens, for about 40% less gas than an own copy, with `permit` for post-quantum signatures ([KIP-16](../kips/kip-16.md)) |
+| `SharedWalletFactory` | Money that only moves if, for example, two of three people agree ([KIP-17](../kips/kip-17.md)) |
+| `KisiProofs` | Certificates, attendance and documents that everybody can check ([KIP-18](../kips/kip-18.md)) |
+
 ## Activating contracts
 
 Contracts are an [upgrade](CONSENSUS.md#rules-that-can-be-updated): `{"slot": 2498, "contracts": true}`. Before that slot, transactions for contracts are refused and `results_root` is zero. Plain transfers do not change at all.

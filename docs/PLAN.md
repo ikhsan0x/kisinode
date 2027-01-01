@@ -393,7 +393,7 @@ Checked in the official registries on December 23, 2026 (UTC). Check again when 
 | `revm` | 43.0.3 |
 | `webrtc` / `tokio-tungstenite` | 0.21.5 / 0.30.0 |
 | `rusqlite` / `axum` | 0.44.0 / 0.8.9 |
-| `solc` / OpenZeppelin | 0.8.39 / 5.6.1 |
+| `solc` / OpenZeppelin | 0.9.0 for `contracts/src/kit`, 0.8.39 for the others / 5.6.1 |
 | `viem` / `ethers` | 2.58.15 / 6.18.0 |
 | `wasm-bindgen` / `uniffi` | 0.2.130 / 0.33.0 |
 | SvelteKit / Svelte / adapter-static | 3.7.0 / 5.63.0 / 4.0.2 |
