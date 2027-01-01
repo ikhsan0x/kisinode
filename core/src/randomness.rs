@@ -24,15 +24,16 @@ pub struct Random {
 
 impl Random {
     /// The number of a block on top of one with `parent`. `parent_id` is only used if
-    /// the builder had nothing to show.
-    pub(crate) fn next(parent: &Self, parent_id: &Hash, height: u64, reveal: Hash) -> Self {
-        let fresh = if reveal == Hash::default() {
-            parent_id
-        } else {
-            &reveal
+    /// the builder had nothing to show, and is `None` from KIP-20 on: whoever built the
+    /// parent could try many contents for it until the number fits.
+    pub(crate) fn next(parent: &Self, parent_id: Option<&Hash>, height: u64, reveal: Hash) -> Self {
+        let height = height.to_le_bytes();
+        let has_link = reveal != Hash::default();
+        let fresh = if has_link { Some(&reveal) } else { parent_id };
+        let mix = match fresh {
+            Some(fresh) => tagged_hash("KISI-v1/random-mix", &[&parent.mix, fresh, &height]),
+            None => tagged_hash("KISI-v1/random-mix-without-link", &[&parent.mix, &height]),
         };
-        let parts: [&[u8]; 3] = [&parent.mix, fresh, &height.to_le_bytes()];
-        let mix = tagged_hash("KISI-v1/random-mix", &parts);
         Self { reveal, mix }
     }
 
@@ -159,7 +160,7 @@ mod tests {
             reveal: [8; 32],
             mix: [1; 32],
         };
-        let mix = |reveal| hex(&Random::next(&parent, &[3; 32], 7, reveal).mix);
+        let mix = |reveal| hex(&Random::next(&parent, Some(&[3; 32]), 7, reveal).mix);
         assert_eq!(
             mix([2; 32]),
             "f8bb077f92185c373b80c20d7af267170733bf29edbf00b543aafb05240fd1b0"
@@ -214,22 +215,25 @@ mod tests {
 
     #[test]
     fn the_mix_depends_on_every_link() {
-        let first = Random::next(&Random::default(), &[1; 32], 1, [5; 32]);
+        let first = Random::next(&Random::default(), Some(&[1; 32]), 1, [5; 32]);
         assert_eq!(
             first,
-            Random::next(&Random::default(), &[9; 32], 1, [5; 32])
+            Random::next(&Random::default(), Some(&[9; 32]), 1, [5; 32])
         );
         assert_ne!(
             first.mix,
-            Random::next(&Random::default(), &[1; 32], 1, [6; 32]).mix
+            Random::next(&Random::default(), Some(&[1; 32]), 1, [6; 32]).mix
         );
-        let second = Random::next(&first, &[1; 32], 2, [7; 32]);
+        let second = Random::next(&first, Some(&[1; 32]), 2, [7; 32]);
         assert_ne!(
             second.mix,
-            Random::next(&Random::default(), &[1; 32], 2, [7; 32]).mix
+            Random::next(&Random::default(), Some(&[1; 32]), 2, [7; 32]).mix
         );
         // Without a link, at least the block before makes a difference
-        let without = Random::next(&first, &[1; 32], 2, [0; 32]);
-        assert_ne!(without.mix, Random::next(&first, &[2; 32], 2, [0; 32]).mix);
+        let without = Random::next(&first, Some(&[1; 32]), 2, [0; 32]);
+        assert_ne!(
+            without.mix,
+            Random::next(&first, Some(&[2; 32]), 2, [0; 32]).mix
+        );
     }
 }

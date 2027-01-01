@@ -283,6 +283,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
     /// Finds the random number, and writes down what contracts can ask for.
     fn start_extended(&mut self, reveal: Reveal) -> Result<(), BlockError> {
         let (parent, parent_id) = (self.parent, self.parent.id());
+        let is_revised = self.spec.revised_at(self.slot);
         let height = parent.height + 1;
         let random = match reveal {
             Reveal::Unknown => Random::guess(&parent.random, &parent_id),
@@ -297,7 +298,8 @@ impl<'a, S: StateStore> Execution<'a, S> {
                 if link != Hash::default() {
                     self.commitments.insert(self.proposer, commitments);
                 }
-                Random::next(&parent.random, &parent_id, height, link)
+                let parent_id = (!is_revised).then_some(&parent_id);
+                Random::next(&parent.random, parent_id, height, link)
             }
         };
         self.random = Some(random);

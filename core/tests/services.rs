@@ -11,7 +11,7 @@ use kisi_core::{
     Action, Address, Amount, CREATEX, ChainSpec, Genesis, GenesisError, KISI_NAMES, KISI_SCHEDULER,
     KISI_VRF, MULTI_SEND, Rules, Step, Transaction, TransactionBody, Upgrade,
     block::{Block, Header},
-    crypto::{Hash, SecretKey},
+    crypto::{Hash, SecretKey, sha3_256},
     evm::{Log, Outcome, Trace, Tracer, keccak},
     ledger::{
         BlockOverride, BlockResult, Ledger, Override, SYSTEM_SENDER, Sandbox, Simulation,
@@ -33,6 +33,8 @@ const POOL: Address = Address::from_bytes([0xcc; 20]);
 /// The upgrade with batches and random numbers, and the one with the services.
 const EXTENDED: u64 = 10;
 const SERVICES: u64 = 20;
+/// The one with KIP-20, in `revised.rs`.
+const REVISED: u64 = 25;
 /// The first block of every test.
 const ACTIVE: u64 = 30;
 const PERIOD: u64 = 1_000;
@@ -41,6 +43,16 @@ const VALIDATORS: [u32; 4] = [0, 1, 2, 3];
 const USER: u32 = 4;
 const USERS: u32 = 36;
 const YEAR_SLOTS: u64 = 365 * 14_400;
+
+/// Whether this file runs as a part of `revised.rs`, with the rules of kips/kip-20.md.
+fn is_revised() -> bool {
+    module_path!().contains("revised")
+}
+
+/// The smallest gas limit that a network can have.
+fn smallest_block() -> u64 {
+    if is_revised() { 45_000_000 } else { 30_000_000 }
+}
 
 fn kisi(text: &str) -> Amount {
     text.parse().unwrap()
@@ -224,6 +236,14 @@ struct Chain {
 }
 
 fn spec(rules_gas: u64, elected: bool) -> Result<ChainSpec, GenesisError> {
+    spec_with(rules_gas, elected, is_revised().then_some(REVISED))
+}
+
+fn spec_with(
+    rules_gas: u64,
+    elected: bool,
+    revised: Option<u64>,
+) -> Result<ChainSpec, GenesisError> {
     let genesis = Genesis {
         chain_id: CHAIN_ID,
         start_time: START,
@@ -244,7 +264,7 @@ fn spec(rules_gas: u64, elected: bool) -> Result<ChainSpec, GenesisError> {
         min_validators: 4,
         faucet: None,
     };
-    let upgrades = vec![
+    let mut upgrades = vec![
         Upgrade {
             slot: 1,
             contracts: true,
@@ -267,6 +287,11 @@ fn spec(rules_gas: u64, elected: bool) -> Result<ChainSpec, GenesisError> {
             ..Upgrade::default()
         },
     ];
+    upgrades.extend(revised.map(|slot| Upgrade {
+        slot,
+        revised: true,
+        ..Upgrade::default()
+    }));
     ChainSpec::new(genesis, upgrades)
 }
 
@@ -281,7 +306,11 @@ impl Chain {
     }
 
     fn elected_with(silent: Option<u32>) -> Self {
-        let mut chain = Self::start(60_000_000, true);
+        Self::elected_on(spec(60_000_000, true).unwrap(), silent)
+    }
+
+    fn elected_on(spec: ChainSpec, silent: Option<u32>) -> Self {
+        let mut chain = Self::start_on(spec, true);
         chain.silent = silent;
         let mut targets = VALIDATORS.map(|i| (address(i), kisi("10000"))).to_vec();
         targets.sort();
@@ -294,7 +323,10 @@ impl Chain {
     }
 
     fn start(rules_gas: u64, elected: bool) -> Self {
-        let spec = spec(rules_gas, elected).unwrap();
+        Self::start_on(spec(rules_gas, elected).unwrap(), elected)
+    }
+
+    fn start_on(spec: ChainSpec, elected: bool) -> Self {
         let mut store = MemoryStore::default();
         let (tip, update) = genesis_block(&spec, &store).unwrap();
         store.write(update);
@@ -424,7 +456,8 @@ impl Chain {
         }
         // Appointed validators can check in once somebody has delegated to them
         let first = self.ledger().validator(address(0)).unwrap();
-        if first.is_none_or(|validator| validator.stake.money == Amount::ZERO) {
+        let new = self.ledger().newcomers(address(0)).unwrap();
+        if first.is_none_or(|first| first.stake.money == Amount::ZERO) && new.shares == 0 {
             return vec![];
         }
         self.checked_in = period;
@@ -478,6 +511,13 @@ impl Chain {
         self.add_in(self.tip.slot + 1, txs)
     }
 
+    /// From KIP-20 on, a name has to wait between its two steps.
+    fn wait_a_minute(&mut self) {
+        if is_revised() {
+            self.add_in(self.tip.slot + 9, vec![]);
+        }
+    }
+
     /// A block whose builder is this validator.
     fn add_by(&mut self, builder: u32, txs: Vec<Transaction>) -> (Block, BlockResult) {
         let slot = (self.tip.slot + 1..)
@@ -497,7 +537,14 @@ impl Chain {
             .filter_map(|i| ledger.validator(address(*i)).unwrap())
             .map(|validator| validator.stake.money.units())
             .sum();
-        assert_eq!(balances + stakes, self.supply + overview.emitted.units());
+        let waiting: u128 = VALIDATORS
+            .iter()
+            .map(|i| ledger.newcomers(address(*i)).unwrap().money.units())
+            .sum();
+        assert_eq!(
+            balances + stakes + waiting,
+            self.supply + overview.emitted.units()
+        );
     }
 
     fn send(&mut self, sender: u32, action: Action) -> Outcome {
@@ -687,9 +734,10 @@ fn paid_to(result: &BlockResult, contract: Address) -> u128 {
 
 #[test]
 fn the_upgrade_needs_the_earlier_ones_and_room_for_the_largest_jobs() {
-    assert!(spec(30_000_000, false).is_ok());
+    let least = smallest_block();
+    assert!(spec(least, false).is_ok());
     assert_eq!(
-        spec(29_999_999, false).err(),
+        spec(least - 1, false).err(),
         Some(GenesisError::InvalidRules)
     );
     let base = spec(60_000_000, false).unwrap();
@@ -702,6 +750,12 @@ fn the_upgrade_needs_the_earlier_ones_and_room_for_the_largest_jobs() {
     assert_eq!(with(vec![services]), Some(GenesisError::InvalidUpgrades));
     // The version counts it, but the header looks as before
     assert_eq!(base.version_at(SERVICES), base.version_at(EXTENDED) + 1);
+    let revised = Upgrade {
+        slot: 5,
+        revised: true,
+        ..Upgrade::default()
+    };
+    assert_eq!(with(vec![revised]), Some(GenesisError::InvalidUpgrades));
     assert_eq!(base.services_from(), Some(SERVICES));
     assert!(!base.services_at(SERVICES - 1) && base.services_at(SERVICES));
 }
@@ -711,6 +765,7 @@ fn the_upgrade_needs_the_earlier_ones_and_room_for_the_largest_jobs() {
 fn older_nodes_recognize_the_upgrade() {
     let spec = spec(60_000_000, false).unwrap();
     let mut without = spec.upgrades().to_vec();
+    without.truncate(3);
     without[2].services = false;
     let without = ChainSpec::new(spec.genesis().clone(), without).unwrap();
     assert_eq!(
@@ -736,6 +791,23 @@ fn older_nodes_recognize_the_upgrade() {
     ] {
         assert_eq!(hex(spec.fingerprint(slot)), expected, "slot {slot}");
     }
+
+    // KIP-20 changes nothing before its slot
+    let old = spec_with(60_000_000, false, None).unwrap();
+    let new = spec_with(60_000_000, false, Some(REVISED)).unwrap();
+    for slot in 0..REVISED {
+        assert_eq!(old.fingerprint(slot), new.fingerprint(slot));
+        assert_eq!(old.version_at(slot), new.version_at(slot));
+    }
+    // And is recognized from then on, also by programs that know it
+    let mut upgrades = new.upgrades().to_vec();
+    upgrades[3].revised = false;
+    let other = ChainSpec::new(new.genesis().clone(), upgrades).unwrap();
+    assert_ne!(other.fingerprint(REVISED), new.fingerprint(REVISED));
+    assert_eq!(
+        hex(new.fingerprint(REVISED)),
+        "ef209ffa94179a41d794538f31162d8b7532b8a9808c4f207e26731083bfca1f"
+    );
 }
 
 #[test]
@@ -800,12 +872,21 @@ fn a_block_with_automatic_calls_never_changes() {
             hex(block.header.state_root),
             hex(automatic_id(&block.header)),
         ],
-        [
-            "af0449f03b73c97e9b40b4dd8205e729210a01954658a1a4eefafe40f97d02a5",
-            "be307911d8dc0a628fc14d4a5104efb28a2b24f99873e248b9648b34595825e2",
-            "48e15a67fe2e3df9a0971b200cca3bc33a5bb741010cf30ef64dee1c87838bb8",
-            "d7fb4e30533542712220fcb5182edec23c3123c5b94d317e7d0fc1093851dd94",
-        ]
+        if is_revised() {
+            [
+                "cdf5ddcd815b8ad91d0a1b6c6aa7fa48c26cc333d73f952d80cba3659b4108f4",
+                "b1a4cf9df4237dbf386fec23c647e794fe3777752e9cdfee52b4692e28c7eac9",
+                "6aeb52f743c93dcd79168e88ea004a9a1686a25138a16c4baa5598fa260944f3",
+                "ae4c01c3f39ae2c3e48f4c62f891a999ee75b0e3b0ecb11e7b59bd751f06e8d6",
+            ]
+        } else {
+            [
+                "af0449f03b73c97e9b40b4dd8205e729210a01954658a1a4eefafe40f97d02a5",
+                "be307911d8dc0a628fc14d4a5104efb28a2b24f99873e248b9648b34595825e2",
+                "48e15a67fe2e3df9a0971b200cca3bc33a5bb741010cf30ef64dee1c87838bb8",
+                "d7fb4e30533542712220fcb5182edec23c3123c5b94d317e7d0fc1093851dd94",
+            ]
+        }
     );
     // Both contracts got the gas that they asked for
     let recorded = automatic.receipt.logs.iter().find(|l| l.topics.is_empty());
@@ -833,6 +914,10 @@ fn a_block_with_other_calls_is_refused() {
     // The same version of the rules, without the services
     let mut upgrades = chain.spec.upgrades().to_vec();
     upgrades[2].services = false;
+    // The number of upgrades is part of the version
+    for upgrade in &mut upgrades {
+        upgrade.revised = false;
+    }
     let cheater = ChainSpec::new(chain.spec.genesis().clone(), upgrades).unwrap();
     let honest = build(&chain.spec);
     let left_out = build(&cheater);
@@ -1336,12 +1421,14 @@ impl Chain {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn random_numbers_never_run_out_of_gas() {
+    // A tenth of the smallest block. It has to be enough for what is written down
+    let least = if is_revised() { 1_700_000 } else { 800_000 };
     // The first block with a request writes three new slots
     let mut chain = Chain::new();
     let price = chain.base_fee() * 8_000_000;
     let ask = chain.invoke(USER, KISI_VRF, price, request(16, 2_500_000, 4));
     chain.add(vec![ask]);
-    chain.never_fails(KISI_VRF, &vrf_run(), 800_000, 6_000_000, 1_999);
+    chain.never_fails(KISI_VRF, &vrf_run(), least, 6_000_000, 1_999);
 
     // Many large and small callbacks that use everything, in all queues
     let burner = chain.deploy(&forwarder(KISI_VRF, BURN));
@@ -1356,7 +1443,7 @@ fn random_numbers_never_run_out_of_gas() {
         chain.add(asks);
     }
     assert!(chain.waiting() > 20);
-    chain.never_fails(KISI_VRF, &vrf_run(), 800_000, 6_100_000, 997);
+    chain.never_fails(KISI_VRF, &vrf_run(), least, 6_100_000, 997);
     while chain.waiting() > 0 {
         chain.add(vec![]);
     }
@@ -1366,7 +1453,7 @@ fn random_numbers_never_run_out_of_gas() {
         .map(|i| chain.invoke(USER + i, burner, price, request(1, 20_000, 2)))
         .collect();
     chain.add(asks);
-    chain.never_fails(KISI_VRF, &vrf_run(), 800_000, 6_000_000, 499);
+    chain.never_fails(KISI_VRF, &vrf_run(), least, 6_000_000, 499);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1446,7 +1533,7 @@ fn scheduled_calls_never_run_out_of_gas() {
 /// runs then, and so does the largest callback.
 #[test]
 fn the_largest_job_fits_into_the_smallest_block() {
-    let mut chain = Chain::start(30_000_000, false);
+    let mut chain = Chain::start(smallest_block(), false);
     let burner = chain.deploy(&forwarder(KISI_SCHEDULER, BURN));
     let asker = chain.deploy(&forwarder(KISI_VRF, BURN));
     let job = Job {
@@ -1739,6 +1826,7 @@ fn names_are_rented_and_pay_the_community_pool() {
     let tx = commit(&chain, "budiman");
     chain.add(vec![tx]);
     let pool = chain.balance(POOL);
+    chain.wait_a_minute();
     let cheap = chain.run_tx(USER, KISI_NAMES, kisi_units("4"), register("budiman", 1));
     assert!(!cheap.receipt.success);
     let fees = |chain: &Chain, gas: u64| u128::from(gas) * chain.tip.base_fee.units() * 30 / 100;
@@ -1772,6 +1860,7 @@ fn names_are_rented_and_pay_the_community_pool() {
     for (who, price) in [("abc", "500"), ("abcd", "100")] {
         let tx = commit(&chain, who);
         chain.add(vec![tx]);
+        chain.wait_a_minute();
         let less = kisi_units(price) - 1;
         assert!(
             !chain
@@ -1783,6 +1872,7 @@ fn names_are_rented_and_pay_the_community_pool() {
     }
     let tx = commit(&chain, "faucet");
     chain.add(vec![tx]);
+    chain.wait_a_minute();
     let stolen = chain.run_tx(USER, KISI_NAMES, kisi_units("5"), register("faucet", 1));
     assert!(!stolen.receipt.success);
     // After its year it leads nowhere, and after 30 more days it is free
@@ -1899,7 +1989,7 @@ fn multisend_pays_all_or_nobody() {
 /// Addresses that are new, or new to a token, cost much more.
 #[test]
 fn multisend_pays_hundreds_in_one_block_of_the_smallest_size() {
-    let mut chain = Chain::start(30_000_000, false);
+    let mut chain = Chain::start(smallest_block(), false);
     let room = 30_000_000 * 3 / 4;
     let address_of = |i: u32| {
         let mut bytes = [0x77; 20];
@@ -2117,12 +2207,16 @@ fn a_random_mix_of_everything_follows_the_rules() {
             let decided_by = number(&log.data[..32]) as u64;
             assert_eq!(Some(decided_by), deciding(&shown, &ran, &asked));
             assert_eq!(log.data[32..64], chain.mixes[&decided_by]);
-            assert!(height >= decided_by && height <= asked.height + 255);
+            assert!(height >= decided_by && decided_by <= asked.height + 255);
+            assert!(is_revised() || height <= asked.height + 255);
             fulfilled += 1;
         }
         for log in logs_of(&result, KISI_VRF, EXPIRED) {
             let asked = requests.remove(&id_of(log)).expect("waits");
             assert!(height > asked.height + 255);
+            // What is decided never ends without an answer
+            let decided = deciding(&shown, &ran, &asked);
+            assert!(!is_revised() || decided.is_none_or(|by| by > asked.height + 255));
             expired += 1;
         }
         let mut before = (0, 0);
@@ -2211,4 +2305,50 @@ fn a_random_mix_of_everything_follows_the_rules() {
     }
     println!("{fulfilled} answered, {expired} expired, {runs} calls, {pauses} paused");
     assert!(fulfilled > 100 && expired > 0 && runs > 100 && pauses > 0);
+}
+
+// What kips/kip-20.md changes. Where the old rules say something else, it is tested too.
+
+/// The next number, calculated a second time from the text of the rule.
+fn number_without_link(parent: &Header) -> Hash {
+    let tag = sha3_256(&[b"KISI-v1/random-mix-without-link"]);
+    let height = parent.height + 1;
+    sha3_256(&[&tag, &parent.random.mix, &height.to_le_bytes()])
+}
+
+#[test]
+fn nobody_chooses_the_number_of_a_block_without_a_link() {
+    if !is_revised() {
+        return;
+    }
+    let chain = Chain::elected_with(Some(1));
+    let first = (chain.tip.slot + 1..)
+        .find(|slot| chain.proposer(*slot) != 1 && chain.proposer(*slot + 1) == 1)
+        .unwrap();
+    let mut ids = BTreeSet::new();
+    let mut numbers = BTreeSet::new();
+    for version in 1..20 {
+        let tx = chain.pay(USER, POOL, &format!("0.{version:04}"));
+        let (spec, link) = (&chain.spec, chain.link(first));
+        let new = build_block_with(spec, &chain.tip, &chain.store, first, link, vec![tx]);
+        let new = new.unwrap();
+        let mut store = chain.store.clone();
+        store.write(new.result.update);
+        let header = new.block.header;
+        ids.insert(header.id());
+        let next = build_block_with(spec, &header, &store, first + 1, None, vec![]).unwrap();
+        assert_eq!(next.block.header.random.mix, number_without_link(&header));
+        numbers.insert(next.block.header.random.mix);
+    }
+    assert_eq!((ids.len(), numbers.len()), (19, 1));
+}
+
+impl Chain {
+    /// How many requests this queue has had so far.
+    fn newest_request(&self, validators: u8) -> u128 {
+        let mut key = word(validators.into()).to_vec();
+        key.extend(word(4));
+        let queue = self.ledger().storage(KISI_VRF, keccak(&key)).unwrap();
+        u64::from_be_bytes(queue[16..24].try_into().unwrap()).into()
+    }
 }
