@@ -2,7 +2,7 @@
 	import { createTokenPath } from '#lib/kit/paths.ts';
 	/** What the wallet holds: KISI and tokens. */
 	import { app } from '#lib/app.svelte.ts';
-	import { formatAmount, fromUnits } from '#lib/format.ts';
+	import { formatAmount, fromUnits, shortAddress, symbolOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
@@ -48,7 +48,8 @@
 					<tr>
 						<th scope="row" class="token">
 							<a href="{here('/address')}?a={address}">{name}</a>
-							<span class="muted">{symbol}</span>
+							<span class="muted">{symbolOf({ symbol, address })}</span><br />
+							<span class="small muted">{t().history.token(shortAddress(address))}</span>
 						</th>
 						<td class="right">{shown(fromUnits(BigInt(units), decimals))}</td>
 						<td class="right">

@@ -1,10 +1,14 @@
-use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+};
 
 use anyhow::Context;
 use js_sys::{Array, Uint8Array};
 use kisi_chain::{
     ChainView, Checkpoint, Device, Duty, Fault, Fee, Node, OwnCalls, OwnTransaction, PoolError,
-    Position, RecentStore, Storage, SubmitError, Token, TokenTransfer, Witness,
+    Position, RecentStore, Storage, SubmitError, TOKEN_GAS, Token, TokenTransfer, Witness,
     explorer::{BlockSummary, Explorer, dispersal, gas_price, kind, paid_fee, receiver, signers},
     genesis_file, hex, hex_address, revert_reason, sign, suggested_fee, transfer_gas,
     trusted_slots, unhex, unhex_vec,
@@ -45,6 +49,10 @@ const MAX_TARGET_BYTES: u64 = (MAX_ENTRIES * (Address::LEN + 16)) as u64;
 
 /// Tokens to show at most, since anybody can send some to anybody.
 const MAX_TOKENS: usize = 30;
+/// Gas for everything that one call of this node may read from tokens. Strangers can make
+/// it meet as many of them as they like, and it has to go on with its work in between.
+/// Enough for more than a hundred honest ones.
+const READ_BUDGET: u64 = 12_000_000;
 
 /// How many key changes to try when looking for the current key of an account.
 const MAX_ROTATIONS: u32 = 32;
@@ -65,6 +73,10 @@ pub struct WebNode {
     slots: Option<(SlotsInput, String)>,
     /// Descriptions of tokens, which never change. `None` if it is not a token.
     tokens: RefCell<BTreeMap<Address, Option<Token>>>,
+    /// What is left of [`READ_BUDGET`].
+    budget: Cell<u64>,
+    /// Whether it was too small to describe all tokens since the history was last asked for.
+    is_partial: Cell<bool>,
     /// Why it is no longer a validator, if it was one since the page was loaded.
     ended: Option<Ended>,
     /// Height of the block whose state it has started from, or zero.
@@ -541,6 +553,8 @@ impl WebNode {
             address,
             slots: None,
             tokens: RefCell::default(),
+            budget: Cell::new(READ_BUDGET),
+            is_partial: Cell::new(false),
             ended: None,
             base,
             session_keys: None,
@@ -782,36 +796,39 @@ impl WebNode {
         json(&Answer::of(&self.node.simulate(&call).map_err(call_error)?))
     }
 
-    /// Balances of the user in all tokens that have ever paid to or from them, the
-    /// newest first.
+    /// Balances of the user in the tokens that have paid to or from them. Those that the
+    /// user has used come first, and then the newest, since strangers can add many others.
     pub fn tokens(&self) -> Result<String, JsError> {
-        let own = self
-            .node
-            .store()
-            .own_transactions()
-            .map_err(storage_error)?;
-        let calls = self.node.store().own_calls().map_err(storage_error)?;
-        let logs = own.iter().filter_map(|own| own.outcome.as_ref());
-        let logs = logs.flat_map(|outcome| &outcome.receipt.logs);
+        self.budget.set(READ_BUDGET);
+        let store = self.node.store();
+        let own = store.own_transactions().map_err(storage_error)?;
+        let calls = store.own_calls().map_err(storage_error)?;
+        let logs_of = |signed: bool| {
+            let own = own.iter();
+            let own = own.filter(move |own| (own.body.sender == self.address) == signed);
+            let outcomes = own.filter_map(|own| own.outcome.as_ref());
+            outcomes.flat_map(|outcome| &outcome.receipt.logs)
+        };
+        let logs = logs_of(true).chain(logs_of(false));
         let logs = logs.chain(calls.iter().flat_map(|calls| &calls.logs));
-        let mut seen = Vec::new();
-        for transfer in logs.filter_map(TokenTransfer::read) {
-            if !seen.contains(&transfer.token) {
-                seen.push(transfer.token);
-            }
-        }
+        let mut seen = BTreeSet::new();
         let mut balances = Vec::new();
-        for address in seen.into_iter().take(MAX_TOKENS) {
-            let units = self.node.token_balance(address, self.address);
-            let units = units
-                .map_err(storage_error)?
-                .filter(|units| *units != [0; 32]);
-            if let (Some(token), Some(units)) = (self.token(address)?, units) {
-                let units = units_text(&units);
-                balances.push(TokenBalance { token, units });
+        for transfer in logs.filter_map(TokenTransfer::read) {
+            if balances.len() >= MAX_TOKENS || self.budget.get() < TOKEN_GAS {
+                break;
+            }
+            if seen.insert(transfer.token) {
+                balances.extend(self.balance_in(transfer.token, false)?);
             }
         }
         json(&balances)
+    }
+
+    /// The balance of the user in this token, even if it is not in [`WebNode::tokens`].
+    /// `null` if there is no such token.
+    pub fn token_balance(&self, address: &str) -> Result<String, JsError> {
+        self.budget.set(READ_BUDGET);
+        json(&self.balance_in(wallet::parse_address(address)?, true)?)
     }
 
     pub fn status(&self) -> Result<String, JsError> {
@@ -936,6 +953,7 @@ impl WebNode {
         address: Option<String>,
         limit: usize,
     ) -> Result<String, JsError> {
+        self.budget.set(READ_BUDGET);
         let address = address.map(|text| wallet::parse_address(&text));
         let address = address.transpose()?;
         self.explorer.update(&self.node).map_err(storage_error)?;
@@ -1011,6 +1029,7 @@ impl WebNode {
 
     /// `null` if the block is unknown or no longer on this device.
     pub fn block(&self, height: f64) -> Result<String, JsError> {
+        self.budget.set(READ_BUDGET);
         let block = self.node.store().block(height as u64);
         let Some(block) = block.map_err(storage_error)? else {
             return json(&None::<BlockDetails>);
@@ -1063,8 +1082,16 @@ impl WebNode {
         })
     }
 
+    /// Whether the last history lacks tokens that it had no time to read. The next one will
+    /// have more of them.
+    pub fn is_history_partial(&self) -> bool {
+        self.is_partial.get()
+    }
+
     /// Transactions of the user, newest first. Waiting ones come at the top.
     pub fn history(&self) -> Result<String, JsError> {
+        self.budget.set(READ_BUDGET);
+        self.is_partial.set(false);
         let node = &self.node;
         let kept = node.store().kept_waiting().map_err(storage_error)?;
         let waiting = kept.iter().rev().map(|tx| &tx.body);
@@ -1089,6 +1116,7 @@ impl WebNode {
     /// A transaction in a block that is still on this device, or one of the
     /// user. `null` if there is none.
     pub fn transaction(&self, id: &str) -> Result<String, JsError> {
+        self.budget.set(READ_BUDGET);
         let Some(id) = unhex::<32>(id) else {
             return json(&None::<TransactionDetails>);
         };
@@ -1096,6 +1124,7 @@ impl WebNode {
     }
 
     pub fn account(&self, address: &str) -> Result<String, JsError> {
+        self.budget.set(READ_BUDGET);
         let address = wallet::parse_address(address)?;
         let account = self.node.account(address).map_err(storage_error)?;
         let genesis = self.node.genesis();
@@ -1361,13 +1390,20 @@ impl WebNode {
             .collect()
     }
 
-    /// The description of a token, which takes a while to read.
+    /// The description of a token, which takes a while to read. Also `None` if the budget
+    /// for that is used up.
     fn token(&self, address: Address) -> Result<Option<TokenView>, JsError> {
         let mut tokens = self.tokens.borrow_mut();
         let token = match tokens.get(&address) {
             Some(token) => token,
             None => {
-                let token = self.node.token(address).map_err(storage_error)?;
+                let left = self.budget.get();
+                if left < TOKEN_GAS {
+                    self.is_partial.set(true);
+                    return Ok(None);
+                }
+                let (token, gas) = self.node.token(address).map_err(storage_error)?;
+                self.budget.set(left.saturating_sub(gas));
                 tokens.entry(address).or_insert(token)
             }
         };
@@ -1376,6 +1412,21 @@ impl WebNode {
             name: token.name.clone(),
             symbol: token.symbol.clone(),
             decimals: token.decimals,
+        }))
+    }
+
+    /// `None` also if the balance is zero and `or_zero` is not set.
+    fn balance_in(&self, address: Address, or_zero: bool) -> Result<Option<TokenBalance>, JsError> {
+        let units = self.node.token_balance(address, self.address);
+        let (units, gas) = units.map_err(storage_error)?;
+        self.budget.set(self.budget.get().saturating_sub(gas));
+        let Some(units) = units.filter(|units| or_zero || *units != [0; 32]) else {
+            return Ok(None);
+        };
+        let token = self.token(address)?;
+        Ok(token.map(|token| TokenBalance {
+            token,
+            units: units_text(&units),
         }))
     }
 

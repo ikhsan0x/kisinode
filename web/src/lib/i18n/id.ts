@@ -402,6 +402,8 @@ export const id = {
 		title: 'Riwayat',
 		in: 'Masuk',
 		out: 'Keluar',
+		unsigned: 'bukan Anda yang menandatangani',
+		token: (address: string) => `token ${address}`,
 		empty: 'Belum ada transaksi.',
 		knownFrom: (day: string) => `Transaksi yang lebih lama tidak ada di perangkat ini. Riwayatnya mulai dari sini: ${day}. Saldo Anda tetap lengkap.`,
 		scheduled: 'Pembayaran terjadwal',

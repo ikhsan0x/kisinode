@@ -165,6 +165,8 @@ function tick(): void {
 let lastState = '';
 let lastHistory = -1;
 let historyAt = 0;
+/** Whether the next history will know more tokens. */
+let isPartial = false;
 
 /** Tells the page what has changed, if anything. */
 function report(node: WebNode, now: number, unix: number): void {
@@ -173,15 +175,16 @@ function report(node: WebNode, now: number, unix: number): void {
 	if (json + slots === lastState) return;
 	const status = JSON.parse(json) as Status;
 	let history: TransactionView[] | undefined;
-	const outdated = status.historyVersion !== lastHistory;
-	const due = !status.syncing || now - historyAt >= HISTORY_MS;
+	const outdated = status.historyVersion !== lastHistory || isPartial;
+	const due = (!status.syncing && !isPartial) || now - historyAt >= HISTORY_MS;
 	if (outdated && due) {
 		history = JSON.parse(node.history()) as TransactionView[];
 		lastHistory = status.historyVersion;
+		isPartial = node.is_history_partial();
 		historyAt = now;
 	}
 	// Otherwise nothing would bring up the history that was left out
-	lastState = outdated && !due ? '' : json + slots;
+	lastState = (outdated && !due) || isPartial ? '' : json + slots;
 	post({ type: 'state', status, slots, history });
 }
 
@@ -366,6 +369,7 @@ const handlers: Handlers = {
 	},
 	read: (to, input) => JSON.parse(running().read(to, plain(input))),
 	tokens: () => JSON.parse(running().tokens()),
+	tokenBalance: (address) => JSON.parse(running().token_balance(address)),
 
 	send: (key, calls) =>
 		sent(running().send(vault(), passwordOf(key), JSON.stringify(calls), random(32))),

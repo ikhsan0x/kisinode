@@ -49,6 +49,7 @@ export const id = {
 		sendToken: (name: string) => `Kirim ${name}`
 	},
 	table: {
+		unsigned: 'Diklaim sebuah token',
 		what: 'Apa',
 		with: 'Dengan',
 		when: 'Kapan',
@@ -74,6 +75,7 @@ export const id = {
 		state: 'Status',
 		block: 'Blok',
 		id: 'ID transaksi',
+		token: 'Kontrak token',
 		done: 'Berhasil'
 	},
 	contacts: {
@@ -136,6 +138,7 @@ export const en: typeof id = {
 		sendToken: (name) => `Send ${name}`
 	},
 	table: {
+		unsigned: 'Claimed by a token',
 		what: 'What',
 		with: 'With',
 		when: 'When',
@@ -161,6 +164,7 @@ export const en: typeof id = {
 		state: 'State',
 		block: 'Block',
 		id: 'Transaction ID',
+		token: 'Token contract',
 		done: 'Done'
 	},
 	contacts: {

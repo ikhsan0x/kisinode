@@ -6,9 +6,7 @@ import { madeToken } from './tokens';
 /** One that the wallet holds, or one that it has none of but may still make more. `null`
  * for all others. */
 export async function tokenOrMade(address: string): Promise<TokenBalance | null> {
-	const held = (await app.call('tokens')).find((token) => token.address === address);
-	if (held) return held;
-	if (!(await madeToken(address).catch(() => null))) return null;
-	const { token } = await app.call('account', address);
-	return token && { ...token, units: '0' };
+	const token = await app.call('tokenBalance', address);
+	if (!token || BigInt(token.units) > 0n) return token;
+	return (await madeToken(address).catch(() => null)) && { ...token, units: '0' };
 }

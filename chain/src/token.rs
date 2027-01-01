@@ -10,7 +10,9 @@ use kisi_core::{
 
 use crate::{Node, Storage, transfer::read_text};
 
-/// Enough for any honest token. A hostile one must not slow down the wallet.
+/// Enough for any honest token. A hostile one must not slow down the wallet. So whoever
+/// asks many of them has to add up what these functions say about the gas that they took.
+pub const TOKEN_GAS: u64 = 3 * READ_GAS;
 const READ_GAS: u64 = 500_000;
 /// Longer texts are cut off, since a contract can claim anything.
 const MAX_NAME: usize = 40;
@@ -66,20 +68,63 @@ pub(crate) fn address_in(word: &Hash) -> Option<Address> {
     is_address.then(|| Address::from_bytes(*address))
 }
 
+/// A text that a stranger has chosen, on one line and at most `max` characters long. Leaves
+/// out characters that nobody sees, or that change the direction in which others are read.
+/// With those, a name could look like another one or hide what stands next to it.
+pub fn printable(text: &str, max: usize) -> String {
+    let visible = text
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible(*c));
+    let short: String = visible.take(max).collect();
+    short.trim().to_owned()
+}
+
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
 impl<S: Storage> Node<S> {
-    /// `None` if there is no token at this address.
-    pub fn token(&self, address: Address) -> Result<Option<Token>> {
+    /// `None` if there is no token at this address. Also tells how much gas that took, at
+    /// most [`TOKEN_GAS`].
+    pub fn token(&self, address: Address) -> Result<(Option<Token>, u64)> {
+        let mut gas = 0;
+        let token = self.read_token(address, &mut gas)?;
+        Ok((token, gas))
+    }
+
+    fn read_token(&self, address: Address, gas: &mut u64) -> Result<Option<Token>> {
         let text = |output: Vec<u8>, max| {
-            let text = read_text(&output)?;
-            let printable = text.chars().filter(|c| !c.is_control());
-            let short: String = printable.take(max).collect();
-            Some(short.trim().to_owned()).filter(|text| !text.is_empty())
+            let text = printable(&read_text(&output)?, max);
+            Some(text).filter(|text| !text.is_empty())
         };
-        let Some(symbol) = self.read(address, "symbol()", None)? else {
+        let Some(symbol) = self.read(address, "symbol()", None, gas)? else {
             return Ok(None);
         };
-        let name = self.read(address, "name()", None)?.unwrap_or_default();
-        let decimals = self.read(address, "decimals()", None)?;
+        let name = self.read(address, "name()", None, gas)?.unwrap_or_default();
+        let decimals = self.read(address, "decimals()", None, gas)?;
         let decimals = decimals.and_then(|output| {
             let (last, zeros) = output.get(..32)?.split_last()?;
             zeros.iter().all(|byte| *byte == 0).then_some(*last)
@@ -94,18 +139,21 @@ impl<S: Storage> Node<S> {
         }))
     }
 
-    /// In units. `None` if the contract does not tell.
-    pub fn token_balance(&self, token: Address, owner: Address) -> Result<Option<Hash>> {
-        let output = self.read(token, "balanceOf(address)", Some(owner))?;
-        Ok(output.and_then(|output| output.get(..32)?.try_into().ok()))
+    /// In units, and how much gas that took. `None` if the contract does not tell.
+    pub fn token_balance(&self, token: Address, owner: Address) -> Result<(Option<Hash>, u64)> {
+        let mut gas = 0;
+        let output = self.read(token, "balanceOf(address)", Some(owner), &mut gas)?;
+        let units = output.and_then(|output| output.get(..32)?.try_into().ok());
+        Ok((units, gas))
     }
 
-    /// What a function returns that takes an address or nothing.
+    /// What a function returns that takes an address or nothing. Adds its gas to `gas`.
     fn read(
         &self,
         to: Address,
         function: &str,
         argument: Option<Address>,
+        gas: &mut u64,
     ) -> Result<Option<Vec<u8>>> {
         let mut input = keccak(function.as_bytes())[..4].to_vec();
         if let Some(address) = argument {
@@ -122,8 +170,11 @@ impl<S: Storage> Node<S> {
             encoded_len: 0,
         };
         match self.simulate(&call) {
-            Ok(outcome) if outcome.receipt.success => Ok(Some(outcome.output)),
-            Ok(_) | Err(CallError::Rejected(_)) => Ok(None),
+            Ok(outcome) => {
+                *gas += outcome.receipt.gas_used;
+                Ok(outcome.receipt.success.then_some(outcome.output))
+            }
+            Err(CallError::Rejected(_)) => Ok(None),
             Err(CallError::Storage(error)) => Err(error),
         }
     }

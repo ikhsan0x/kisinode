@@ -1,6 +1,6 @@
 //! What RPC tells about the calls that blocks make by themselves, see kips/kip-10.md.
 
-use kisi_chain::Storage;
+use kisi_chain::{Storage, TOKEN_GAS};
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, Rules, Step, Transaction,
     TransactionBody, Upgrade,
@@ -667,7 +667,7 @@ fn hostile_tokens_stay_short_and_harmless() {
     let mut read = |code: &[u8]| {
         slot += 1;
         let token = deploy(&mut node, slot, code);
-        (node.token(token).unwrap(), token, node.tip().height)
+        (node.token(token).unwrap().0, token, node.tip().height)
     };
     // The first word of the same answer also counts as the decimals
     let (token, ..) = read(&says(&text(32, 4, b"KOPI")));
@@ -681,6 +681,10 @@ fn hostile_tokens_stay_short_and_harmless() {
         assert_eq!(token.name.len(), 40);
         assert!(!token.name.contains(char::is_control));
     }
+    // Turns the direction around, and takes no room
+    let hidden = "K\u{200b}IS\u{202e}I\u{2066}".as_bytes();
+    let token = read(&says(&text(32, hidden.len() as u64, hidden)));
+    assert_eq!(token.0.unwrap().symbol, "KISI");
     let nothing = [
         says(&[]),
         says(&text(32, 0, b"")),
@@ -697,7 +701,11 @@ fn hostile_tokens_stay_short_and_harmless() {
     for code in nothing {
         assert_eq!(read(&code).0, None, "{code:02x?}");
     }
-    assert_eq!(node.token(Address::from_bytes([9; 20])).unwrap(), None);
+    assert_eq!(node.token(Address::from_bytes([9; 20])).unwrap().0, None);
+    // Whoever reads many of them learns what it has cost
+    let endless = deploy(&mut node, 99, &[0x5b, 0x5f, 0x56]);
+    let (_, gas) = node.token(endless).unwrap();
+    assert!((400_000..=TOKEN_GAS).contains(&gas), "{gas}");
 }
 
 /// What `debug_traceCall` shows of a contract that creates another one and destroys itself.

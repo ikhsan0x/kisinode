@@ -405,6 +405,8 @@ export const en: Messages = {
 		title: 'History',
 		in: 'Received',
 		out: 'Sent',
+		unsigned: 'not signed by you',
+		token: (address) => `token ${address}`,
 		empty: 'No transactions yet.',
 		knownFrom: (day) => `Older transactions are not on this device. Its history starts here: ${day}. Your balance is complete.`,
 		scheduled: 'Scheduled payment',

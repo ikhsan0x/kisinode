@@ -1,6 +1,6 @@
 /** Rows of the own history for tables, and for files. */
 import { functionName } from '#lib/abi.ts';
-import { partyOf, titleOf, tokenIn } from '#lib/activity.ts';
+import { isUnsigned, partyOf, titleOf, tokenIn } from '#lib/activity.ts';
 import { app } from '#lib/app.svelte.ts';
 import { formatAmount, movedBy, movementOf, nameOf, shortAddress } from '#lib/format.ts';
 import { t } from '#lib/i18n/index.svelte.ts';
@@ -29,12 +29,16 @@ export interface Described {
 	party: string | null;
 	/** With a sign, if something came or went. */
 	amount: string;
+	/** Short address of the token, if it was one. Anybody can copy its symbol. */
+	token?: string;
 }
 
 export function describe(tx: TransactionView, address: string): Described {
 	const text = pick(texts).table;
 	const { text: moved, incoming } = movedBy(tx, address);
+	const { token } = movementOf(tx, address);
 	const payment = {
+		token: token && moved && !tx.failed ? shortAddress(token) : undefined,
 		icon: incoming ? ('down' as const) : ('up' as const),
 		what: incoming ? t().history.in : t().history.out,
 		amount: moved && !tx.failed ? `${incoming ? '+' : '−'}${moved}` : ''
@@ -45,6 +49,9 @@ export function describe(tx: TransactionView, address: string): Described {
 	if (tx.dispersed) {
 		if (!incoming) return { ...payment, who: text.people(tx.dispersed.payments.length), party: null };
 		return { ...payment, who: text.from(nameOf(tx.from)), party };
+	}
+	if (isUnsigned(tx, address)) {
+		return { ...payment, what: text.unsigned, who: text.from(nameOf(tx.from)), party };
 	}
 	if (tx.kind === 'transfer' || (tx.kind === 'call' && tokenIn(tx, address)) || (incoming && steps)) {
 		const name = party ? nameOf(party) : '';
@@ -90,7 +97,7 @@ export function rowsOf(transactions: TransactionView[], address: string): string
 	const titles = [text.time, text.what, text.with, text.address, text.amount, text.unit, text.fee];
 	const rows = transactions.map((tx) => {
 		const { what, who, party } = describe(tx, address);
-		const { amount, symbol, incoming } = movementOf(tx, address);
+		const { amount, symbol, incoming, token } = movementOf(tx, address);
 		const isMoved = amount !== null && !tx.failed;
 		return [
 			tx.time === null ? '' : new Date(tx.time * 1000).toISOString(),
@@ -102,10 +109,11 @@ export function rowsOf(transactions: TransactionView[], address: string): string
 			paidFee(tx, address) ?? '',
 			tx.time === null ? t().transaction.pending : tx.failed ? t().transaction.failed : text.done,
 			tx.height === null ? '' : String(tx.height),
-			tx.id
+			tx.id,
+			isMoved ? (token ?? '') : ''
 		];
 	});
-	return [[...titles, text.state, text.block, text.id], ...rows];
+	return [[...titles, text.state, text.block, text.id, text.token], ...rows];
 }
 
 /** Such as `kisinode-kisi7Kdw-9QmR-2026-12-26`. */

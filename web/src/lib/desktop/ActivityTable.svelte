@@ -35,7 +35,7 @@
 		</thead>
 		<tbody>
 			{#each transactions as tx (tx.id)}
-				{const { icon, what, who, party, amount } = $derived(describe(tx, app.address))}
+				{const { icon, what, who, party, amount, token } = $derived(describe(tx, app.address))}
 				{const fee = $derived(paidFee(tx, app.address))}
 				<tr>
 					<th scope="row">
@@ -57,7 +57,7 @@
 							<span title={exact(tx.time)}>{formatAgo(tx.time, app.now)}</span>
 						{/if}
 					</td>
-					<td class="right"><b>{amount || '–'}</b></td>
+					<td class="right"><b>{amount || '–'}</b>{#if token}<br /><span class="small muted time">{t().history.token(token)}</span>{/if}</td>
 					{#if full}<td class="right muted time">{fee ? formatCost(fee) : '–'}</td>{/if}
 				</tr>
 			{/each}

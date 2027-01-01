@@ -1,6 +1,6 @@
 /** Turns values into text and back. Amounts never become JavaScript numbers. */
 import { t } from './i18n/index.svelte';
-import type { TokenBalance, TransactionView } from './node/types';
+import type { TokenBalance, TokenView, TransactionView } from './node/types';
 import { settings } from './settings.svelte';
 import { SYSTEM_NAMES } from './system';
 
@@ -28,9 +28,30 @@ export function tipOf(gasPrice: string, baseFee: string): string | null {
 	return tip < 0n ? null : fromUnits(tip);
 }
 
+/** Signs that look like the letters of KISI, in most fonts. */
+const LOOKALIKES: Record<string, string> = {
+	'1': 'I', '|': 'I', '!': 'I', L: 'I', '5': 'S', $: 'S',
+	К: 'K', І: 'I', Ӏ: 'I', Ѕ: 'S', Κ: 'K', Ι: 'I', Қ: 'K', Ҝ: 'K', Ҡ: 'K', Ꮶ: 'K', Ꮪ: 'S'
+};
+
+/** Whether people could take this name for that of the coin itself. */
+export function looksLikeKisi(text: string): boolean {
+	// Takes accents off, and turns letters of other sizes and styles into ordinary ones
+	const plain = text.normalize('NFKD').toUpperCase();
+	const letters = [...plain].map((sign) => LOOKALIKES[sign] ?? sign);
+	return letters.join('').replace(/[^\p{L}]/gu, '') === 'KISI';
+}
+
+/** How to call a token. It has chosen its symbol itself, so one that calls itself KISI is
+ * shown with its address. */
+export function symbolOf({ symbol, address }: Pick<TokenView, 'symbol' | 'address'>): string {
+	return looksLikeKisi(symbol) ? `${symbol} (token ${shortAddress(address)})` : symbol;
+}
+
 /** Such as `25 KOPI`. */
-export function formatToken({ units, decimals, symbol }: TokenBalance, shown = 4): string {
-	return `${formatAmount(fromUnits(BigInt(units), decimals), shown)} ${symbol}`;
+export function formatToken(token: TokenBalance, shown = 4): string {
+	const { units, decimals } = token;
+	return `${formatAmount(fromUnits(BigInt(units), decimals), shown)} ${symbolOf(token)}`;
 }
 
 /** What a transaction has moved: tokens, or else KISI. */
@@ -39,6 +60,8 @@ export interface Movement {
 	amount: string | null;
 	symbol: string;
 	incoming: boolean;
+	/** The contract of the token, which alone tells it from others with the same symbol. */
+	token?: string;
 }
 
 export function movementOf(tx: TransactionView, address: string): Movement {
@@ -52,7 +75,9 @@ export function movementOf(tx: TransactionView, address: string): Movement {
 		if (mine.length > 0) {
 			const units = mine.reduce((sum, [, amount]) => sum + (token ? BigInt(amount) : toUnits(amount)), 0n);
 			const amount = fromUnits(units, token?.decimals);
-			return { amount, symbol: token?.symbol ?? 'KISI', incoming: !sent };
+			return token
+				? { amount, symbol: symbolOf(token), incoming: !sent, token: token.address }
+				: kisi(amount, !sent);
 		}
 	}
 	const token = tx.tokens.find(({ from, to }) => from === address || to === address);
@@ -64,7 +89,8 @@ export function movementOf(tx: TransactionView, address: string): Movement {
 	}
 	if (token && tx.value === '0') {
 		const amount = fromUnits(BigInt(token.units), token.decimals);
-		return { amount, symbol: token.symbol, incoming: token.from !== address };
+		const incoming = token.from !== address;
+		return { amount, symbol: symbolOf(token), incoming, token: token.address };
 	}
 	const isNothing = tx.kind !== 'transfer' && tx.value === '0';
 	return kisi(isNothing ? null : tx.value, tx.from !== address);

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { app } from '#lib/app.svelte.ts';
-	import { formatAmount, fromUnits, shortAddress } from '#lib/format.ts';
+	import { formatAmount, fromUnits, shortAddress, symbolOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { tokenOrMade } from '#lib/kit/held.ts';
 	import TokenOwner from '#lib/kit/ui/TokenOwner.svelte';
@@ -25,7 +25,7 @@
 			<p class="muted">{t().home.balance}</p>
 			<p class="balance numeric" data-testid="token-balance">
 				{formatAmount(fromUnits(BigInt(token.units), token.decimals), 8)}
-				<small>{token.symbol}</small>
+				<small>{symbolOf(token)}</small>
 			</p>
 			<CopyButton text={address} label={shortAddress(address)} />
 		</section>

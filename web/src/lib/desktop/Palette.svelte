@@ -2,8 +2,9 @@
 	/** Finds pages, people and everything on the chain, without the mouse. */
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { goto } from '$app/navigation';
+	import { nameIn } from '#lib/activity.ts';
 	import { app } from '#lib/app.svelte.ts';
-	import { formatAgo, movedBy, nameOf, shortAddress } from '#lib/format.ts';
+	import { formatAgo, movedBy, shortAddress } from '#lib/format.ts';
 	import * as common from '#lib/kit/texts/common.ts';
 	import { find } from '#lib/search.ts';
 	import { settings } from '#lib/settings.svelte.ts';
@@ -72,11 +73,16 @@
 			act: `${here('/contracts/use')}?a=${address}`
 		})),
 		...app.history.slice(0, 200).map((tx) => {
-			const { text: moved, incoming } = movedBy(tx, app.address);
+			const { text, incoming } = movedBy(tx, app.address);
+			const moved = tx.failed ? '' : text;
 			return {
 				group: words.activity,
-				name: `${incoming ? '+' : '−'}${moved}, ${nameOf((incoming ? tx.from : tx.to) ?? tx.from)}`,
-				note: tx.time === null ? undefined : formatAgo(tx.time, app.now),
+				name: `${moved && `${incoming ? '+' : '−'}${moved}, `}${nameIn(tx, app.address)}`,
+				note: tx.failed
+					? t().transaction.failed
+					: tx.time === null
+						? undefined
+						: formatAgo(tx.time, app.now),
 				icon: incoming ? ('down' as const) : ('up' as const),
 				act: `${here('/transaction')}?id=${tx.id}`
 			};

@@ -2,7 +2,7 @@
 	/** The last look at some payments before they are signed. */
 	import { goto } from '$app/navigation';
 	import { app } from '#lib/app.svelte.ts';
-	import { formatAmount, formatCost, fromUnits, nameOf, toUnits } from '#lib/format.ts';
+	import { formatAmount, formatCost, fromUnits, nameOf, symbolOf, toUnits } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { sumOf, type Asset } from '#lib/many.ts';
 	import { changedSince, rememberPaid } from '#lib/nameService.ts';
@@ -33,7 +33,7 @@
 	let { payees, calls, asset, fee, session, onclose }: Props = $props();
 
 	const text = $derived(pick(texts).send);
-	const symbol = $derived(asset?.symbol ?? 'KISI');
+	const symbol = $derived(asset ? symbolOf(asset) : 'KISI');
 	const sum = $derived(sumOf(payees, asset));
 	const total = $derived(asset ? toUnits(fee) : sum + toUnits(fee));
 	const left = $derived(toUnits(app.status?.available ?? '0') - total);
@@ -63,6 +63,7 @@
 	<p class="small muted">{t().send.compare}</p>
 	<Group>
 		{#if asset}
+			<Fact label={t().token.contract}><AddressText address={asset.address} /></Fact>
 			<Fact label={t().send.total}>{formatAmount(fromUnits(sum, asset.decimals), 18)} {symbol}</Fact>
 			<Fact label={t().send.fee}>{t().send.about(formatCost(fee))}</Fact>
 		{:else}

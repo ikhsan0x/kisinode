@@ -473,6 +473,8 @@ export interface NodeApi {
 	read(to: string, input: string): Answer;
 	/** Tokens of the user, the newest first. */
 	tokens(): TokenBalance[];
+	/** Also of a token that is not among those. `null` if there is none at this address. */
+	tokenBalance(address: string): TokenBalance | null;
 	blocks(before: number, limit: number): BlockView[];
 	block(height: number): BlockDetails | null;
 	transaction(id: string): TransactionDetails | null;

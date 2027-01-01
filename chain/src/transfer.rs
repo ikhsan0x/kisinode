@@ -7,7 +7,7 @@ use kisi_core::{
     wallet::Account,
 };
 
-use crate::{Node, Storage};
+use crate::{Node, Storage, token::printable};
 
 /// Encoded size of the body without the action.
 const BODY_LEN: usize = 76;
@@ -187,12 +187,15 @@ pub fn sign(
     account.sign(body, position.first, randomness)
 }
 
+/// Long enough for any honest reason. A contract can claim anything.
+const MAX_REASON: usize = 300;
+
 /// Why a contract refused a call, if it says so in one of the two ways that are
 /// built into Solidity: `Error(string)` and `Panic(uint256)`.
 pub fn revert_reason(output: &[u8]) -> Option<String> {
     let (selector, data) = output.split_first_chunk::<4>()?;
     match selector {
-        [0x08, 0xc3, 0x79, 0xa0] => read_text(data),
+        [0x08, 0xc3, 0x79, 0xa0] => Some(printable(&read_text(data)?, MAX_REASON)),
         [0x4e, 0x48, 0x7b, 0x71] => Some(format!("Panic(0x{:02x})", read_number(data, 0)?)),
         _ => None,
     }
@@ -297,7 +300,8 @@ mod tests {
         let hostile = [&error[..4], &[0xff; 96]].concat();
         assert_eq!(revert_reason(&hostile), None);
         let hostile = [&error[..4], &word(32), &[0; 24], &[0xff; 8], &text].concat();
-        assert_eq!(revert_reason(&hostile).unwrap().len(), 32);
+        // Without the zeros behind the text
+        assert_eq!(revert_reason(&hostile).as_deref(), Some("mahal"));
         assert_eq!(revert_reason(&[1, 2, 3, 4]), None);
     }
 }

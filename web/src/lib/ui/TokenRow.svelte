@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { formatToken } from '#lib/format.ts';
+	import { formatToken, shortAddress } from '#lib/format.ts';
 	import type { TokenBalance } from '#lib/node/types.ts';
 	import { here } from '#lib/view.ts';
 
@@ -8,7 +8,10 @@
 
 <a href="{here('/token')}?a={token.address}">
 	<span class="letter" aria-hidden="true">{[...token.symbol][0]}</span>
-	<span class="name">{token.name}</span>
+	<span class="name">
+		{token.name}<br />
+		<span class="small muted">{shortAddress(token.address)}</span>
+	</span>
 	<span class="amount numeric">{hidden ? '••••••' : formatToken(token)}</span>
 </a>
 

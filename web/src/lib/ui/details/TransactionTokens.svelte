@@ -11,6 +11,7 @@
 {#each tx.tokens as payment, i (i)}
 	<Payment>
 		<b>{formatToken(payment, 8)}</b>
+		<span class="small muted">{t().history.token('')}<AddressLink address={payment.address} /></span>
 		<span class="muted">
 			{#if isNobody(payment.from)}
 				{t().transaction.minted} <AddressLink address={payment.to} />

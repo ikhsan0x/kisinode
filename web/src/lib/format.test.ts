@@ -6,10 +6,13 @@ import {
 	formatCost,
 	formatUptime,
 	fromUnits,
+	looksLikeKisi,
+	movedBy,
 	movementOf,
 	parseAmount,
 	parsePaymentLink,
 	paymentLink,
+	shortAddress,
 	tipOf,
 	toUnits
 } from './format';
@@ -116,17 +119,27 @@ describe('what a transaction has moved', () => {
 	test('counts only the own part of a payment to many', () => {
 		const payments = [[me, '100'], [third, '300'], [me, '50']];
 		const many = tx({ from: other, dispersed: { token, payments } } as Partial<TransactionView>);
-		expect(movementOf(many, me)).toEqual({ amount: '1.5', symbol: 'KOPI', incoming: true });
-		expect(movementOf(many, other)).toEqual({ amount: '4.5', symbol: 'KOPI', incoming: false });
+		expect(movementOf(many, me)).toEqual({ amount: '1.5', symbol: 'KOPI', incoming: true, token: third });
+		expect(movementOf(many, other)).toEqual({ amount: '4.5', symbol: 'KOPI', incoming: false, token: third });
 		const steps = [me, third, me].map((to, i) => ({ to, value: `${i + 1}`, selector: null, input: '' }));
 		expect(movementOf(tx({ kind: 'batch', from: other, value: '6', steps }), me).amount).toBe('4');
 	});
 
 	test('names tokens instead of no KISI', () => {
-		const tokens = [{ ...token, token: third, from: other, to: me, units: '250' }];
+		const tokens = [{ ...token, from: other, to: me, units: '250' }];
 		const paid = tx({ kind: 'call', from: other, to: third, value: '0', tokens } as Partial<TransactionView>);
-		expect(movementOf(paid, me)).toEqual({ amount: '2.5', symbol: 'KOPI', incoming: true });
+		expect(movementOf(paid, me)).toEqual({ amount: '2.5', symbol: 'KOPI', incoming: true, token: third });
 		expect(movementOf(tx({ kind: 'call', value: '0' }), me).amount).toBeNull();
+	});
+
+	test('never looks like KISI if it is a token', () => {
+		for (const symbol of ['KISI', 'kisi', 'K1SI', 'КІЅІ', 'ＫＩＳＩ', 'KIŚI', 'K.I.S.I', 'Kl$|']) {
+			expect(looksLikeKisi(symbol), symbol).toBe(true);
+			const tokens = [{ ...token, symbol, from: other, to: me, units: '250' }];
+			const paid = tx({ kind: 'call', from: other, to: third, value: '0', tokens } as Partial<TransactionView>);
+			expect(movedBy(paid, me).text).toBe(`2.5 ${symbol} (token ${shortAddress(third)})`);
+		}
+		for (const symbol of ['KOPI', 'KISIX', 'SI', '']) expect(looksLikeKisi(symbol), symbol).toBe(false);
 	});
 
 	test('is what came back from a stake', () => {

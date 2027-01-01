@@ -1,5 +1,5 @@
 /** The state of the app: one node, one wallet, and what the pages show of them. */
-import { nameIn } from './activity';
+import { isNoise, nameIn } from './activity';
 import { loadCheckpoint, loadConfig, type KitAddresses, type NetworkConfig } from './config';
 import { movedBy, nameOf } from './format';
 import { t } from './i18n/index.svelte';
@@ -311,7 +311,8 @@ class App {
 		this.network?.setOnMap(onMap);
 	}
 
-	private replaceHistory(history: TransactionView[]): void {
+	private replaceHistory(all: TransactionView[]): void {
+		const history = all.filter((tx) => !isNoise(tx, this.address));
 		const old = new Map(this.history.map((tx) => [tx.id, tx]));
 		// Nothing is news while the node reads old blocks
 		if (this.history.length > 0 && this.status && !this.status.syncing) {

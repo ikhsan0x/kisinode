@@ -42,7 +42,7 @@ pub use recent::{OwnCalls, OwnTransaction, RecentStore, mentions};
 pub use round::Fault;
 pub use snapshot::{Checkpoint, trusted_slots};
 pub use stakes::{OwnStakes, OwnUnbonding, StakedValidator, Stakes};
-pub use token::{TRANSFER_TOPIC, Token, TokenTransfer};
+pub use token::{TOKEN_GAS, TRANSFER_TOPIC, Token, TokenTransfer, printable};
 pub use transfer::{
     Fee, Position, Witness, revert_reason, sign, suggested_fee, transaction_len, transfer,
     transfer_gas,

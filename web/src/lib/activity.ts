@@ -23,10 +23,28 @@ export function partyOf(tx: TransactionView, address: string): string | null {
 	if (!sent && tx.steps.length > 0) return tx.from;
 	if (tx.kind === 'create') return tx.to;
 	if (tx.kind !== 'transfer' && tx.kind !== 'call') return null;
-	// Whom a token went to or came from is more interesting than its contract
+	// Whom a token went to or came from is more interesting than its contract. But only the
+	// contract says that, so it counts only in what the user has signed. Otherwise the name of
+	// a contact could stand next to a payment that never was
 	const token = tokenIn(tx, address);
+	if (token && tx.from !== address) return tx.from;
 	if (token) return sent ? token.to : token.from;
 	return (sent ? tx.to : tx.from) ?? tx.from;
+}
+
+/** Whether a token says that it has moved away from the user, in a transaction of somebody
+ * else. That can be true after an approval, but any contract can claim it. */
+export function isUnsigned(tx: TransactionView, address: string): boolean {
+	if (tx.kind === 'automatic' || tx.dispersed || tx.from === address) return false;
+	return tx.kind === 'call' && !!tokenIn(tx, address) && !movementOf(tx, address).incoming;
+}
+
+/** Whether somebody else only wants to appear in the list, with a payment of nothing. People
+ * copy addresses from there. */
+export function isNoise(tx: TransactionView, address: string): boolean {
+	if (tx.kind !== 'call' || tx.dispersed || [tx.from, tx.to, tx.sponsor].includes(address)) return false;
+	const own = tx.tokens.filter(({ from, to }) => from === address || to === address);
+	return own.length > 0 && own.every(({ units }) => BigInt(units) === 0n);
 }
 
 /** Name of that person or contract, or else what the transaction did. */

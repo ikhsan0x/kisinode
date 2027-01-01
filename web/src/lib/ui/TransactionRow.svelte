@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { functionName } from '#lib/abi.ts';
-	import { linkOf, nameIn, tokenIn } from '#lib/activity.ts';
+	import { isUnsigned, linkOf, nameIn, tokenIn } from '#lib/activity.ts';
 	import { app } from '#lib/app.svelte.ts';
-	import { formatClock, formatDay, movedBy } from '#lib/format.ts';
+	import { formatClock, formatDay, movedBy, movementOf, shortAddress } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { TransactionView } from '#lib/node/types.ts';
 	import Icon from './Icon.svelte';
@@ -11,6 +11,8 @@
 	let { tx, dated = false }: { tx: TransactionView; dated?: boolean } = $props();
 
 	const moved = $derived(movedBy(tx, app.address));
+	/** Anybody can copy the symbol of a token, but not its address. */
+	const token = $derived(movementOf(tx, app.address).token);
 	const sent = $derived(!moved.incoming);
 	const when = $derived.by(() => {
 		if (tx.time === null) return t().transaction.pending;
@@ -28,11 +30,16 @@
 			{#if tx.failed}<span class="error">· {t().transaction.failed}</span>
 			{:else if tx.kind === 'create' || (tx.kind === 'call' && !tx.dispersed && !tokenIn(tx, app.address))}
 				· {functionName(tx) ?? t().transaction.kinds[tx.kind]}
+			{:else if isUnsigned(tx, app.address)}
+				· {t().history.unsigned}
 			{/if}
 		</span>
 	</span>
 	{#if moved.text && !tx.failed}
-		<span class={['amount', 'numeric', !sent && 'in']}>{sent ? '−' : '+'}{moved.text}</span>
+		<span class="moved">
+			<span class={['amount', 'numeric', !sent && 'in']}>{sent ? '−' : '+'}{moved.text}</span>
+			{#if token}<span class="small muted">{t().history.token(shortAddress(token))}</span>{/if}
+		</span>
 	{/if}
 </a>
 
@@ -72,8 +79,15 @@
 		font-weight: 500;
 	}
 
-	.amount {
+	.moved {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
 		max-width: 50%;
+	}
+
+	.amount {
+		max-width: 100%;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

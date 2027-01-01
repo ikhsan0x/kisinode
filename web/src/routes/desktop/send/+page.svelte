@@ -26,6 +26,7 @@
 		parseAmount,
 		parsePaymentLink,
 		shortAddress,
+		symbolOf,
 		toUnits
 	} from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
@@ -89,7 +90,7 @@
 	/** Address of the token that is paid. KISI if empty. */
 	let chosen = $state('');
 	const asset = $derived(tokens.value?.find(({ address }) => address === chosen));
-	const symbol = $derived(asset?.symbol ?? 'KISI');
+	const symbol = $derived(asset ? symbolOf(asset) : 'KISI');
 	const most = $derived(mostPayees(status));
 
 	const isEmpty = ({ to, typed }: Row) => !to.trim() && !typed;
@@ -300,7 +301,7 @@
 					<select id="asset" class="field" bind:value={chosen}>
 						<option value="">KISI</option>
 						{#each tokens.value as token (token.address)}
-							<option value={token.address}>{token.symbol} · {token.name}</option>
+							<option value={token.address}>{symbolOf(token)} · {token.name} · {shortAddress(token.address)}</option>
 						{/each}
 					</select>
 				</div>
