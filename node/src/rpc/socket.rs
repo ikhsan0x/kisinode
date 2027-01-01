@@ -114,9 +114,13 @@ fn respond(
             subscriptions.retain(|known| params.0[0] != known.id.as_str());
             Ok((subscriptions.len() < before).into())
         }
-        _ => return (answer(server, text, pay), subscriptions),
+        _ => {
+            let reply = answer(server, text, &mut pay);
+            let _ = pay();
+            return (reply, subscriptions);
+        }
     };
-    // The next request pays for this one
+    // Nothing else counts the time of the last request
     let _ = pay();
     let id = &request["id"];
     let reply = match result {
