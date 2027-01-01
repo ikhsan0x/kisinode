@@ -194,6 +194,13 @@ impl World {
                 (app["id"], app["aud"]) = (id, aud);
                 ok(app.clone())
             }
+            ("POST", ["accounts", _, "access", "apps", wanted, "revoke_tokens"]) => {
+                if self.apps.iter().any(|a| a["id"] == *wanted) {
+                    ok(Value::Null)
+                } else {
+                    gone
+                }
+            }
             ("DELETE", ["accounts", _, "access", "apps", wanted]) => {
                 if remove(&mut self.apps, wanted) {
                     ok(json!({"id": wanted}))
@@ -770,8 +777,14 @@ fn connecting_again_repairs_and_another_name_is_refused() {
     assert!(error.contains("disconnect"), "{error}");
 
     let before = lab.world.lock().unwrap().made();
+    let ended = |lab: &Lab| {
+        let log = lab.world.lock().unwrap().log.clone();
+        log.iter().filter(|l| l.contains("revoke_tokens")).count()
+    };
+    assert_eq!(ended(&lab), 0);
     lab.connect(NAME).unwrap();
     assert_eq!(lab.world.lock().unwrap().made().len(), before.len());
+    assert_eq!(ended(&lab), 1, "somebody may be off the list now");
 
     // Parts that somebody removed at Cloudflare come back, with a new name to lead to
     lab.world.lock().unwrap().tunnels.clear();
@@ -791,6 +804,22 @@ fn connecting_again_repairs_and_another_name_is_refused() {
         world.apps[0]["policies"][0]["include"][0]["email"]["email"],
         "new@example.org"
     );
+}
+
+/// The user that runs the node owns the folder above, and root writes here.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_name_is_not_written_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let [real, link] = ["real", "link"].map(|name| dir.path().join(name));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    write_host(&link, Some(NAME)).unwrap_err();
+    assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
+    write_host(&real, Some(NAME)).unwrap();
+    assert_eq!(read_host(&real).as_deref(), Some(NAME));
+    write_host(&real, None).unwrap();
+    assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
 }
 
 #[test]

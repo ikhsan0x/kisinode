@@ -65,6 +65,7 @@
 			<button class="out" onclick={() => node.logout()}><Icon name="lock" size={19} />{t().logout}</button>
 		</nav>
 		<main>
+			{#if node.stillOpen}<p class="lost" role="alert">{t().stillOpen}</p>{/if}
 			{#if node.lost}<p class="lost" role="alert">{t().lost}</p>{/if}
 			<h1>{t().menu[page.name]}</h1>
 			{#if page.name === 'overview'}

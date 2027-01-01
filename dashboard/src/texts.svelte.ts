@@ -22,6 +22,7 @@ interface Texts {
 	theme: string;
 	language: string;
 	lost: string;
+	stillOpen: string;
 	connecting: string;
 	phase: Record<Phase, Says>;
 	syncing: (height: string) => Says;
@@ -169,6 +170,7 @@ const en: Texts = {
 	theme: 'Appearance',
 	language: 'Language',
 	lost: 'The server does not answer. What you see may be old.',
+	stillOpen: 'You are still logged in, because the server did not answer. Try to log out again.',
 	connecting: 'Connecting…',
 	phase: {
 		none: {
@@ -373,6 +375,7 @@ const id: Texts = {
 	theme: 'Tampilan',
 	language: 'Bahasa',
 	lost: 'Server tidak menjawab. Yang tampil mungkin sudah lama.',
+	stillOpen: 'Anda masih masuk, karena server tidak menjawab. Coba keluar sekali lagi.',
 	connecting: 'Menyambung…',
 	phase: {
 		none: {

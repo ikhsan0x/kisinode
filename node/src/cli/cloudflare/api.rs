@@ -272,6 +272,12 @@ impl Api {
         }
     }
 
+    /// Everybody has to log in to the application again.
+    pub fn end_sessions(&self, account: &str, id: &str) -> Result<()> {
+        let path = format!("/accounts/{account}/access/apps/{id}/revoke_tokens");
+        self.send("POST", &path, Some(&json!({}))).map(drop)
+    }
+
     pub fn delete_app(&self, account: &str, id: &str) -> Result<()> {
         self.delete(&format!("/accounts/{account}/access/apps/{id}"))
     }

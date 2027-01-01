@@ -1,6 +1,7 @@
 import { create, prove, type Purpose } from './passkey';
 import type { Action, Proof, State, Uptime } from './types';
 
+const PAGE_HEADER = 'x-kisi-page';
 const EVERY_MS = 3_000;
 /** Ten minutes. */
 const MOST_SAMPLES = 200;
@@ -12,6 +13,9 @@ class Node {
 	state = $state.raw<State | null>();
 	/** Since the node does not answer anymore. */
 	lost = $state(false);
+	/** Whether the node did not hear the last wish to log out. Then the session goes on for
+	 * hours, and the page must not look as if it was over. */
+	stillOpen = $state(false);
 	uptime = $state.raw<Uptime>();
 	/** The newest version of the program, if it could be asked. */
 	newest = $state<string>();
@@ -34,7 +38,7 @@ class Node {
 	async refresh() {
 		clearTimeout(this.timer);
 		try {
-			const response = await fetch('/api/state', { signal: AbortSignal.timeout(10_000) });
+			const response = await fetch('/api/state', { headers: pageHeader(), signal: AbortSignal.timeout(10_000) });
 			if (response.status === 401) this.state = null;
 			else if (!response.ok) throw new Error();
 			else {
@@ -67,12 +71,16 @@ class Node {
 		if (!response) return 'lost';
 		if (response.status === 429) return 'many';
 		if (!response.ok) return 'wrong';
+		localStorage.setItem(PAGE_HEADER, response.headers.get(PAGE_HEADER) ?? '');
 		await this.refresh();
 		return true;
 	}
 
 	async logout() {
-		await post('/api/logout', {}).catch(() => null);
+		const response = await post('/api/logout', {}).catch(() => null);
+		this.stillOpen = !response?.ok;
+		if (this.stillOpen) return;
+		localStorage.removeItem(PAGE_HEADER);
 		this.state = null;
 	}
 
@@ -135,8 +143,15 @@ class Node {
 	}
 }
 
+/** The cookie also goes to other programs on this machine. Only this page can read what is
+ * stored here, so the node wants both. */
+const pageHeader = (): Record<string, string> => {
+	const secret = localStorage.getItem(PAGE_HEADER);
+	return secret ? { [PAGE_HEADER]: secret } : {};
+};
+
 function post(path: string, body: object): Promise<Response> {
-	const headers = { 'content-type': 'application/json' };
+	const headers = { 'content-type': 'application/json', ...pageHeader() };
 	return fetch(path, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 

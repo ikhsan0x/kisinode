@@ -22,25 +22,29 @@ fn network(dir: &Path) {
 
 const NODE: [&str; 4] = ["net", "--wallet", "a.kisi", "--dashboard"];
 
+const PAGE: &str = "x-kisi-page";
+
 fn new_code(dir: &Path) -> String {
     let printed = succeed(dir, &["dashboard", "code", "net"]);
     let code = printed.lines().find_map(|line| line.strip_prefix("  "));
     code.unwrap().to_owned()
 }
 
-/// Returns the cookie of a new session.
-fn log_in(url: &str, code: &str) -> String {
+/// Returns the cookie of a new session, and what the page sends besides it.
+fn log_in(url: &str, code: &str) -> (String, String) {
     let response = ureq::post(format!("{url}/api/login"))
         .header("Origin", url)
         .send_json(json!({ "code": code }))
         .unwrap();
-    let cookie = response.headers().get("set-cookie").unwrap();
-    let cookie = cookie.to_str().unwrap();
-    cookie.split(';').next().unwrap().to_owned()
+    let of = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
+    let cookie = of("set-cookie").split(';').next().unwrap().to_owned();
+    (cookie, of(PAGE))
 }
 
-fn state(url: &str, cookie: &str) -> Value {
-    let request = ureq::get(format!("{url}/api/state")).header("Cookie", cookie);
+fn state(url: &str, (cookie, page): &(String, String)) -> Value {
+    let request = ureq::get(format!("{url}/api/state"))
+        .header("Cookie", cookie)
+        .header(PAGE, page);
     request.call().unwrap().body_mut().read_json().unwrap()
 }
 
@@ -66,7 +70,8 @@ fn a_wish_to_stop_survives_a_restart() {
     }
     let stopped = ureq::post(format!("{}/api/action", node.dashboard))
         .header("Origin", &node.dashboard)
-        .header("Cookie", &cookie)
+        .header("Cookie", &cookie.0)
+        .header(PAGE, &cookie.1)
         .send_json(json!({"action": {"kind": "stop"}}))
         .unwrap();
     assert_eq!(stopped.status(), 202);

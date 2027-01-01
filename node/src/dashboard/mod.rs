@@ -35,7 +35,7 @@ use serde_json::json;
 
 pub use auth::{make_code, set_stop_wish, wants_to_stop, write_host};
 
-use crate::{SharedNode, unix_time};
+use crate::{SharedNode, rpc::listener::PublicListener, unix_time};
 use actions::{Action, Refusal};
 use auth::{Auth, Denied, Host, Named};
 use passkey::{Assertion, Challenges, Expected, Passkeys, Purpose, Registration};
@@ -44,6 +44,8 @@ use passkey::{Assertion, Challenges, Expected, Passkeys, Purpose, Registration};
 const PAGE: &[u8] = include_bytes!("../../../dashboard/dist/index.html");
 /// No request of the page comes near this.
 const MAX_REQUEST_LEN: usize = 4 * 1024;
+/// Of browsers at the same time.
+const MAX_CONNECTIONS: usize = 50;
 /// Several open tabs do not read everything several times.
 const CACHE: Duration = Duration::from_secs(2);
 
@@ -104,6 +106,8 @@ pub async fn serve(node: SharedNode, dir: PathBuf, account: Option<Account>, add
         if !has_code {
             println!("To log in there, make a code with: kisinode dashboard code {hint}");
         }
+        // Here are only the operator and a proxy, and the node needs the other files
+        let listener = PublicListener::with_room_for(MAX_CONNECTIONS, listener);
         Ok(axum::serve(listener, router(app)).await?)
     }
     .await;
@@ -227,7 +231,11 @@ fn is_signed(
         origin: named.origin(),
         name: named.name.clone(),
     };
-    app.0.passkeys.check(code, assertion, &expected).is_ok()
+    let is_right = app.0.passkeys.check(code, assertion, &expected).is_ok();
+    if is_right && purpose == Purpose::Login {
+        challenges.use_up(&challenge, now);
+    }
+    is_right
 }
 
 async fn login(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
@@ -250,7 +258,14 @@ async fn login(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Respo
         })?;
         let token = app.0.auth.open_session(code, &named.name, now);
         let cookie = auth::cookie(&token, named.kind == Host::Public);
-        Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]))
+        let headers = [
+            (header::SET_COOKIE, cookie),
+            (
+                HeaderName::from_static(auth::PAGE_HEADER),
+                app.0.auth.page_secret(&token),
+            ),
+        ];
+        Ok((StatusCode::NO_CONTENT, headers))
     };
     let done: Result<_, Response> = done();
     done.into_response()
@@ -454,7 +469,7 @@ fn refused(message: &str) -> Response {
 }
 
 /// A stolen session must not be able to add a passkey of its own.
-fn check_code(app: &App, code: &str) -> Result<(), Response> {
+fn check_code(app: &App, code: &str) -> Result<Hash, Response> {
     let checked = app.0.auth.check_code(code, Instant::now());
     checked.map_err(|denied| match denied {
         Denied::Wrong => refused("The login code is wrong."),
@@ -509,7 +524,7 @@ async fn add_passkey(State(app): State<App>, headers: HeaderMap, body: Bytes) ->
         let new: NewPasskey = read(&body)?;
         let named = named(&app, &headers)?;
         let now = Instant::now();
-        check_code(&app, &new.code)?;
+        let code = check_code(&app, &new.code)?;
         let wrong = || refused("This passkey could not be checked. Try again.");
         let challenge = passkey::challenge_of(&new.registration.client_data);
         let challenge = challenge.map_err(|_| wrong())?;
@@ -529,7 +544,7 @@ async fn add_passkey(State(app): State<App>, headers: HeaderMap, body: Bytes) ->
         if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
             return Err(refused("Give the passkey a name of at most 64 characters."));
         }
-        let code = auth::stored_code(&app.0.dir).ok_or_else(wrong)?;
+        // Not whatever code there is now, which may be a new one to keep this one out
         let added = unix_time().as_secs();
         let stored = app.0.passkeys.add(&code, &named.name, name, &key, added);
         let stored = stored.map_err(|error| Refusal::from(error).into_response())?;

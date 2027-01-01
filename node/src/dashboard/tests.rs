@@ -16,7 +16,7 @@ use kisi_net::Chain;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
-use super::{actions::Action, passkey::vectors, *};
+use super::{actions::Action, auth::PAGE_HEADER, passkey::vectors, *};
 use crate::{Node, Store};
 
 fn account() -> Account {
@@ -131,6 +131,11 @@ impl Server {
         let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
         for (name, value) in headers {
             request += &format!("{name}: {value}\r\n");
+            // Like the page, which was told so when it logged in
+            if let Some(token) = value.strip_prefix("kisi_session=") {
+                let secret = self.app.0.auth.page_secret(token);
+                request += &format!("{PAGE_HEADER}: {secret}\r\n");
+            }
         }
         request += &format!("Content-Length: {}\r\n\r\n{body}", body.len());
         let mut stream = TcpStream::connect(self.address).unwrap();
@@ -394,6 +399,9 @@ fn a_login_opens_a_session_that_logout_ends() {
         "{cookie}"
     );
     server.cookie = cookie.split(';').next().unwrap().to_owned();
+    let token = server.cookie.strip_prefix("kisi_session=").unwrap();
+    let secret = server.app.0.auth.page_secret(token);
+    assert_eq!(answer.header(PAGE_HEADER), secret);
     assert_eq!(server.get("/api/state").status, 200);
     assert_eq!(server.post("/api/logout", &json!({})).status, 204);
     assert_eq!(server.get("/api/state").status, 401);
@@ -404,7 +412,9 @@ fn a_login_opens_a_session_that_logout_ends() {
     for _ in 0..5 {
         assert_eq!(login(&server, "localhost", "nonsense").status, 401);
     }
-    assert_eq!(login(&server, "localhost", &code).status, 429);
+    assert_eq!(login(&server, "localhost", "nonsense").status, 429);
+    // Strangers must not be able to lock the operator out
+    assert_eq!(login(&server, "localhost", &code).status, 204);
 }
 
 #[test]
@@ -587,6 +597,9 @@ impl Server {
     fn session_hash(&self) -> Hash {
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, self.cookie.parse().unwrap());
+        let token = self.cookie.strip_prefix("kisi_session=").unwrap();
+        let secret = self.app.0.auth.page_secret(token);
+        headers.insert(PAGE_HEADER, secret.parse().unwrap());
         let session = self
             .app
             .0
@@ -680,7 +693,7 @@ fn adding_a_passkey_needs_the_session_and_the_code() {
     for _ in 0..5 {
         server.add_passkey("wrong");
     }
-    assert_eq!(server.add_passkey(&code).status, 429);
+    assert_eq!(server.add_passkey("wrong").status, 429);
 }
 
 #[test]
@@ -775,8 +788,9 @@ fn with_a_passkey_actions_need_a_proof() {
     set_stop_wish(server.dir.path(), false).unwrap();
     // Wrong proofs count like wrong codes: there were four
     refused(Some(json!({"code": "wrong"})));
-    assert_eq!(order(Some(json!({"code": code}))).status, 429);
+    assert_eq!(order(Some(json!({"code": "wrong"}))).status, 429);
     assert!(!wants_to_stop(server.dir.path()));
+    assert_eq!(order(Some(json!({"code": code}))).status, 202);
 }
 
 #[test]

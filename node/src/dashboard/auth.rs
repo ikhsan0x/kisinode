@@ -25,9 +25,13 @@ const HOST_FILE: &str = "dashboard-host";
 const STOPPED_FILE: &str = "validator-stopped";
 
 const COOKIE: &str = "kisi_session";
+/// Browsers send a cookie of localhost to every program on this machine, whatever its port
+/// is. So the page also has to send this, which it keeps where only its own port can read it.
+pub(super) const PAGE_HEADER: &str = "x-kisi-page";
 const SESSION_LIFE: Duration = Duration::from_secs(12 * 60 * 60);
 pub(super) const MAX_SESSIONS: usize = 16;
-/// Of everybody together, since a proxy hides who is who.
+/// Wrong codes and passkeys of everybody together, since a proxy hides who is who. The right
+/// one always counts, or strangers could lock the operator out. Nobody can guess 130 bits.
 const MAX_WRONG: usize = 5;
 const WRONG_WINDOW: Duration = Duration::from_secs(60);
 /// Crockford's base32, which leaves out i, l, o and u.
@@ -251,6 +255,8 @@ struct Memory {
 /// Sessions live in memory only, so a restart ends them all.
 pub(super) struct Auth {
     dir: PathBuf,
+    /// Makes what the page sends besides its cookie.
+    key: Hash,
     memory: Mutex<Memory>,
 }
 
@@ -258,37 +264,43 @@ impl Auth {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
+            key: random(),
             memory: Mutex::default(),
         }
     }
 
-    /// Checks a code or a passkey, unless there were too many wrong ones. `check`
-    /// gets the hash of the current code.
+    /// Checks a code or a passkey. `check` gets the hash of the current code.
     pub fn attempt<T>(
         &self,
         now: Instant,
         check: impl FnOnce(&Hash) -> Option<T>,
     ) -> Result<T, Denied> {
-        // Held to the end, or many requests at once would all pass the limit
         let mut memory = lock(&self.memory);
         let is_old = |at: &Instant| now.duration_since(*at) >= WRONG_WINDOW;
         while memory.wrong.front().is_some_and(is_old) {
             memory.wrong.pop_front();
         }
-        if memory.wrong.len() >= MAX_WRONG {
-            return Err(Denied::TooMany);
-        }
         // Read every time, so that a new code needs no restart
         let right = stored_code(&self.dir).and_then(|code| check(&code));
         right.ok_or_else(|| {
+            if memory.wrong.len() >= MAX_WRONG {
+                return Denied::TooMany;
+            }
             memory.wrong.push_back(now);
             Denied::Wrong
         })
     }
 
-    pub fn check_code(&self, typed: &str, now: Instant) -> Result<(), Denied> {
+    /// Returns the hash of the code that was right. There can be a new one at any moment.
+    pub fn check_code(&self, typed: &str, now: Instant) -> Result<Hash, Denied> {
         let typed = code_hash(typed);
-        self.attempt(now, |code| is_same(code, &typed).then_some(()))
+        self.attempt(now, |code| is_same(code, &typed).then_some(*code))
+    }
+
+    /// What the page has to send in [`PAGE_HEADER`], for the token of its session.
+    pub fn page_secret(&self, token: &str) -> String {
+        let parts: [&[u8]; 2] = [&self.key, token.as_bytes()];
+        hex(&tagged_hash("KISI-v1/dashboard-page", &parts))
     }
 
     /// Opens a session for somebody who has passed [`Self::attempt`] with `code`, and
@@ -315,7 +327,12 @@ impl Auth {
         memory.sessions.retain(|session| {
             session.code == code && now.duration_since(session.opened) < SESSION_LIFE
         });
+        let mut pages = headers.get_all(PAGE_HEADER).iter();
+        let page = session_hash(pages.next()?.to_str().ok()?);
         tokens(headers).find_map(|token| {
+            if !is_same(&session_hash(&self.page_secret(token)), &page) {
+                return None;
+            }
             let hash = session_hash(token);
             let mut sessions = memory.sessions.iter();
             let found = sessions.any(|s| is_same(&s.token, &hash) && s.name == name);
@@ -341,8 +358,9 @@ mod tests {
 
     use super::*;
 
-    fn with_cookie(token: &str) -> HeaderMap {
+    fn with_cookie(auth: &Auth, token: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
+        headers.insert(PAGE_HEADER, auth.page_secret(token).parse().unwrap());
         let value = format!("other=1; {COOKIE}={token}");
         headers.insert(header::COOKIE, HeaderValue::from_str(&value).unwrap());
         headers
@@ -359,7 +377,7 @@ mod tests {
     }
 
     fn is_open(auth: &Auth, token: &str, now: Instant) -> bool {
-        let headers = with_cookie(token);
+        let headers = with_cookie(auth, token);
         auth.session(&headers, "localhost", now).is_some()
     }
 
@@ -408,7 +426,7 @@ mod tests {
             .collect();
         assert!(!is_open(&auth, &tokens[0], start));
         assert!(is_open(&auth, &tokens[1], start));
-        auth.logout(&with_cookie(&tokens[1]));
+        auth.logout(&with_cookie(&auth, &tokens[1]));
         assert!(!is_open(&auth, &tokens[1], start));
         assert!(is_open(&auth, &tokens[2], start));
     }
@@ -427,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn five_wrong_codes_block_everybody_for_a_minute() {
+    fn wrong_codes_are_limited_but_never_lock_the_right_one_out() {
         let dir = tempfile::tempdir().unwrap();
         let code = make_code(dir.path()).unwrap();
         let auth = Auth::new(dir.path().into());
@@ -435,11 +453,30 @@ mod tests {
         for _ in 0..MAX_WRONG {
             assert!(login(&auth, "wrong", start) == Err(Denied::Wrong));
         }
-        // Not even the right one is looked at
-        assert!(login(&auth, &code, start) == Err(Denied::TooMany));
+        assert!(login(&auth, "wrong", start) == Err(Denied::TooMany));
+        accepted(&auth, &code, start);
         let almost = start + WRONG_WINDOW - Duration::from_secs(1);
-        assert!(login(&auth, &code, almost) == Err(Denied::TooMany));
-        accepted(&auth, &code, start + WRONG_WINDOW);
+        assert!(login(&auth, "wrong", almost) == Err(Denied::TooMany));
+        let later = start + WRONG_WINDOW;
+        assert!(login(&auth, "wrong", later) == Err(Denied::Wrong));
+    }
+
+    /// Another program on this machine gets the cookie as soon as the browser visits it.
+    #[test]
+    fn a_cookie_alone_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = make_code(dir.path()).unwrap();
+        let auth = Auth::new(dir.path().into());
+        let now = Instant::now();
+        let [token, other] = [(); 2].map(|()| accepted(&auth, &code, now));
+        let mut headers = with_cookie(&auth, &token);
+        assert!(auth.session(&headers, "localhost", now).is_some());
+        for wrong in ["", &token, &auth.page_secret(&other)] {
+            headers.insert(PAGE_HEADER, wrong.parse().unwrap());
+            assert!(auth.session(&headers, "localhost", now).is_none());
+        }
+        headers.remove(PAGE_HEADER);
+        assert!(auth.session(&headers, "localhost", now).is_none());
     }
 
     #[test]

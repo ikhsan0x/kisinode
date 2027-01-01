@@ -48,6 +48,14 @@ impl PublicListener {
             behind_proxy,
         }
     }
+
+    /// For a page that is not for everybody, with the same patience for slow visitors.
+    pub fn with_room_for(connections: usize, listener: TcpListener) -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(connections)),
+            ..Self::new(listener, true)
+        }
+    }
 }
 
 /// Who has opened a connection.

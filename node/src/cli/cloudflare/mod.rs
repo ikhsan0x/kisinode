@@ -265,7 +265,12 @@ impl<'a> Setup<'a> {
 
         let app_body = app_body(note, &pin, emails);
         let app = match found.app {
-            Some(old) => api.save_app(&account, Some(&old.id), &app_body)?,
+            Some(old) => {
+                let app = api.save_app(&account, Some(&old.id), &app_body)?;
+                // Somebody who is no longer on the list may still be logged in
+                api.end_sessions(&account, &old.id)?;
+                app
+            }
             None => {
                 made.push(Made::App);
                 api.save_app(&account, None, &app_body)?
@@ -295,7 +300,7 @@ impl<'a> Setup<'a> {
 
         if read_host(&note.dir).as_deref() != Some(note.name.as_str()) {
             made.push(Made::Host);
-            dashboard::write_host(&note.dir, Some(&note.name))?;
+            write_host(&note.dir, Some(&note.name))?;
         }
 
         if !self.paths.lib.join(PROGRAM).exists() {
@@ -887,12 +892,31 @@ fn read_host(dir: &Path) -> Option<String> {
     host_name(&text).ok()
 }
 
+/// Root writes into a folder of the user that runs the node. That user could put a link to
+/// another one there at any moment, so the folder is opened once, and not if it is a link.
+#[cfg(target_os = "linux")]
+fn write_host(dir: &Path, name: Option<&str>) -> Result<()> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::DIRECTORY;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(flags.bits().cast_signed());
+    let folder = options.open(dir);
+    let folder = folder.with_context(|| format!("{} is not a folder", dir.display()))?;
+    let same = format!("/proc/self/fd/{}", folder.as_raw_fd());
+    dashboard::write_host(Path::new(&same), name)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn write_host(dir: &Path, name: Option<&str>) -> Result<()> {
+    dashboard::write_host(dir, name)
+}
+
 /// Puts the public name of before back, unless somebody has set another since.
 fn restore_host(note: &Note) -> Result<()> {
     if read_host(&note.dir).as_deref() == Some(note.name.as_str()) {
         let previous = note.previous_host.as_deref();
         let previous = previous.and_then(|name| host_name(name).ok());
-        dashboard::write_host(&note.dir, previous.as_deref())?;
+        write_host(&note.dir, previous.as_deref())?;
     }
     Ok(())
 }

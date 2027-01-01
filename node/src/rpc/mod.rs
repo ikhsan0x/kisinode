@@ -8,7 +8,7 @@
 mod debug;
 mod filters;
 pub(crate) mod limit;
-mod listener;
+pub(crate) mod listener;
 mod methods;
 mod params;
 mod simulate;

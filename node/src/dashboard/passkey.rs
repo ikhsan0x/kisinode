@@ -26,8 +26,6 @@ const PASSKEY_FILE: &str = "dashboard-passkeys";
 /// Under one name.
 const MAX_PASSKEYS: usize = 10;
 const CHALLENGE_LIFE: Duration = Duration::from_secs(2 * 60);
-/// Anybody may ask for one to log in with, so these have room of their own.
-const MAX_LOGIN_CHALLENGES: usize = 32;
 /// Of one session, so that it cannot push out those of another.
 const MAX_CHALLENGES_OF_SESSION: usize = 8;
 /// Of all sessions together.
@@ -423,11 +421,65 @@ struct Challenge {
 }
 
 /// Challenges that wait to be signed, in memory only.
-#[derive(Default)]
-pub struct Challenges(Mutex<Vec<Challenge>>);
+pub struct Challenges {
+    waiting: Mutex<Vec<Challenge>>,
+    /// Marks those for a login as made here. Anybody can ask for them, so remembering each
+    /// one would let strangers push out the one of the operator.
+    key: Hash,
+    since: Instant,
+    /// Those for a login that were used, and when.
+    used: Mutex<Vec<(Hash, Instant)>>,
+}
+
+impl Default for Challenges {
+    fn default() -> Self {
+        Self {
+            waiting: Mutex::default(),
+            key: random(),
+            since: Instant::now(),
+            used: Mutex::default(),
+        }
+    }
+}
 
 impl Challenges {
+    /// Of a login: the time, a random number, and the proof that both are from here.
+    fn login_challenge(&self, first: &[u8; 16], host: &str) -> Hash {
+        let parts: [&[u8]; 3] = [&self.key, first, host.as_bytes()];
+        let mut value = tagged_hash("KISI-v1/dashboard-login", &parts);
+        value[..16].copy_from_slice(first);
+        value
+    }
+
+    /// Whether `value` was made here for a login not long ago, and was not used yet.
+    fn take_login(&self, value: &Hash, host: &str, now: Instant) -> bool {
+        let first: &[u8; 16] = value.first_chunk().expect("it is longer");
+        if !auth::is_same(&self.login_challenge(first, host), value) {
+            return false;
+        }
+        let made = u32::from_be_bytes(*value.first_chunk().expect("it is longer"));
+        let made = self.since + Duration::from_secs(made.into());
+        if now.saturating_duration_since(made) >= CHALLENGE_LIFE {
+            return false;
+        }
+        !lock(&self.used).iter().any(|(known, _)| known == value)
+    }
+
+    /// Has to be called once a login has worked, so that its signature does not work again.
+    pub fn use_up(&self, value: &Hash, now: Instant) {
+        let mut used = lock(&self.used);
+        used.retain(|(_, at)| now.saturating_duration_since(*at) < CHALLENGE_LIFE);
+        used.push((*value, now));
+    }
+
     pub fn make(&self, purpose: Purpose, host: &str, now: Instant) -> Hash {
+        if purpose == Purpose::Login {
+            let mut first: [u8; 16] = random();
+            let seconds = now.saturating_duration_since(self.since).as_secs();
+            let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
+            first[..4].copy_from_slice(&seconds.to_be_bytes());
+            return self.login_challenge(&first, host);
+        }
         let value = random();
         self.keep(value, purpose, host, now);
         value
@@ -435,16 +487,12 @@ impl Challenges {
 
     /// Apart from [`Self::make`] only for tests, which have recorded signatures.
     pub fn keep(&self, value: Hash, purpose: Purpose, host: &str, now: Instant) {
-        let mut all = lock(&self.0);
+        let mut all = lock(&self.waiting);
         all.retain(|c| now.duration_since(c.made) < CHALLENGE_LIFE);
         // The oldest of the same asker goes, if it has as many as it may
         let asker = purpose.session();
-        let limit = match asker {
-            Some(_) => MAX_CHALLENGES_OF_SESSION,
-            None => MAX_LOGIN_CHALLENGES,
-        };
         let of_asker = |c: &Challenge| c.purpose.session() == asker;
-        if all.iter().filter(|c| of_asker(c)).count() >= limit {
+        if all.iter().filter(|c| of_asker(c)).count() >= MAX_CHALLENGES_OF_SESSION {
             if let Some(oldest) = all.iter().position(of_asker) {
                 all.remove(oldest);
             }
@@ -467,14 +515,16 @@ impl Challenges {
     /// Tests give the same recorded value more than once.
     #[cfg(test)]
     pub fn forget_all(&self) {
-        lock(&self.0).clear();
+        lock(&self.waiting).clear();
     }
 
-    /// Whether `value` was made for exactly this. It is gone afterwards either way.
+    /// Whether `value` was made for exactly this. It is gone afterwards either way, but one for
+    /// a login only after [`Self::use_up`].
     pub fn take(&self, value: &Hash, purpose: Purpose, host: &str, now: Instant) -> bool {
-        let mut all = lock(&self.0);
+        let mut all = lock(&self.waiting);
         let Some(position) = all.iter().position(|c| c.value == *value) else {
-            return false;
+            drop(all);
+            return purpose == Purpose::Login && self.take_login(value, host, now);
         };
         let found = all.remove(position);
         found.purpose == purpose
@@ -767,13 +817,38 @@ mod tests {
         assert!(take(&other, two), "not one of another session");
         assert!(take(&login, Purpose::Login), "not one for logging in");
 
+        // Strangers can ask for as many as they like
+        let login = make(Purpose::Login);
         let other = make(two);
-        let first = make(Purpose::Login);
-        let second = make(Purpose::Login);
-        (2..=MAX_LOGIN_CHALLENGES).for_each(|_| _ = make(Purpose::Login));
-        assert!(!take(&first, Purpose::Login), "the oldest went");
-        assert!(take(&second, Purpose::Login));
+        (0..1_000).for_each(|_| _ = make(Purpose::Login));
+        assert!(take(&login, Purpose::Login));
         assert!(take(&other, two), "not one of a session");
+    }
+
+    #[test]
+    fn a_challenge_for_a_login_works_once_and_not_for_long() {
+        let all = Challenges::default();
+        let start = Instant::now();
+        let take = |value: &Hash, host: &str, at| all.take(value, Purpose::Login, host, at);
+        let value = all.make(Purpose::Login, "localhost", start);
+        for place in [0, 15, 16, 31] {
+            let mut other = value;
+            other[place] ^= 1;
+            assert!(!take(&other, "localhost", start), "{place}");
+        }
+        assert!(!take(&value, "example.com", start));
+        assert!(!Challenges::default().take(&value, Purpose::Login, "localhost", start));
+        assert!(!all.take(
+            &value,
+            Purpose::Add { session: [1; 32] },
+            "localhost",
+            start
+        ));
+        let soon = start + CHALLENGE_LIFE - Duration::from_secs(1);
+        assert!(take(&value, "localhost", soon));
+        assert!(!take(&value, "localhost", start + CHALLENGE_LIFE));
+        all.use_up(&value, soon);
+        assert!(!take(&value, "localhost", soon));
     }
 
     #[test]
@@ -786,10 +861,11 @@ mod tests {
             };
             all.make(add, "localhost", start);
         }
-        assert_eq!(lock(&all.0).len(), MAX_SESSION_CHALLENGES);
+        assert_eq!(lock(&all.waiting).len(), MAX_SESSION_CHALLENGES);
         // Those whose time has passed make room
-        all.make(Purpose::Login, "localhost", start + CHALLENGE_LIFE);
-        assert_eq!(lock(&all.0).len(), 1);
+        let add = Purpose::Add { session: [1; 32] };
+        all.make(add, "localhost", start + CHALLENGE_LIFE);
+        assert_eq!(lock(&all.waiting).len(), 1);
     }
 
     #[test]
