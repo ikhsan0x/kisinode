@@ -2,11 +2,13 @@
 
 use kisi_chain::Storage;
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, Rules, Transaction,
+    Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, Rules, Step, Transaction,
     TransactionBody, Upgrade,
-    crypto::SecretKey,
+    crypto::{OneTimeKeys, SecretKey},
     evm::keccak,
     ledger::{SYSTEM_SENDER, automatic_id},
+    session::{SessionAction, Target},
+    staking::{StakeAction, StakingRules},
     wallet::{Account, SeedPhrase},
 };
 use serde_json::{Value, json};
@@ -41,6 +43,15 @@ fn node() -> Node {
         contracts: true,
         extended: true,
         services: true,
+        staking: Some(StakingRules {
+            period_slots: 600,
+            max_validators: 4,
+            min_stake: Amount::ONE_KISI,
+            unbonding_periods: 2,
+            min_total_stake: "1000000".parse().unwrap(),
+            min_validators: 4,
+            faucet: None,
+        }),
         ..Upgrade::default()
     };
     let spec = ChainSpec::new(genesis, vec![upgrade]).unwrap();
@@ -254,4 +265,475 @@ fn filters_keep_only_what_they_need() {
         "fromBlock": "0x1", "address": address(KISI_SCHEDULER), "topics": [null],
     });
     assert_eq!(kept, expected);
+}
+
+/// Repeatable numbers below a limit.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> usize {
+        self.0 += 1;
+        let hash = keccak(&self.0.to_le_bytes());
+        (u64::from_le_bytes(*hash.first_chunk().unwrap()) % sides) as usize
+    }
+
+    /// Puts something strange into one place of a request.
+    fn spoil(&mut self, value: &mut Value) {
+        let inside = match value {
+            Value::Array(list) => list.len(),
+            Value::Object(parts) => parts.len(),
+            _ => 0,
+        };
+        if inside > 0 && self.roll(4) > 0 {
+            let place = self.roll(inside as u64);
+            let part = match value {
+                Value::Array(list) => list.get_mut(place),
+                Value::Object(parts) => parts.values_mut().nth(place),
+                _ => None,
+            };
+            return self.spoil(part.unwrap());
+        }
+        let strange = [
+            json!(null),
+            json!(true),
+            json!(-1),
+            json!(1.5),
+            json!(u64::MAX),
+            json!(""),
+            json!("0x"),
+            json!("0x0"),
+            json!("0x1"),
+            json!("0xf"),
+            json!("0xffffffffffffffff"),
+            json!("0x8000000000000000"),
+            json!(format!("0x{}", "f".repeat(32))),
+            json!(format!("0x{}", "f".repeat(40))),
+            json!(format!("0x{}", "f".repeat(64))),
+            json!(format!("0x1{}", "0".repeat(64))),
+            json!("0xé"),
+            json!("latest"),
+            json!("earliest"),
+            json!("pending"),
+            json!([]),
+            json!({}),
+            json!([[], [null]]),
+            json!([{}, {}]),
+            json!({ "blockHash": format!("0x{}", "1".repeat(64)) }),
+            json!(address(KISI_SCHEDULER)),
+        ];
+        *value = strange[self.roll(strange.len() as u64)].clone();
+    }
+}
+
+/// Requests that work, for every method that reads something.
+fn examples(hash: &[u8; 32], block: &[u8; 32], known: &Value) -> Vec<(&'static str, Value)> {
+    let (hash, block) = (bytes(hash), bytes(block));
+    let me = address(account().address());
+    let call = json!({
+        "from": me, "to": address(KISI_SCHEDULER), "value": "0x1", "gas": "0x186a0",
+        "data": "0x01020304", "gasPrice": "0x174876e800",
+    });
+    let batch = json!({ "from": me, "calls": [
+        { "to": me, "value": "0x1", "data": "0x" },
+        { "to": address(KISI_SCHEDULER), "data": "0x01" },
+    ]});
+    let accounts = json!({ me.as_str().unwrap(): {
+        "balance": "0xffffffffffffffffff", "nonce": "0x5", "code": "0x5ff3",
+        "stateDiff": { bytes(&word(1)).as_str().unwrap(): bytes(&word(2)) },
+    }});
+    let changed = json!({ "number": "0x64", "time": "0xffffffff", "baseFeePerGas": "0x1" });
+    let filter = json!({
+        "fromBlock": "0x0", "toBlock": "latest", "address": [address(KISI_SCHEDULER)],
+        "topics": [null, [bytes(&keccak(RAN.as_bytes()))]],
+    });
+    let tracer = json!({ "tracer": "callTracer", "tracerConfig": { "withLog": true } });
+    let simulated = json!({
+        "blockStateCalls": [
+            { "blockOverrides": changed, "stateOverrides": accounts, "calls": [call, call] },
+            { "calls": [batch] },
+        ],
+        "traceTransfers": true,
+    });
+    vec![
+        ("web3_sha3", json!(["0x01"])),
+        ("eth_call", json!([call, "latest", accounts, changed])),
+        ("eth_call", json!([batch, { "blockHash": block }])),
+        ("eth_estimateGas", json!([call])),
+        ("eth_createAccessList", json!([call, "latest"])),
+        ("eth_simulateV1", json!([simulated, "latest"])),
+        ("eth_getLogs", json!([filter])),
+        ("eth_getLogs", json!([{ "blockHash": block }])),
+        ("eth_newFilter", json!([filter])),
+        ("eth_getFilterLogs", json!([known])),
+        ("eth_getFilterChanges", json!([known])),
+        ("eth_uninstallFilter", json!([known])),
+        ("eth_feeHistory", json!(["0x5", "latest", [10, 50, 90]])),
+        ("eth_syncing", json!([])),
+        ("eth_gasPrice", json!([])),
+        ("eth_maxPriorityFeePerGas", json!([])),
+        ("eth_getBalance", json!([me, "latest"])),
+        ("eth_getTransactionCount", json!([me, "pending"])),
+        ("eth_getCode", json!([address(KISI_SCHEDULER), "latest"])),
+        (
+            "eth_getStorageAt",
+            json!([address(KISI_SCHEDULER), "0x0", "latest"]),
+        ),
+        ("txpool_status", json!([])),
+        ("kisi_prepareTransaction", json!([batch])),
+        ("kisi_getValidators", json!([])),
+        ("kisi_getSessions", json!([me])),
+        ("kisi_getRandomness", json!(["latest"])),
+        ("kisi_getAutomaticCalls", json!(["0x2"])),
+        ("kisi_getStaker", json!([me])),
+        ("kisi_getCheckpoint", json!([])),
+        ("kisi_getBlock", json!(["0x1"])),
+        ("eth_getBlockByNumber", json!(["latest", true])),
+        ("eth_getBlockByHash", json!([block, false])),
+        ("eth_getBlockTransactionCountByNumber", json!(["0x1"])),
+        ("eth_getBlockReceipts", json!(["0x1"])),
+        (
+            "eth_getTransactionByBlockNumberAndIndex",
+            json!(["0x1", "0x0"]),
+        ),
+        (
+            "eth_getTransactionByBlockHashAndIndex",
+            json!([block, "0x0"]),
+        ),
+        ("eth_getTransactionByHash", json!([hash])),
+        ("eth_getTransactionBySenderAndNonce", json!([me, "0x0"])),
+        ("eth_getTransactionReceipt", json!([hash])),
+        ("debug_traceCall", json!([call, "latest", tracer])),
+        ("debug_traceTransaction", json!([hash, tracer])),
+        ("debug_traceBlockByNumber", json!(["0x1", tracer])),
+        ("debug_traceBlockByHash", json!([block, tracer])),
+        ("kisi_sendTransaction", json!(["0x01020304"])),
+    ]
+}
+
+/// Whatever strangers send, they get an answer or are told what is wrong with it. An
+/// internal error would be a panic or a mistake of ours.
+#[test]
+fn nonsense_never_reaches_further_than_its_answer() {
+    const ROUNDS: u64 = 150;
+    let mut node = node();
+    let hash = schedule(&mut node, 3);
+    node.tick(1, true).unwrap();
+    node.tick(3, true).unwrap();
+    let block = node.store().header(1).unwrap().unwrap().id();
+    let filters = Filters::default();
+    let shared = SharedNode::new(node);
+    let known = methods::call(&shared, &filters, "eth_newFilter", &json!([{}])).unwrap();
+    let mut dice = Dice(0);
+    let (mut answered, mut refused) = (0, 0);
+    for (method, example) in examples(&hash, &block, &known) {
+        let fine = methods::call(&shared, &filters, method, &example);
+        if let Err(error) = fine {
+            let expected = ["kisi_sendTransaction", "eth_call", "eth_estimateGas"];
+            let is_expected = expected.contains(&method) || error.code == super::REVERTED;
+            assert!(is_expected, "{method}: {} {}", error.code, error.message);
+        }
+        for _ in 0..ROUNDS {
+            let mut params = example.clone();
+            for _ in 0..1 + dice.roll(3) {
+                dice.spoil(&mut params);
+            }
+            match methods::call(&shared, &filters, method, &params) {
+                Ok(_) => answered += 1,
+                Err(error) => {
+                    let code = error.code;
+                    assert_ne!(code, super::INTERNAL_ERROR, "{method} {params}");
+                    refused += 1;
+                }
+            }
+        }
+    }
+    // Or the examples would be too far away from what works
+    assert!(answered > 1_000 && refused > 1_000, "{answered}, {refused}");
+}
+
+/// A transaction that somebody has damaged is refused, and changes nothing.
+#[test]
+fn damaged_transactions_are_refused() {
+    let mut node = node();
+    let to = Address::from_bytes([5; 20]);
+    let id = send(&mut node, to, "1", vec![]);
+    let whole = borsh::to_vec(&node.waiting_transaction(&id).unwrap()).unwrap();
+    let shared = SharedNode::new(self::node());
+    let filters = Filters::default();
+    let ask = |raw: &[u8]| {
+        methods::call(
+            &shared,
+            &filters,
+            "kisi_sendTransaction",
+            &json!([bytes(raw)]),
+        )
+    };
+    let mut dice = Dice(1);
+    for _ in 0..400 {
+        let mut raw = whole.clone();
+        match dice.roll(3) {
+            0 => raw.truncate(dice.roll(whole.len() as u64)),
+            1 => raw.push(0),
+            _ => raw[dice.roll(whole.len() as u64)] ^= 1 << dice.roll(8),
+        }
+        let error = ask(&raw).unwrap_err();
+        assert_ne!(error.code, super::INTERNAL_ERROR);
+    }
+    assert_eq!(ask(&whole).unwrap(), bytes(&id));
+}
+
+/// Puts code at a new address.
+fn deploy(node: &mut Node, slot: u64, code: &[u8]) -> Address {
+    let account = account();
+    let nonce = node.pending(account.address()).unwrap().next_nonce;
+    let body = TransactionBody {
+        chain_id: 5_494,
+        nonce,
+        sender: account.address(),
+        gas_limit: 8_000_000,
+        max_fee_per_gas: Amount::from_units(100_000_000_000),
+        max_tip_per_gas: Amount::ZERO,
+        action: Action::Create {
+            value: Amount::ZERO,
+            init_code: says(code),
+        },
+    };
+    let id = node
+        .submit(account.sign(body, nonce == 0, &[0; 32]))
+        .unwrap();
+    node.tick(slot, true).unwrap();
+    let block = node.store().block(node.tip().height).unwrap().unwrap();
+    assert_eq!(block.transactions.last().unwrap().body.id(), id);
+    let outcome = node.outcomes(&block).unwrap().pop().unwrap();
+    outcome.created.unwrap()
+}
+
+/// Returns `answer` whenever it is called.
+fn says(answer: &[u8]) -> Vec<u8> {
+    let len = (answer.len() as u16).to_be_bytes();
+    let mut code = vec![0x61, len[0], len[1], 0x80, 0x60, 10, 0x5f, 0x39, 0x5f, 0xf3];
+    code.extend(answer);
+    code
+}
+
+/// Wallets show the names of tokens, and anybody can choose those.
+#[test]
+fn hostile_tokens_stay_short_and_harmless() {
+    let mut node = node();
+    let text = |offset: u64, len: u64, text: &[u8]| {
+        let mut answer = word(offset).to_vec();
+        answer.resize(offset as usize, 0);
+        answer.extend(word(len));
+        answer.extend(text);
+        answer
+    };
+    let mut slot = 0;
+    let mut read = |code: &[u8]| {
+        slot += 1;
+        let token = deploy(&mut node, slot, code);
+        (node.token(token).unwrap(), token, node.tip().height)
+    };
+    // The first word of the same answer also counts as the decimals
+    let (token, ..) = read(&says(&text(32, 4, b"KOPI")));
+    let token = token.unwrap();
+    assert_eq!((token.symbol.as_str(), token.decimals), ("KOPI", 32));
+
+    let long = [b"\x1b[2J\n".as_slice(), &[b'x'; 200]].concat();
+    for claimed in [long.len() as u64, u64::MAX, u64::from(u32::MAX)] {
+        let token = read(&says(&text(32, claimed, &long))).0.unwrap();
+        assert_eq!(token.symbol, "[2Jxxxxxxxxx");
+        assert_eq!(token.name.len(), 40);
+        assert!(!token.name.contains(char::is_control));
+    }
+    let nothing = [
+        says(&[]),
+        says(&text(32, 0, b"")),
+        says(&text(32, 3, b"\n\n\n")),
+        // More than 255 decimals
+        says(&text(320, 4, b"KOPI")),
+        // The text starts outside of the answer
+        says(&word(1 << 40)),
+        says(&[0xff; 64]),
+        // An endless loop, and a refusal
+        vec![0x5b, 0x5f, 0x56],
+        vec![0x5f, 0x5f, 0xfd],
+    ];
+    for code in nothing {
+        assert_eq!(read(&code).0, None, "{code:02x?}");
+    }
+    assert_eq!(node.token(Address::from_bytes([9; 20])).unwrap(), None);
+}
+
+/// What `debug_traceCall` shows of a contract that creates another one and destroys itself.
+#[test]
+fn traces_show_new_and_destroyed_contracts() {
+    let mut node = node();
+    // CREATE with 1 unit and no code, then SELFDESTRUCT to address 9
+    let code = [0x5f, 0x5f, 0x60, 1, 0xf0, 0x50, 0x60, 9, 0xff];
+    let contract = deploy(&mut node, 1, &code);
+    let shared = SharedNode::new(node);
+    let ask = |config: Value| {
+        let call = json!({
+            "from": address(account().address()), "to": address(contract), "value": "0x3",
+        });
+        let config = json!({ "tracer": "callTracer", "tracerConfig": config });
+        let params = json!([call, "latest", config]);
+        methods::call(&shared, &Filters::default(), "debug_traceCall", &params).unwrap()
+    };
+    let trace = ask(json!({}));
+    assert_eq!(trace["type"], "CALL");
+    let [created, destroyed] = trace["calls"].as_array().unwrap().as_slice() else {
+        panic!("{trace}");
+    };
+    assert_eq!(created["type"], "CREATE");
+    assert_eq!(created["from"], address(contract));
+    assert_eq!(created["value"], "0x1");
+    assert_ne!(created["to"], Value::Null);
+    assert_eq!(destroyed["type"], "SELFDESTRUCT");
+    assert_eq!(
+        destroyed["to"],
+        address(Address::from_bytes(word(9)[12..].try_into().unwrap()))
+    );
+    assert_eq!(destroyed["value"], "0x2");
+    assert_eq!(ask(json!({ "onlyTopCall": true }))["calls"], Value::Null);
+}
+
+/// Sends an action of somebody, and puts it into the next block.
+fn act(node: &mut Node, sender: &Account, action: Action) -> Value {
+    let pending = node.pending(sender.address()).unwrap();
+    let price = u128::from(!action.is_free()) * 100_000_000_000;
+    let body = TransactionBody {
+        chain_id: 5_494,
+        nonce: pending.next_nonce,
+        sender: sender.address(),
+        gas_limit: 3_000_000,
+        max_fee_per_gas: Amount::from_units(price),
+        max_tip_per_gas: Amount::ZERO,
+        action,
+    };
+    let mut tx = sender.sign(body, pending.key.is_none(), &[0; 32]);
+    if tx.body.action.sponsor().is_some() {
+        tx = tx.sign_as_sponsor(&account().into_key(), &[0; 32]).unwrap();
+    }
+    let id = node.submit(tx).unwrap();
+    let slot = node.tip().slot + 1;
+    node.tick(slot, true).unwrap();
+    let header = node.tip().clone();
+    let block = methods::native_block(node, &header).unwrap();
+    let shown = block["transactions"].as_array().unwrap().last().unwrap();
+    assert_eq!(shown["hash"], bytes(&id));
+    assert_eq!(shown["from"], address(sender.address()));
+    shown.clone()
+}
+
+/// Explorers and wallets only know what `kisi_getBlock` says.
+#[test]
+fn every_kind_of_transaction_is_described() {
+    let other = Account::new(&SeedPhrase::from_entropy(&[0; 32]), 1, 0);
+    let (me, friend) = (account().address(), other.address());
+    let kisi = |text: &str| text.parse::<Amount>().unwrap();
+    let units = |text: &str| json!(format!("{:#x}", kisi(text).units()));
+    let mut node = node();
+    let mut add = |sender: &Account, action| act(&mut node, sender, action);
+
+    let (to, value, input) = (friend, kisi("50"), vec![]);
+    let paid = add(&account(), Action::Call { to, value, input });
+    assert_eq!(
+        (&paid["kind"], &paid["to"]),
+        (&json!("transfer"), &address(friend))
+    );
+    assert_eq!(
+        (&paid["value"], &paid["hasPublicKey"]),
+        (&units("50"), &json!(true))
+    );
+
+    let amount = kisi("20");
+    let register = StakeAction::Register {
+        commission: 7,
+        amount,
+    };
+    let shown = add(&account(), Action::Stake(register));
+    assert_eq!(shown["kind"], "register");
+    assert_eq!(shown["commissionPercent"], 7);
+    assert_eq!(
+        shown["targets"],
+        json!([{ "validator": address(me), "amount": units("20") }])
+    );
+
+    let targets = vec![(me, kisi("5"))];
+    let shown = add(&other, Action::Stake(StakeAction::Delegate { targets }));
+    assert_eq!(
+        (&shown["kind"], &shown["to"]),
+        (&json!("delegate"), &address(me))
+    );
+    assert_eq!(
+        shown["targets"],
+        json!([{ "validator": address(me), "amount": units("5") }])
+    );
+
+    let (validator, amount) = (me, Some(kisi("2")));
+    let back = StakeAction::Undelegate { validator, amount };
+    let shown = add(&other, Action::Stake(back));
+    assert_eq!(
+        (&shown["kind"], &shown["returned"]),
+        (&json!("undelegate"), &units("2"))
+    );
+
+    let step = |to, value| Step {
+        to,
+        value: kisi(value),
+        input: vec![],
+    };
+    let steps = vec![step(friend, "1"), step(friend, "2")];
+    let shown = add(&account(), Action::Batch { steps });
+    assert_eq!(
+        (&shown["kind"], &shown["value"]),
+        (&json!("batch"), &units("3"))
+    );
+    assert_eq!(shown["to"], address(friend));
+    assert_eq!(shown["steps"][1]["value"], units("2"));
+
+    let (sponsor, steps) = (me, vec![step(me, "1")]);
+    let shown = add(&other, Action::Sponsored { sponsor, steps });
+    assert_eq!(
+        (&shown["kind"], &shown["sponsor"]),
+        (&json!("sponsored"), &address(me))
+    );
+
+    let keys = OneTimeKeys::new([1; 32], friend.as_bytes(), 0);
+    let targets = vec![Target {
+        contract: KISI_SCHEDULER,
+        functions: vec![[1, 2, 3, 4]],
+        tokens: None,
+    }];
+    let open = SessionAction::Open {
+        root: keys.root(),
+        expires: 1_800_003_600,
+        limit: kisi("1"),
+        payments: true,
+        targets,
+    };
+    let shown = add(&other, Action::Session(open));
+    let opened = &shown["session"]["opens"];
+    assert_eq!(shown["kind"], "open_session");
+    assert_eq!(opened["limit"], units("1"), "{shown}");
+    assert_eq!(opened["targets"][0]["contract"], address(KISI_SCHEDULER));
+}
+
+/// Tools give both sides as much money as Ethereum could write down, and then pay.
+#[test]
+fn imagined_riches_still_fit_together() {
+    let shared = SharedNode::new(node());
+    shared.lock().tick(1, true).unwrap();
+    let riches = json!({ "balance": format!("0x{}", "f".repeat(64)) });
+    let (me, other) = (
+        address(account().address()),
+        address(Address::from_bytes([5; 20])),
+    );
+    let accounts = json!({ me.as_str().unwrap(): riches, other.as_str().unwrap(): riches });
+    let call = json!({ "from": me, "to": other, "value": "0xde0b6b3a7640000" });
+    let params = json!([call, "latest", accounts]);
+    let answer = methods::call(&shared, &Filters::default(), "eth_call", &params);
+    let message = answer.as_ref().err().map(|error| error.message.clone());
+    assert_eq!(message, None);
 }

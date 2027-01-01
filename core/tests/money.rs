@@ -4,20 +4,20 @@
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
 
 use kisi_core::{
-    Action, Address, Amount, ChainSpec, Genesis, KISI_SCHEDULER, KISI_VRF, MULTI_SEND, Rules, Step,
-    Transaction, TransactionBody, Upgrade, WRAPPED_KISI,
-    block::Header,
+    Action, Address, Amount, ChainSpec, Genesis, KISI_RANDOM, KISI_SCHEDULER, KISI_VRF, MULTI_SEND,
+    Rules, Step, Transaction, TransactionBody, Upgrade, WRAPPED_KISI,
+    block::{Block, Header},
     consensus::{Ballot, Vote, VoteKind},
-    crypto::{OneTimeKeys, SecretKey, sha3_256},
-    evm::keccak,
-    ledger::{Ledger, build_block_with, genesis_block, validators_after, verify_block},
+    crypto::{Hash, MlDsa44, OneTimeKeys, SecretKey, SignatureScheme, sha3_256},
+    evm::{ACCOUNT_SIGNATURE, keccak},
+    ledger::{BlockError, Ledger, build_block_with, genesis_block, validators_after, verify_block},
     randomness::Links,
     session::{SessionAction, Target},
     staking::{DoubleVote, StakeAction, StakingRules},
-    state::MemoryStore,
+    state::{MemoryStore, StateStore},
     wallet::{Account, SeedPhrase},
 };
 
@@ -55,6 +55,33 @@ fn deployed(code: &[u8]) -> Vec<u8> {
     init
 }
 
+/// A storage of which one single read fails.
+struct BadDisk<'a> {
+    store: &'a MemoryStore,
+    reads: Cell<usize>,
+    fails_at: usize,
+}
+
+impl BadDisk<'_> {
+    fn read(&self) -> anyhow::Result<()> {
+        let number = self.reads.replace(self.reads.get() + 1);
+        anyhow::ensure!(number != self.fails_at, "the disk is broken");
+        Ok(())
+    }
+}
+
+impl StateStore for BadDisk<'_> {
+    fn node(&self, key: &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
+        self.read()?;
+        self.store.node(key)
+    }
+
+    fn value(&self, key: &Hash, version: u64) -> anyhow::Result<Option<Vec<u8>>> {
+        self.read()?;
+        self.store.value(key, version)
+    }
+}
+
 struct Rng(u64, u64);
 impl Rng {
     fn below(&mut self, limit: u64) -> u64 {
@@ -72,6 +99,8 @@ struct Chain {
     supply: u128,
     wallets: Vec<Account>,
     keys: Vec<SecretKey>,
+    /// Lets every single read fail once, for every block.
+    thorough: bool,
 }
 
 impl Chain {
@@ -131,6 +160,7 @@ impl Chain {
             tip,
             wallets,
             keys,
+            thorough: false,
         }
     }
 
@@ -149,9 +179,13 @@ impl Chain {
                 .unwrap();
             Links::new(&self.keys[i], &self.spec.hash(), links.period).reveal(links.left)
         });
-        let new = build_block_with(&self.spec, &self.tip, &self.store, slot, link, txs).unwrap();
+        let new = build_block_with(&self.spec, &self.tip, &self.store, slot, link, txs.clone());
+        let new = new.unwrap();
         let result = verify_block(&self.spec, &self.tip, &self.store, &new.block).unwrap();
         assert_eq!(result.outcomes, new.result.outcomes);
+        if self.thorough || self.tip.height % 9 == 4 {
+            self.notice_bad_disks(&new.block, link, &txs);
+        }
         let done: Vec<_> = new
             .block
             .transactions
@@ -166,6 +200,42 @@ impl Chain {
         }
         self.count();
         done
+    }
+
+    /// One read that fails must never turn into another result, or into the claim that a
+    /// block of somebody else is wrong.
+    fn notice_bad_disks(&self, block: &Block, link: Option<Hash>, txs: &[Transaction]) {
+        let check = |disk: &BadDisk<'_>| {
+            let (spec, tip) = (&self.spec, &self.tip);
+            let checked = verify_block(spec, tip, disk, block).map(|_| ());
+            (checked, disk.reads.get())
+        };
+        let build = |disk: &BadDisk<'_>| {
+            let (spec, tip, slot) = (&self.spec, &self.tip, block.header.slot);
+            let built = build_block_with(spec, tip, disk, slot, link, txs.to_vec());
+            (built.map(|_| ()), disk.reads.get())
+        };
+        let disk = |fails_at| BadDisk {
+            store: &self.store,
+            reads: Cell::new(0),
+            fails_at,
+        };
+        let most = if self.thorough { usize::MAX } else { 60 };
+        let (checked, reads) = check(&disk(usize::MAX));
+        checked.unwrap();
+        for fails_at in (0..reads).step_by(reads / most + 1) {
+            let (checked, _) = check(&disk(fails_at));
+            assert!(
+                matches!(checked, Err(BlockError::Storage(_))),
+                "read {fails_at} of {reads}: {checked:?}"
+            );
+        }
+        let (built, reads) = build(&disk(usize::MAX));
+        built.unwrap();
+        for fails_at in (0..reads).step_by(reads / most + 1) {
+            let (built, _) = build(&disk(fails_at));
+            assert!(built.is_err(), "read {fails_at} of {reads}");
+        }
     }
 
     fn count(&self) {
@@ -571,6 +641,35 @@ fn a_random_mix_conserves_all_money() {
         );
     }
     println!("(succeeded, failed) {accepted:#?}");
+}
+
+/// Two functions read the ledger while a contract runs.
+#[test]
+fn built_in_functions_notice_a_bad_disk() {
+    let mut chain = Chain::new();
+    (3..6).for_each(|slot| drop(chain.add(slot, Vec::new())));
+    chain.thorough = true;
+    let signature = [
+        &aword(chain.wallets[8].address())[..],
+        &[7; 32],
+        &[7; MlDsa44::SIGNATURE_LEN],
+    ];
+    let calls = [
+        (KISI_RANDOM, word(1).to_vec()),
+        (ACCOUNT_SIGNATURE, signature.concat()),
+    ];
+    for (sender, (to, input)) in (6..).zip(calls) {
+        let value = Amount::ZERO;
+        let tx = sign(
+            &chain,
+            sender,
+            0,
+            Action::Call { to, value, input },
+            3_000_000,
+        );
+        let done = chain.add(chain.tip.slot + 1, vec![tx]);
+        assert!(done[0].1);
+    }
 }
 
 fn body(chain: &Chain, sender: u32, nonce: u64, action: Action, gas: u64) -> TransactionBody {

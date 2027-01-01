@@ -725,6 +725,67 @@ fn an_account_with_another_key_cannot_register() {
     assert_eq!(new.rejected[0].1, refused);
 }
 
+/// What belongs to one account has to stay small, because every block reads it as a whole.
+#[test]
+fn nobody_has_stakes_or_withdrawals_in_too_many_places() {
+    let mut chain = Chain::elected();
+    let others: Vec<_> = (WHALE + 1..WHALE + 11)
+        .chain(1_000..1_000 + 17 - 10 - APPOINTED)
+        .collect();
+    chain.known.extend(others.iter().map(|i| address(*i)));
+    let nonce = chain.ledger().account(address(WHALE)).unwrap().nonce;
+    let poor = others[10..].iter().zip(nonce..).map(|(index, nonce)| {
+        let (to, value, input) = (address(*index), kisi("40"), Vec::new());
+        chain.sign(WHALE, nonce, Action::Call { to, value, input })
+    });
+    let slot = chain.tip.slot + 1;
+    let txs: Vec<_> = poor.collect();
+    let new = build_block(&chain.spec, &chain.tip, &chain.store, slot, txs).unwrap();
+    assert_eq!(new.rejected, []);
+    chain.accept(&new);
+    let all = others.iter().map(|index| (*index, register(0, "2")));
+    chain.add(chain.tip.slot + 1, all.collect());
+
+    // It has stakes at the first four already
+    let last = *others.last().unwrap();
+    for index in &others[..others.len() - 1] {
+        chain.add(chain.tip.slot + 1, vec![(WHALE, delegate(*index, "5"))]);
+    }
+    assert_eq!(chain.staker(WHALE).delegations.len(), MAX_ENTRIES);
+    let too_many = StakeError::TooManyEntries;
+    assert_eq!(chain.refusal(WHALE, delegate(last, "5")), too_many);
+    // More at the same ones is fine
+    let first = others[0];
+    chain.add(chain.tip.slot + 1, vec![(WHALE, delegate(first, "5"))]);
+
+    let part = |index| (WHALE, undelegate(index, Some("1")));
+    let places: Vec<_> = (0..APPOINTED)
+        .chain(others.iter().copied())
+        .take(MAX_ENTRIES)
+        .collect();
+    chain.add(
+        chain.tip.slot + 1,
+        places.iter().map(|i| part(*i)).collect(),
+    );
+    let period = chain.overview().period;
+    assert_eq!(chain.staker(WHALE).unbonding.len(), MAX_ENTRIES);
+    // The same place and period share one entry
+    chain.add(chain.tip.slot + 1, vec![part(first)]);
+    chain.check_in_all();
+    chain.next_period(vec![]);
+    assert_eq!(chain.overview().period, period + 1);
+    assert_eq!(chain.refusal(WHALE, part(first).1), too_many);
+    // Nothing was lost by asking, and there is room again after a withdrawal
+    assert_eq!(chain.delegated(WHALE, first), kisi("8"));
+    while chain.overview().period < period + 4 {
+        chain.check_in_all();
+        chain.next_period(vec![]);
+    }
+    chain.add(chain.tip.slot + 1, vec![(WHALE, StakeAction::Withdraw)]);
+    assert!(chain.staker(WHALE).unbonding.is_empty());
+    chain.add(chain.tip.slot + 1, vec![part(first)]);
+}
+
 /// Somebody who fills the list with useless validators keeps nobody out.
 #[test]
 fn a_full_list_makes_room_for_more_stake() {

@@ -54,7 +54,7 @@ export async function recordOf(label: string): Promise<NameRecord> {
 export async function primaryName(address: string): Promise<string | null> {
 	const word = (await ask('nameOf', [await hexOf(address)])) as Hex;
 	const label = labelIn(word);
-	return label && fullName(label);
+	return label ? fullName(label) : null;
 }
 
 export interface Receiver {

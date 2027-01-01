@@ -1,3 +1,7 @@
 # Tools whose first line asks for Node.js run in Bun as well
 [run]
 bun = true
+
+# Lets tests import modules with runes, such as `settings.svelte.ts`
+[test]
+preload = ["./scripts/test-setup.ts"]

@@ -6,9 +6,11 @@ import { SYSTEM_NAMES } from './system';
 
 const DECIMALS = 18;
 
-/** Amount such as `1.5` in the smallest unit. It must not have more decimals. */
+/** Amount such as `1.5` in the smallest unit. Fails if it has more decimals, because the
+ * result would be many times larger. */
 export function toUnits(amount: string, decimals = DECIMALS): bigint {
 	const [whole, fraction = ''] = amount.split('.');
+	if (fraction.length > decimals) throw new RangeError('too many decimals');
 	return BigInt(whole + fraction.padEnd(decimals, '0'));
 }
 
@@ -193,6 +195,6 @@ export function paymentLink(address: string, amount: string | null): string {
 }
 
 export function parsePaymentLink(text: string): { address: string; amount?: string } {
-	const match = /^kisi:([a-z0-9]+)(?:\?amount=(\d+(?:\.\d+)?))?$/i.exec(text.trim());
+	const match = /^kisi:([a-z0-9]+)(?:\?amount=(\d+(?:\.\d{1,18})?))?$/i.exec(text.trim());
 	return match ? { address: match[1], amount: match[2] } : { address: text.trim() };
 }

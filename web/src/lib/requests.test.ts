@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { hashMessage } from 'viem';
+import { address, fakeNode, freshSettings, hexAddress } from '../../scripts/fake-node';
+import { app } from './app.svelte';
+import type { Key, Permissions, Prepared } from './node/types';
+import { carryOut, connect, highestFee, isConnected, isTrustworthy, prepare, read, wishOf, type Asked } from './requests';
+import { rpc } from './rpc';
+import { settings } from './settings.svelte';
+
+const SITE = 'https://game.example';
+const from = hexAddress('1');
+const key = {} as Key;
+const prepared = { chainId: 5474, nonce: 7, gas: 21_000, maxFeePerGas: '3' } as Prepared;
+
+beforeEach(() => {
+	freshSettings();
+	fakeNode();
+	spyOn(console, 'error').mockImplementation(() => {});
+	Object.defineProperty(app, 'chainId', { value: 5474, configurable: true });
+	connect(SITE);
+});
+
+/** Code of the error that a website gets. */
+const codeOf = (answer: Promise<unknown>) =>
+	answer.then(
+		() => undefined,
+		(error) => error.code
+	);
+
+test('only encrypted websites and this computer may ask', () => {
+	for (const origin of [SITE, 'http://localhost:5173', 'http://127.0.0.1']) expect(isTrustworthy(origin)).toBe(true);
+	for (const origin of ['http://game.example', 'null', '', 'file://', 'http://localhost.game.example']) {
+		expect(isTrustworthy(origin)).toBe(false);
+	}
+});
+
+describe('a website', () => {
+	test('that is not connected learns and gets nothing', async () => {
+		const other = 'https://other.example';
+		expect(await codeOf(read(other, 'send', { from, calls: [] }))).toBe(4100);
+		expect(await read(other, 'connect', undefined)).toEqual({ kind: 'connect' });
+	});
+
+	test('has to name the account that it knows', async () => {
+		expect(await codeOf(read(SITE, 'send', { from: hexAddress('2'), calls: [] }))).toBe(4100);
+		expect(await codeOf(read(SITE, 'send', undefined))).toBe(4100);
+		// Another wallet in the same browser
+		app.address = address('2');
+		expect(isConnected(SITE)).toBe(false);
+	});
+
+	test('is stored once, and can come back', () => {
+		connect(SITE);
+		expect(settings.stored.sites).toHaveLength(1);
+		settings.removeSite(SITE);
+		expect(isConnected(SITE)).toBe(false);
+	});
+});
+
+describe('a request', () => {
+	test('to send shows the exact amount in KISI', async () => {
+		const calls = [{ to: hexAddress('2'), value: '0xde0b6b3a7640001' }, { to: hexAddress('3'), data: '0xabcd' }];
+		expect(await read(SITE, 'send', { from, calls })).toEqual({
+			kind: 'send',
+			calls: [
+				{ to: address('2'), value: '1.000000000000000001', input: '0x' },
+				{ to: address('3'), value: '0', input: '0xabcd' }
+			]
+		});
+	});
+
+	test('with nonsense is refused', async () => {
+		for (const call of [{ to: 'x' }, { to: hexAddress('2'), data: 'abc' }, { to: hexAddress('2'), value: 'much' }]) {
+			expect(await codeOf(read(SITE, 'send', { from, calls: [call] }))).toBe(-32602);
+		}
+		expect(await codeOf(read(SITE, 'send', { from }))).toBe(-32602);
+		expect(await codeOf(read(SITE, 'exportWallet', { from }))).toBe(4200);
+	});
+
+	test('to sign a text shows what is signed', async () => {
+		expect(await read(SITE, 'signMessage', { from, message: 'Hello' })).toEqual({
+			kind: 'message',
+			text: 'Hello',
+			hash: hashMessage('Hello')
+		});
+		// The same as bytes
+		expect(await read(SITE, 'signMessage', { from, message: '0x48656c6c6f' })).toMatchObject({
+			text: 'Hello',
+			hash: hashMessage('Hello')
+		});
+		expect(await read(SITE, 'signMessage', { from, message: '0x0001ff' })).toMatchObject({ text: '0x0001ff' });
+	});
+
+	test('to sign data for another chain is refused', async () => {
+		const data = (chainId: number) =>
+			JSON.stringify({
+				types: { EIP712Domain: [{ name: 'chainId', type: 'uint256' }], Note: [{ name: 'text', type: 'string' }] },
+				primaryType: 'Note',
+				domain: { chainId },
+				message: { text: 'hi' }
+			});
+		expect(await read(SITE, 'signTypedData', { from, data: data(5474) })).toMatchObject({ kind: 'typed', type: 'Note' });
+		expect(await codeOf(read(SITE, 'signTypedData', { from, data: data(1) }))).toBe(-32602);
+	});
+
+	test('for a session allows payments only if it says so', async () => {
+		const params = { from, number: 7, root: '0x01', expires: 99, limit: '0xde0b6b3a7640000', targets: [] };
+		const asked = (await read(SITE, 'openSession', params)) as Extract<Asked, { kind: 'open' }>;
+		expect(asked.permissions).toEqual({ expires: 99, limit: '1', payments: false, targets: [] });
+		const sure = (await read(SITE, 'openSession', { ...params, payments: 'yes' })) as typeof asked;
+		expect(sure.permissions.payments).toBe(false);
+	});
+});
+
+describe('what was agreed to', () => {
+	const permissions = { expires: 99, limit: '1', payments: false, targets: [] } as Permissions;
+
+	test('is what gets signed', async () => {
+		const calls = [{ to: address('2'), value: '1' }];
+		const signWish = mock((..._: unknown[]) => '0xsigned');
+		fakeNode({ signWish });
+		const ask = spyOn(rpc, 'ask').mockResolvedValue('0xhash');
+		expect(await carryOut({ kind: 'send', calls }, SITE, key, prepared)).toBe('0xhash');
+		expect(signWish).toHaveBeenCalledWith(key, prepared, { calls });
+		expect(ask).toHaveBeenCalledWith('kisi_sendTransaction', '0xsigned');
+	});
+
+	test('opens no session under another number than the website knows', async () => {
+		const signWish = mock(() => '0xsigned');
+		fakeNode({ signWish, noteSession: () => {} });
+		spyOn(rpc, 'ask').mockResolvedValue('0xhash');
+		const open = { kind: 'open', number: 6, root: '0x01', permissions } as const;
+		expect(await codeOf(carryOut(open, SITE, key, prepared))).toBe(-32000);
+		expect(signWish).not.toHaveBeenCalled();
+		expect(await carryOut({ ...open, number: 7 }, SITE, key, prepared)).toEqual({ hash: '0xhash', number: 7 });
+	});
+
+	test('is never prepared for the chain of somebody else', async () => {
+		fakeNode({ encodeWish: () => '0x' });
+		const answer = { chainId: '0x1562', nonce: '0x7', gas: '0x5208', maxFeePerGas: '0x3', maxPriorityFeePerGas: '0x1' };
+		const ask = spyOn(rpc, 'ask').mockResolvedValue(answer);
+		expect(await prepare({ calls: [] })).toMatchObject({ chainId: 5474, nonce: 7, gas: 21_000, maxFeePerGas: '3' });
+		ask.mockResolvedValue({ ...answer, chainId: '0x1' });
+		expect(prepare({ calls: [] })).rejects.toThrow('another network');
+	});
+
+	test('costs no more than was shown', () => {
+		expect(highestFee(prepared)).toBe('0.000000000000063');
+		expect(wishOf({ kind: 'close', number: 3 })).toEqual({ close: 3 });
+		expect(wishOf({ kind: 'connect' })).toBeUndefined();
+	});
+});

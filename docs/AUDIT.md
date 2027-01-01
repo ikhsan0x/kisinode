@@ -91,6 +91,9 @@ What stays as it is:
 - `core/tests/money.rs` mixes payments, contracts, batches, sponsors, sessions, stakes and penalties at random, and counts all money after every block.
 - `core/tests/decoding.rs` feeds random and damaged bytes to every decoder.
 - `core/tests/chaos.rs` runs random programs that try to confuse the EVM.
+- A disk that fails during any single read never leads to another result, or to the claim that a block of somebody else is wrong (`core/tests/money.rs`).
+- Every RPC method that reads gets thousands of damaged requests. None leads to an internal error (`node/src/rpc/tests.rs`).
+- 79 tests for the web wallet: amounts, passkeys, requests of websites, names and payments to many.
 - About 50 more tests for the rules above, most of them in `chain/tests/network.rs`.
 
 ## Second round: what has happened to other chains

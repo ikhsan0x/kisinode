@@ -508,7 +508,7 @@ pub fn block(node: &Node, header: &Header, full: bool) -> Reply {
 }
 
 /// Everything about a block, for explorers.
-fn native_block(node: &Node, header: &Header) -> Reply {
+pub(super) fn native_block(node: &Node, header: &Header) -> Reply {
     let block = node.store().block(header.height)?.unwrap_or_else(|| Block {
         header: header.clone(),
         transactions: Vec::new(),
