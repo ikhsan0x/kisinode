@@ -342,10 +342,10 @@ export interface Call {
 	namedBy: NamedBy;
 }
 
-/** Function and arguments of a call. `null` if nobody knows them. */
+/** Function and arguments of a call, in any spelling. `null` if nobody knows them. */
 export async function explainCall(to: string | null, input: string): Promise<Call | null> {
 	if (to && !savedAbi(to)) await kisiscan.ask(to);
-	const found = findFunction(to, input.slice(0, 8));
+	const found = findFunction(to, input.slice(0, 8).toLowerCase());
 	const args = found && (await readInput(found.item, input));
 	return args ? { ...found, args } : null;
 }
