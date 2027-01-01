@@ -17,7 +17,12 @@ export interface Frame {
 	gas: number;
 	error?: string;
 	calls: Frame[];
+	/** Calls that are not shown, with everything inside of them. */
+	left: number;
 }
+
+/** A transaction can make thousands of calls. */
+export const MOST_FRAMES = 300;
 
 /** An answer of `callTracer`. */
 interface Traced {
@@ -32,10 +37,21 @@ interface Traced {
 	calls?: Traced[];
 }
 
-async function read(traced: Traced): Promise<Frame> {
+const count = (calls: Traced[]): number => calls.reduce((sum, call) => sum + 1 + count(call.calls ?? []), 0);
+
+/** `room` is how many calls can still be shown, and goes down with each. */
+async function read(traced: Traced, room: { left: number }): Promise<Frame> {
 	const { type: kind, from, to, value, gasUsed, input, error, revertReason } = traced;
 	const inKisi = async (hex: string) => (await app.call('readAddress', hex)).address;
 	const target = to ? await inKisi(to) : null;
+	// In the order in which they happened, and never all at once
+	const inner: Frame[] = [];
+	const all = traced.calls ?? [];
+	for (const call of all) {
+		if (room.left <= 0) break;
+		room.left--;
+		inner.push(await read(call, room));
+	}
 	const calls = target && input.length >= 10 && !kind.startsWith('CREATE');
 	return {
 		kind,
@@ -45,12 +61,14 @@ async function read(traced: Traced): Promise<Frame> {
 		value: fromUnits(BigInt(value ?? 0)),
 		gas: Number(gasUsed),
 		error: error && [error, revertReason].filter(Boolean).join(': '),
-		calls: await Promise.all((traced.calls ?? []).map(read))
+		calls: inner,
+		left: count(all.slice(inner.length))
 	};
 }
 
 /** Runs a transaction once more on the public node, and tells what happened inside. */
 export async function follow(id: string): Promise<Frame> {
 	const hash = `0x${id.trim().replace(/^0x/, '')}`;
-	return read(await rpc.ask<Traced>('debug_traceTransaction', hash, { tracer: 'callTracer' }));
+	const traced = await rpc.ask<Traced>('debug_traceTransaction', hash, { tracer: 'callTracer' });
+	return read(traced, { left: MOST_FRAMES });
 }

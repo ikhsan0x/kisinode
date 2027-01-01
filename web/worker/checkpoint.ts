@@ -12,8 +12,17 @@ export interface Sources {
 const TIMEOUT_MS = 5_000;
 const KEEP_MS = 10 * 60_000;
 
+/** And how long if there was none, so that not every visitor makes it ask again. */
+const RETRY_MS = 15_000;
+
 /** The last answer, as long as this copy of the Worker lives. */
-let known: { network: string; checkpoint: Checkpoint; until: number } | undefined;
+let known: { found?: Found; until: number } | undefined;
+
+interface Found {
+	/** Of the servers, in hexadecimal. */
+	network: string;
+	checkpoint: Checkpoint;
+}
 
 interface Answer {
 	result: { network: string; height: string; hash: string } | null;
@@ -23,7 +32,7 @@ const ask = (url: string, init?: RequestInit) =>
 	fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
 
 /** `undefined` if there is none, or if the servers do not agree. */
-async function find(network: string, { RPC_URL, EXPLORER_URL }: Sources): Promise<Checkpoint | undefined> {
+async function find({ RPC_URL, EXPLORER_URL }: Sources): Promise<Found | undefined> {
 	if (!RPC_URL) return undefined;
 	const reply = await ask(RPC_URL, {
 		method: 'POST',
@@ -31,7 +40,7 @@ async function find(network: string, { RPC_URL, EXPLORER_URL }: Sources): Promis
 		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'kisi_getCheckpoint', params: [] })
 	});
 	const { result } = (await reply.json()) as Answer;
-	if (!result || result.network !== `0x${network}`) return undefined;
+	if (!result) return undefined;
 	const height = Number(result.height);
 	// Anything else could make the block below say more than what is compared
 	if (!Number.isSafeInteger(height) || !/^0x[0-9a-f]{64}$/.test(result.hash)) return undefined;
@@ -44,14 +53,16 @@ async function find(network: string, { RPC_URL, EXPLORER_URL }: Sources): Promis
 		}
 	}
 	// Built from what both servers have named, not from a third field of one of them
-	return { block: `${height}:${result.hash.slice(2)}`, seen: Math.floor(Date.now() / 1000) };
+	const checkpoint = { block: `${height}:${result.hash.slice(2)}`, seen: Math.floor(Date.now() / 1000) };
+	return { network: result.network.slice(2), checkpoint };
 }
 
 export async function answerCheckpoint(network: string, sources: Sources): Promise<Response> {
-	if (known?.network !== network || known.until < Date.now()) {
-		const checkpoint = await find(network, sources).catch(() => undefined);
-		if (!checkpoint) return new Response(null, { status: 204 });
-		known = { network, checkpoint, until: Date.now() + KEEP_MS };
+	if (!known || known.until < Date.now()) {
+		const found = await find(sources).catch(() => undefined);
+		known = { found, until: Date.now() + (found ? KEEP_MS : RETRY_MS) };
 	}
-	return Response.json(known.checkpoint, { headers: { 'Cache-Control': 'public, max-age=600' } });
+	// Whoever asks for other networks does not make the servers work
+	if (known.found?.network !== network) return new Response(null, { status: 204 });
+	return Response.json(known.found.checkpoint, { headers: { 'Cache-Control': 'public, max-age=600' } });
 }

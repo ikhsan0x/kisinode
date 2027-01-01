@@ -17,6 +17,9 @@
 {#snippet map()}
 	<Switch on={stored.onMap} label={t().settings.onMap} onchange={(on) => app.setOnMap(on)} />
 {/snippet}
+{#snippet direct()}
+	<Switch on={stored.direct} label={t().settings.direct} onchange={(on) => app.setDirect(on)} />
+{/snippet}
 
 <Page title={t().settings.title} back={here('')}>
 	<Group title={t().settings.wallet}>
@@ -71,6 +74,7 @@
 	</Group>
 	<Group title={t().settings.node}>
 		<Row icon="pin" label={t().settings.onMap} note={t().settings.onMapNote} end={map} />
+		<Row icon="globe" label={t().settings.direct} note={t().settings.directNote} end={direct} />
 	</Group>
 	<Group title={t().settings.app}>
 		<Row icon="help" label={t().settings.help} href={here('/settings/help')} />

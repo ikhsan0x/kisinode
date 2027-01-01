@@ -111,6 +111,9 @@
 				<Line icon="pin" title={text.map} note={t().settings.onMapNote}>
 					<Switch on={stored.onMap} label={text.map} onchange={(on) => app.setOnMap(on)} />
 				</Line>
+				<Line icon="globe" title={t().settings.direct} note={t().settings.directNote}>
+					<Switch on={stored.direct} label={t().settings.direct} onchange={(on) => app.setDirect(on)} />
+				</Line>
 				<div class="website">
 					<span class="label">{text.website}</span>
 					<Choice

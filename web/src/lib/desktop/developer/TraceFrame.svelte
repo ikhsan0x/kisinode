@@ -28,6 +28,7 @@
 			{#each frame.calls as call, i (i)}<TraceFrame frame={call} />{/each}
 		</ul>
 	{/if}
+	{#if frame.left > 0}<p class="small muted">{text.left(formatInteger(frame.left))}</p>{/if}
 </li>
 
 <style>

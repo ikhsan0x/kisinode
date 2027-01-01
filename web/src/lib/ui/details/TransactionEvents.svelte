@@ -7,9 +7,13 @@
 	import CopyButton from '../CopyButton.svelte';
 
 	let { details }: { details: TransactionDetails } = $props();
+
+	/** A transaction of a stranger can have thousands. */
+	const STEP = 30;
+	let most = $state(STEP);
 </script>
 
-{#each details.logs as log, i (i)}
+{#each details.logs.slice(0, most) as log, i (i)}
 	{#await explainLog(log) then event}
 		<div class="event">
 			<p>
@@ -17,7 +21,7 @@
 				<span class="muted"><AddressLink address={log.address} /></span>
 			</p>
 			{#if event}
-				{#each event.args as { name, text } (name)}
+				{#each event.args as { name, text }, i (i)}
 					<p class="small"><span class="muted">{name}</span> {text}</p>
 				{/each}
 			{:else}
@@ -29,6 +33,9 @@
 		</div>
 	{/await}
 {/each}
+{#if details.logs.length > most}
+	<button class="button quiet fit" type="button" onclick={() => (most += STEP)}>{t().explore.more}</button>
+{/if}
 
 <style>
 	.event {

@@ -71,6 +71,9 @@ export class Live {
 	private timer?: ReturnType<typeof setTimeout>;
 	private pause = SHORTEST_PAUSE_MS;
 	private closed = false;
+	/** Not read yet, the oldest first. */
+	private waiting: Log[] = [];
+	private reading = false;
 
 	/** `contract` is hexadecimal. Without one, all of them count. */
 	constructor(
@@ -122,8 +125,22 @@ export class Live {
 		};
 	}
 
+	/** One transaction can have thousands of events, so only those are read that the list has
+	 * room for, and never more at once. */
 	private async add(logs: Log[]): Promise<void> {
-		const events = await Promise.all(logs.slice(-MOST).map(read));
+		this.waiting = [...this.waiting, ...logs.slice(-MOST)].slice(-MOST);
+		if (this.reading) return;
+		this.reading = true;
+		try {
+			while (this.waiting.length > 0 && !this.closed) await this.show(this.waiting.splice(0));
+		} finally {
+			this.reading = false;
+		}
+	}
+
+	private async show(logs: Log[]): Promise<void> {
+		const settled = await Promise.allSettled(logs.map(read));
+		const events = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
 		const known = new Set(this.events.map(({ key }) => key));
 		const fresh = events.filter(({ key }) => !known.has(key));
 		if (this.closed || fresh.length === 0) return;

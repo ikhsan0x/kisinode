@@ -66,7 +66,10 @@ export class Links {
 		/** Hash of the genesis, which names the room. */
 		private readonly network: string,
 		private readonly events: LinkEvents,
-		onMap: boolean
+		onMap: boolean,
+		/** Whether to connect with other browsers, which learn the internet address of this
+		 * one. The servers are enough. */
+		private direct: boolean
 	) {
 		this.onMap = onMap;
 		for (const url of config.nodes) this.dial(url, 1_000);
@@ -113,12 +116,30 @@ export class Links {
 	setOnMap(onMap: boolean): void {
 		if (onMap === this.onMap) return;
 		this.onMap = onMap;
-		if (this.room) {
-			// Closing can take a while, so do not wait for it
-			this.room.onclose = null;
-			this.room.close();
-		}
+		this.leave();
 		this.enter(1_000);
+	}
+
+	setDirect(direct: boolean): void {
+		if (direct === this.direct) return;
+		this.direct = direct;
+		this.leave();
+		if (direct) this.enter(1_000);
+		else this.hangUp();
+	}
+
+	private leave(): void {
+		if (!this.room) return;
+		// Closing can take a while, so do not wait for it
+		this.room.onclose = this.room.onmessage = null;
+		this.room.close();
+		this.room = undefined;
+	}
+
+	/** Ends everything with other browsers. */
+	private hangUp(): void {
+		[...this.attempts.values()].forEach((attempt) => attempt.close());
+		for (const { peer, kind } of [...this.links.values()]) if (kind === 'browser') this.remove(peer);
 	}
 
 	stop(): void {
@@ -207,7 +228,7 @@ export class Links {
 	// --- Browsers ----------------------------------------------------------------
 
 	private enter(delay: number): void {
-		if (this.stopped) return;
+		if (this.stopped || !this.direct || this.room) return;
 		const url = new URL('/api/signal', location.href);
 		url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
 		url.search = new URLSearchParams({
@@ -228,6 +249,7 @@ export class Links {
 			void this.heard(message);
 		};
 		room.onclose = () => {
+			this.room = undefined;
 			// Existing connections do not need the room
 			this.after(delay, () => this.enter(welcomed ? 1_000 : nextDelay(delay)));
 		};
