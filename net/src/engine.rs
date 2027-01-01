@@ -5,6 +5,7 @@ use kisi_core::{
     block::{Block, Header},
     consensus::{Certificate, Vote},
     crypto::{Hash, sha3_256},
+    merkle_root,
     state::{Entry, Outline},
 };
 
@@ -356,6 +357,13 @@ struct Assembly<T> {
 /// A message that names the transactions of a block.
 trait Announcement {
     fn parts(&self) -> (&Header, &[Hash]);
+
+    /// Whether the header commits to these ids. No signature covers the list itself, so
+    /// whoever passes the message on could put in another one.
+    fn is_whole(&self) -> bool {
+        let (header, ids) = self.parts();
+        header.transactions_root == merkle_root(ids)
+    }
 }
 
 impl Announcement for NewBlock {
@@ -1159,6 +1167,10 @@ impl Engine {
         if let Some(block) = chain.block_with_id(&new.header.id())? {
             return Ok(chain.import(&block, Some(&new.certificate))?);
         }
+        // Everybody writes this list for themselves
+        if !new.is_whole() {
+            return Err(misbehaved("a list of other transactions"));
+        }
         self.new_block = Some(Assembly::new(id, new, chain, now));
         self.continue_new_block(chain)
     }
@@ -1170,6 +1182,11 @@ impl Engine {
         chain: &mut impl Chain,
         now: u64,
     ) -> Result<(), Failure> {
+        // The right one can still come from somebody else. Earlier versions pass on what
+        // they have not compared, so this does not tell who has changed it
+        if !new.is_whole() {
+            return Ok(());
+        }
         if let Some(block) = chain.block_with_id(&new.proposal.ballot.block)? {
             self.relay(Message::Proposal(new.clone()), chain);
             return Ok(chain.consider(new, block)?);

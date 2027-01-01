@@ -2760,6 +2760,43 @@ fn a_block_with_other_transactions_is_not_accepted() {
     assert_eq!(attack.network.heights(), [4]);
 }
 
+/// The list of ids has no signature of its own. So somebody who passes a message on could
+/// replace it.
+#[test]
+fn an_announcement_with_other_ids_is_not_used() {
+    let mut attack = Attack::new().introduce();
+    let mut new = attack.announcement();
+    new.transactions.push([7; 32]);
+    assert!(misbehaved(&attack.send(&Message::NewBlock(new))));
+    assert_eq!(attack.network.heights(), [3]);
+}
+
+#[test]
+fn a_proposal_with_other_ids_leaves_room_for_the_right_one() {
+    const OTHER: PeerId = 667;
+    let (mut network, slot) = listener();
+    introduce(&mut network, 0, OTHER, hello_of(&spec(1), 0, 0xdd));
+    let (new, block) = propose(&network, slot, 0);
+    let id = block.header.id();
+    let mut lists = vec![vec![], vec![[7; 32]], vec![new.transactions[0]; 8_000]];
+    lists.push([&new.transactions[..], &[[7; 32]]].concat());
+    for transactions in lists {
+        let wrong = NewProposal {
+            transactions,
+            ..new.clone()
+        };
+        let output = tell(&mut network, 0, EVIL, &Message::Proposal(wrong));
+        assert_eq!(output, []);
+    }
+    tell(&mut network, 0, OTHER, &Message::Proposal(new.clone()));
+    let answer = Message::BlockTransactions {
+        block: id,
+        transactions: block.transactions,
+    };
+    tell(&mut network, 0, OTHER, &answer);
+    assert_eq!(network.members[0].node.round_block(), Some(id));
+}
+
 /// Blocks that were asked for need the proof first.
 #[test]
 fn a_download_has_to_match_its_proof() {
@@ -3907,31 +3944,38 @@ fn early_votes_of_one_peer_leave_room_for_others() {
     assert!(looked_at(EVIL) && looked_at(OTHER), "{output:?}");
 }
 
-/// The next proposer may be quick. The block of the current slot can still become final.
-#[test]
-fn a_proposal_for_the_next_slot_does_not_displace_the_current_one() {
-    let spec = spec(1);
+/// A node without blocks that [`EVIL`] has introduced itself to, and the current slot.
+fn listener() -> (Network, u64) {
     let mut network = Network::new(0, 5);
     network.members.clear();
     network.now = 60_000;
-    network.join_as(load(&spec, usize::MAX, Disk::new()), None);
-    introduce(&mut network, 0, EVIL, hello_of(&spec, 0, 0xee));
+    network.join_as(load(&spec(1), usize::MAX, Disk::new()), None);
+    introduce(&mut network, 0, EVIL, hello_of(&spec(1), 0, 0xee));
     network.run(100);
     let slot = (network.unix() - START) / 6;
-    let propose = |network: &Network, slot: u64, randomness: u8| {
-        let node = &network.members[0].node;
-        let transactions = vec![transfer(1, 0, randomness)];
-        let block = build_block_with(&spec, node.tip(), node.store(), slot, None, transactions)
-            .unwrap()
-            .block;
-        let ballot = Ballot {
-            height: 1,
-            slot,
-            block: block.header.id(),
-        };
-        let proposal = Proposal::sign(ballot, None, &spec.hash(), &validator_key(0), &[0; 32]);
-        (NewProposal::new(proposal, &block), block)
+    (network, slot)
+}
+
+/// What the only validator could propose to [`listener`].
+fn propose(network: &Network, slot: u64, randomness: u8) -> (NewProposal, Block) {
+    let (spec, node) = (spec(1), &network.members[0].node);
+    let transactions = vec![transfer(1, 0, randomness)];
+    let block = build_block_with(&spec, node.tip(), node.store(), slot, None, transactions)
+        .unwrap()
+        .block;
+    let ballot = Ballot {
+        height: 1,
+        slot,
+        block: block.header.id(),
     };
+    let proposal = Proposal::sign(ballot, None, &spec.hash(), &validator_key(0), &[0; 32]);
+    (NewProposal::new(proposal, &block), block)
+}
+
+/// The next proposer may be quick. The block of the current slot can still become final.
+#[test]
+fn a_proposal_for_the_next_slot_does_not_displace_the_current_one() {
+    let (mut network, slot) = listener();
     let (current, block) = propose(&network, slot, 0);
     let (next, _) = propose(&network, slot + 1, 1);
     tell(&mut network, 0, EVIL, &Message::Proposal(current));
