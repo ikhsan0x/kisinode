@@ -5,9 +5,12 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, ensure};
-use kisi_chain::{Storage, explorer::receiver};
-use kisi_core::{Address, Amount, ledger::Ledger};
+use anyhow::{Context, Result};
+use kisi_chain::{
+    Storage,
+    explorer::{dispersal, helpers, receiver},
+};
+use kisi_core::{Action, Address, Amount, ledger::Ledger, staking::StakeAction};
 use kisinode::Node;
 use serde::{Deserialize, Serialize};
 
@@ -64,19 +67,27 @@ fn collect(node: &Node) -> Result<Accounts> {
         for tx in &block.transactions {
             addresses.insert(tx.body.sender);
             addresses.extend(receiver(&tx.body));
+            addresses.extend(helpers(&tx.body));
+            if let Action::Stake(StakeAction::Delegate { targets }) = &tx.body.action {
+                addresses.extend(targets.iter().map(|(validator, _)| *validator));
+            }
+            let dispersal = dispersal(&tx.body).into_iter();
+            addresses.extend(dispersal.flat_map(|all| all.payments).map(|(to, _)| to));
         }
     }
 
     let ledger = Ledger::at(node.tip(), node.store());
     let mut accounts = Accounts::default();
     let mut total = Amount::ZERO;
+    let mut replaced = Vec::new();
     for address in addresses {
         let account = ledger.account(address)?;
         let key = ledger.public_key(address)?;
-        ensure!(
-            key.is_none_or(|key| Address::from_first_key(&key) == address),
-            "{address} has replaced its key, which cannot be moved yet"
-        );
+        total = total.checked_add(account.balance).context("too much")?;
+        if key.is_some_and(|key| Address::from_first_key(&key) != address) {
+            replaced.push((address, account.balance));
+            continue;
+        }
         if account.balance > Amount::ZERO {
             let balance = account.balance.to_string();
             accounts.balances.insert(address.to_string(), balance);
@@ -84,15 +95,21 @@ fn collect(node: &Node) -> Result<Accounts> {
         if account.nonce > 0 {
             accounts.nonces.insert(address.to_string(), account.nonce);
         }
-        total = total.checked_add(account.balance).context("too much")?;
     }
-    // Nothing creates or destroys coins yet, so a difference means that an account
-    // is missing
+    // One of them must not keep all others from moving
+    for (address, balance) in replaced {
+        eprintln!("NOT MOVED: {address} with {balance} KISI has replaced its key.");
+    }
+    // The addresses that only contracts have paid are not known here
     let mut before = genesis.balances.iter().map(|(_, amount)| *amount);
     let before = before.try_fold(Amount::ZERO, |sum, amount| sum.checked_add(amount));
-    ensure!(
-        before == Some(total),
-        "all balances together are {total} KISI, which is not what there was at the start"
-    );
+    if before != Some(total) {
+        let before = before.context("too much")?;
+        eprintln!(
+            "CHECK THIS: all balances together are {total} KISI, and there were {before} at the \
+             start. Rewards make it more. What contracts hold, have paid out or is staked can be \
+             missing."
+        );
+    }
     Ok(accounts)
 }

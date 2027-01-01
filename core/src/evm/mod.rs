@@ -603,6 +603,11 @@ pub fn keccak(bytes: &[u8]) -> Hash {
     keccak256(bytes).0
 }
 
+/// Where [`Action::Create`](crate::Action::Create) puts a contract.
+pub fn address_of_new_contract(sender: Address, nonce: u64) -> Address {
+    Address::from_bytes(*to_evm(sender).create(nonce).0)
+}
+
 fn to_evm(address: Address) -> evm::Address {
     evm::Address::from(*address.as_bytes())
 }

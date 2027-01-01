@@ -95,7 +95,17 @@ pub fn run(command: Command) -> Result<()> {
             let validators = if validators.is_empty() {
                 let stakes = validators_now(&api)?;
                 let active = stakes.validators.iter().filter(|v| v.votes_percent > 0.0);
-                active.map(|v| parse(&v.name)).collect::<Result<_>>()?
+                let active = active.map(|v| Ok((parse(&v.name)?, v.commission_percent)));
+                let active = active.collect::<Result<Vec<_>>>()?;
+                // It could name only those of its owner
+                if !wallet::is_local(&api.node) {
+                    println!("The node at {} says that these are active:", api.node);
+                    for (validator, commission) in &active {
+                        println!("{validator} (commission {commission}%)");
+                    }
+                    bail!("it is not your own node, so name the validators that you want")
+                }
+                active.into_iter().map(|(name, _)| name).collect()
             } else {
                 let all = validators.iter().map(|address| parse(address));
                 all.collect::<Result<Vec<_>>>()?

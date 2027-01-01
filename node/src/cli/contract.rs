@@ -133,9 +133,7 @@ fn deploy(
         value: payment.amount()?,
         init_code: compiled.code,
     };
-    let receipt = wallet::execute(wallet, action, api)?;
-    let created = receipt["contractAddress"].as_str();
-    let created = address(created.context("the node does not name the address of the contract")?)?;
+    let created = wallet::execute(wallet, action, api)?;
     println!("Contract: {created}");
     println!("          {}", hex_address(created));
     Ok(())
@@ -291,7 +289,7 @@ fn show(value: &DynSolValue) -> String {
         DynSolValue::Address(address) => Address::from_bytes(address.0.0).to_string(),
         DynSolValue::Function(function) => format!("0x{}", hex(&function[..])),
         DynSolValue::Bytes(bytes) => format!("0x{}", hex(bytes)),
-        DynSolValue::String(text) => text.clone(),
+        DynSolValue::String(text) => wallet::plain(text),
         DynSolValue::Array(values) | DynSolValue::FixedArray(values) => {
             format!("[{}]", list(values))
         }

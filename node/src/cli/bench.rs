@@ -103,6 +103,7 @@ pub fn run(options: &Options) -> Result<()> {
         !status.syncing,
         "this node is still catching up. Try again when it is done"
     );
+    api.check_chain(status.chain_id)?;
     let mut bench = Bench {
         api,
         height: status.height,
@@ -302,6 +303,9 @@ impl Bench<'_> {
         extra_gas: u64,
     ) -> Result<Phase> {
         let rules = self.rules();
+        // For each transaction, like everywhere else
+        self.api
+            .check_fee(fee.max, transfer_gas(&rules, true) + extra_gas)?;
         let mut phase = Phase {
             name,
             transactions: jobs.len(),

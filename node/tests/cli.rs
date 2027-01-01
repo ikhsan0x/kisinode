@@ -476,6 +476,9 @@ fn the_benchmark_returns_the_coins_even_after_an_interruption() {
             .to_owned();
         shown.parse::<f64>().unwrap()
     };
+    let refuse = |extra: &[&str]| fail(dir, &[&bench[..], extra].concat());
+    assert!(refuse(&["--chain-id", "1"]).contains("not 1"));
+    assert!(refuse(&["--max-fee", "0"]).contains("--max-fee"));
     let output = run(&["--accounts", "45", "--rounds", "2"]);
     assert!(output.contains("180 transactions"), "{output}");
     assert!(balance() > 999_998.0, "{output}");

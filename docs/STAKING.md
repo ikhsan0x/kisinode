@@ -145,7 +145,7 @@ kisinode stake show
 
 The validator joins in the period after its first check-in, which takes about two hours at most. If the PC is turned off, it leaves the list in the next period, and comes back by itself afterwards.
 
-Other commands are `kisinode stake delegate`, `withdraw` and `claim`. Without an address, `delegate` gives all active validators the same.
+Other commands are `kisinode stake delegate`, `withdraw` and `claim`. Without an address, `delegate` gives all active validators the same. If `--node` names another computer, it only lists them, since that node could name whomever it likes.
 
 ## RPC
 

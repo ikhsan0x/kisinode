@@ -10,7 +10,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Subcommand;
 use kisi_chain::{Fee, Position, genesis_file, hex, hex_address, parse_address, sign};
 use kisi_core::{
-    Action, Amount, AmountError, MAX_STEPS, Step, Transaction,
+    Action, Address, Amount, AmountError, MAX_STEPS, Step, Transaction,
+    evm::address_of_new_contract,
     wallet::{Account, MIN_PASSWORD_CHARS, SeedPhrase, Vault, VaultError, VaultRandomness},
 };
 use kisinode::{
@@ -76,7 +77,7 @@ pub enum Command {
 pub struct Api {
     /// Address of the API of a node.
     #[arg(long, default_value = "http://127.0.0.1:5474")]
-    node: String,
+    pub node: String,
     /// Sign for the network with this number. Needed if the node is on another computer
     /// and its network is not the public one.
     #[arg(long, value_name = "N")]
@@ -289,8 +290,9 @@ struct Prepared {
 }
 
 /// Signs and sends a transaction, and waits until it is in a block. Returns the
-/// receipt in the format of Ethereum.
-pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
+/// address that a new contract gets. It follows from what was signed, so that the node cannot
+/// name another one.
+pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Address> {
     let account = open(file)?;
     let call = json!({
         "from": hex_address(account.address()),
@@ -322,6 +324,7 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
     }
     let gas_limit = number(&prepared.gas)?.try_into()?;
     api.check_fee(fee.max, gas_limit)?;
+    let created = address_of_new_contract(account.address(), position.nonce);
     let tx = sign(&account, position, action, gas_limit, fee, &random());
 
     let id = api.submit(&tx)?;
@@ -338,7 +341,7 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
                 of("status")? == 1,
                 "the transaction failed inside the contract, and only the gas was paid"
             );
-            return Ok(receipt);
+            return Ok(created);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -349,7 +352,7 @@ pub fn execute(file: &Path, action: Action, api: &Api) -> Result<Value> {
 impl Api {
     /// A signature counts on the network that it names, and the node is the one who names
     /// it here. So a node on another computer must not be able to choose.
-    fn check_chain(&self, chain_id: u64) -> Result<()> {
+    pub fn check_chain(&self, chain_id: u64) -> Result<()> {
         let expected = match self.chain_id {
             Some(number) => number,
             // Whoever runs on this computer is trusted, test networks included
@@ -366,7 +369,7 @@ impl Api {
     }
 
     /// The node also suggests the price and the gas.
-    fn check_fee(&self, price: Amount, gas_limit: u64) -> Result<()> {
+    pub fn check_fee(&self, price: Amount, gas_limit: u64) -> Result<()> {
         let most = match self.max_fee {
             Some(amount) => amount,
             None => MAX_FEE.parse().map_err(|_| anyhow!("MAX_FEE is wrong"))?,
@@ -402,8 +405,8 @@ impl Api {
             let error = error["data"].as_str().and_then(contract::explain_error);
             match (message.strip_prefix("execution reverted"), error) {
                 (Some(""), Some(error)) => bail!("the contract refuses: {error}"),
-                (Some(reason), _) => bail!("the contract refuses{reason}"),
-                (None, _) => bail!("the node refuses: {message}"),
+                (Some(reason), _) => bail!("the contract refuses{}", plain(reason)),
+                (None, _) => bail!("the node refuses: {}", plain(message)),
             }
         }
         Ok(serde_json::from_value(response["result"].take())?)
@@ -419,13 +422,29 @@ impl Api {
             Ok(response.body_mut().read_json()?)
         } else {
             let error: ApiError = response.body_mut().read_json()?;
-            bail!(error.message)
+            bail!(plain(&error.message))
         }
     }
 }
 
+/// A text of a stranger, without anything that would control the terminal instead of being
+/// shown.
+pub fn plain(text: &str) -> String {
+    let parts = text.chars().map(|c| {
+        // Marks that change the direction of a text, or cannot be seen
+        let is_hidden = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}');
+        if c.is_control() || is_hidden {
+            c.escape_default().to_string()
+        } else {
+            c.to_string()
+        }
+    });
+    parts.collect()
+}
+
 /// Whether the address of an API names this computer.
-fn is_local(url: &str) -> bool {
+pub fn is_local(url: &str) -> bool {
     // The same type that the requests are made with, so both see the same host
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
         return false;
@@ -458,6 +477,17 @@ mod tests {
             chain_id,
             max_fee: None,
         }
+    }
+
+    /// Contracts choose their texts, and a terminal obeys some of them.
+    #[test]
+    fn texts_of_strangers_do_not_control_the_terminal() {
+        let hostile = "a\u{1b}[2Jb\r\nc\u{202e}d\u{200b}";
+        assert_eq!(plain(hostile), "a\\u{1b}[2Jb\\r\\nc\\u{202e}d\\u{200b}");
+        assert_eq!(
+            plain("Saldo tidak cukup é 你好"),
+            "Saldo tidak cukup é 你好"
+        );
     }
 
     #[test]
