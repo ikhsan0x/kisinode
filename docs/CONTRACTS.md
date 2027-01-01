@@ -169,15 +169,17 @@ Registering a name takes two steps that only have to be one block apart. So whoe
 
 How to use them, with Solidity and viem, is in [DAPPS.md](DAPPS.md#random-numbers). The addresses and ABIs for websites are in `contracts.js` of [the library](../sdk/README.md).
 
-## Ready, but not on the public network yet
+## Made by everybody, for everybody
 
-In `contracts/src/kit`, compiled with Solidity 0.9.0:
+Ordinary contracts on the public network since January 1, 2027, from `contracts/src/kit`. Nobody owns them, and nobody can change them. Their source code is verified on KisiScan. Other networks do not have them.
 
-| Contract | For |
-|---|---|
-| `KisiFactory` | Tokens and collections of unique tokens, for about 40% less gas than an own copy, with `permit` for post-quantum signatures ([KIP-16](../kips/kip-16.md)) |
-| `SharedWalletFactory` | Money that only moves if, for example, two of three people agree ([KIP-17](../kips/kip-17.md)) |
-| `KisiProofs` | Certificates, attendance and documents that everybody can check ([KIP-18](../kips/kip-18.md)) |
+| Address | Contract | For |
+|---|---|---|
+| `0xEAF04Bb89476A62df19Bef77581f06C766b9ca2b` | `KisiFactory` | Tokens and collections of unique tokens, for about 40% less gas than an own copy, with `permit` for post-quantum signatures ([KIP-16](../kips/kip-16.md)) |
+| `0x4AB6193cE351DbE688016d8EC5cC785C6E5A95c6` | `SharedWalletFactory` | Money that only moves if, for example, two of three people agree ([KIP-17](../kips/kip-17.md)) |
+| `0x4ac0a11B21c5d78602a0a9952D6A5c24D32cDCF4` | `KisiProofs` | Certificates, attendance and documents that everybody can check ([KIP-18](../kips/kip-18.md)) |
+
+The factories copy the code of `0x0E65Ed1C25e24D5490bE588Fd2B82523b3C50B76` (token), `0xF78F4BD51aAD873E3d4c7bdF5Fc9f1D500d48405` (collection) and `0x90d5580C870d3ccB28E098444030d06B6c9BE7dd` (shared wallet). Do not use these three directly.
 
 ## Activating contracts
 

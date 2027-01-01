@@ -2,7 +2,7 @@
 kip: 17
 title: Shared wallets
 kind: Interface
-status: Review
+status: Last Call
 created: 2027-01-01
 requires: 5
 ---
@@ -17,7 +17,7 @@ With one key, one lost phone or one dishonest person is enough to lose everythin
 
 ## Rules
 
-Source: `contracts/src/kit/SharedWallet.sol` and `SharedWalletFactory.sol`, compiled with Solidity 0.9.0.
+Source: `contracts/src/kit/SharedWallet.sol` and `SharedWalletFactory.sol`, compiled with Solidity 0.9.0. The factory of the public network is `0x4AB6193cE351DbE688016d8EC5cC785C6E5A95c6`.
 
 **Making one.** `createWallet(address[] owners, uint8 threshold, bytes32 salt)` of the factory. 1 to 16 owners, without zero, the wallet itself or anybody twice. The address follows from exactly these values (`walletAddress`), so money can wait there before, and it does not matter who creates it. `walletAddress` fails if such a wallet can never exist. If it exists already, nothing happens, unless it has other owners by now. Then `createWallet` fails.
 

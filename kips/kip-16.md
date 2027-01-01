@@ -2,7 +2,7 @@
 kip: 16
 title: Tokens and collections from a factory
 kind: Interface
-status: Review
+status: Last Call
 created: 2027-01-01
 requires: 5
 ---
@@ -20,7 +20,7 @@ A contract makes tokens (ERC-20) and collections of unique tokens (ERC-721) with
 
 ## Rules
 
-Source: `contracts/src/kit`, compiled with Solidity 0.9.0. Nobody owns the factory, and it has no power over what it has made.
+Source: `contracts/src/kit`, compiled with Solidity 0.9.0. The factory of the public network is `0xEAF04Bb89476A62df19Bef77581f06C766b9ca2b`. Nobody owns the factory, and it has no power over what it has made.
 
 **`KisiFactory`**
 

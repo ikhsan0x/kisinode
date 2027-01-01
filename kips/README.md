@@ -19,9 +19,9 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | [13](kip-13.md) | Payments to many, and CreateX | Chain | Final |
 | [14](kip-14.md) | Names that end in .kisi | Chain | Final |
 | [15](kip-15.md) | No call makes KISI | Chain | Review |
-| [16](kip-16.md) | Tokens and collections from a factory | Interface | Review |
-| [17](kip-17.md) | Shared wallets | Interface | Review |
-| [18](kip-18.md) | Proofs | Interface | Review |
+| [16](kip-16.md) | Tokens and collections from a factory | Interface | Last Call |
+| [17](kip-17.md) | Shared wallets | Interface | Last Call |
+| [18](kip-18.md) | Proofs | Interface | Last Call |
 
 KIP-10 to KIP-14 started together at slot 67200 (December 29, 2026, 13:20 UTC), with one entry in `upgrades` of `web/static/network.json`. The first block with these rules is block 498.
 

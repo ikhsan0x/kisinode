@@ -2,7 +2,7 @@
 kip: 18
 title: Proofs
 kind: Interface
-status: Review
+status: Last Call
 created: 2027-01-01
 requires: 5
 ---
@@ -17,7 +17,7 @@ Paper and pictures are easy to copy. What is missing is not a place for document
 
 ## Rules
 
-Source: `contracts/src/kit/KisiProofs.sol`, compiled with Solidity 0.9.0. Nobody owns the contract.
+Source: `contracts/src/kit/KisiProofs.sol`, compiled with Solidity 0.9.0. On the public network, it is at `0x4ac0a11B21c5d78602a0a9952D6A5c24D32cDCF4`. Nobody owns the contract.
 
 A proof belongs to four values: the **issuer**, a **topic**, the **subject** whom it is about, and the **content**, which is the hash of a document. Either of the last two can be zero, but not both.
 
