@@ -5,11 +5,14 @@
 
 mod book;
 mod emission;
+mod waiting;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
 pub(crate) use book::{Book, Payout, Request};
 pub use emission::emitted_after;
+pub use waiting::Newcomer;
+pub(crate) use waiting::{Settled, Waiting, join};
 
 use crate::{
     Address, Amount, ValidatorSet,

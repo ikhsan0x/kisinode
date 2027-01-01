@@ -24,8 +24,8 @@ use crate::{
     randomness::{Commitment, Commitments, Random},
     session::{SessionError, Sessions},
     staking::{
-        Book, Overview, Payout, Request, StakeAction, StakeError, Staker, StakingRules, Unbonding,
-        Validator,
+        Book, Newcomer, Overview, Payout, Pot, Request, Settled, StakeAction, StakeError, Staker,
+        StakingRules, Unbonding, Validator,
     },
     state::{Account, State, StateKey, StateStore},
     system,
@@ -129,12 +129,39 @@ impl<'a, S: StateStore> Ledger<'a, S> {
         self.0.overview()
     }
 
+    /// Without the stake that waits for the next election, see [`Self::newcomers`].
     pub fn validator(&self, address: Address) -> anyhow::Result<Option<Validator>> {
-        self.0.validator(address)
+        Ok(self.settled()?.validator(address)?.map(|(known, _)| known))
     }
 
+    /// Stake of this validator that earns nothing until the next election.
+    pub fn newcomers(&self, validator: Address) -> anyhow::Result<Pot> {
+        let known = self.settled()?.validator(validator)?;
+        Ok(known.map_or_else(Pot::default, |(_, waiting)| waiting))
+    }
+
+    /// All stake of this validator, which counts in the next election.
+    pub fn stake_of(&self, validator: Address) -> anyhow::Result<Amount> {
+        let Some((known, waiting)) = self.settled()?.validator(validator)? else {
+            return Ok(Amount::ZERO);
+        };
+        let all = known.stake.money.checked_add(waiting.money);
+        all.ok_or_else(overflow)
+    }
+
+    /// Without what waits for the next election, see [`Self::new_stakes`].
     pub fn staker(&self, address: Address) -> anyhow::Result<Staker> {
-        self.0.staker(address)
+        Ok(self.settled()?.staker(address)?.0)
+    }
+
+    /// What an account has delegated since the last election.
+    pub fn new_stakes(&self, address: Address) -> anyhow::Result<Vec<Newcomer>> {
+        Ok(self.settled()?.staker(address)?.1)
+    }
+
+    fn settled(&self) -> anyhow::Result<Settled<'a, S>> {
+        let period = self.0.overview()?.map_or(0, |overview| overview.period);
+        Ok(Settled::new(self.0, period))
     }
 
     /// What a stake on its way back is worth now.
@@ -294,7 +321,13 @@ impl<'a, S: StateStore> Execution<'a, S> {
         let Some(rules) = self.spec.staking_at(self.slot) else {
             return Ok(());
         };
-        let mut book = Book::open(self.state, rules, &self.validators, self.slot)?;
+        let mut book = Book::open(
+            self.state,
+            rules,
+            &self.validators,
+            self.slot,
+            self.spec.revised_at(self.slot),
+        )?;
         if book.is_period_over(self.slot) {
             let start = book.rewards_from().unwrap_or(self.slot);
             let emitted = self.spec.emitted_at(self.slot, start);

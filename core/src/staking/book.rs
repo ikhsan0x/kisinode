@@ -1,11 +1,15 @@
-use std::{cmp::Reverse, collections::BTreeMap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use anyhow::{Context, Result};
 
 use super::{
     COMMUNITY_PERCENT, DoubleVote, MAX_CANDIDATES, MAX_COMMISSION, MAX_ENTRIES, MIN_DELEGATION,
-    Overview, PENALTY_PERCENT, Pot, REGISTRATION_FEE, REPORTER_PERCENT, StakeAction, StakeError,
-    Staker, StakingRules, Unbonding, Validator, mul_div, percent_of,
+    Newcomer, Overview, PENALTY_PERCENT, Pot, REGISTRATION_FEE, REPORTER_PERCENT, StakeAction,
+    StakeError, Staker, StakingRules, Unbonding, Validator, Waiting, join, mul_div, percent_of,
+    waiting::give,
 };
 use crate::{
     Address, Amount, ValidatorSet,
@@ -20,6 +24,8 @@ const CORRUPT: &str = "the stakes do not add up, so the stored state is corrupt"
 pub(crate) struct Book<'a, S> {
     state: State<'a, S>,
     rules: &'a StakingRules,
+    /// Whether the rules of KIP-20 apply.
+    is_revised: bool,
     /// As it is in the state. `None` before the first block with stakes.
     stored: Option<Overview>,
     overview: Overview,
@@ -27,6 +33,11 @@ pub(crate) struct Book<'a, S> {
     stakers: BTreeMap<Address, Staker>,
     /// Stake that is on its way back, by validator and period.
     unbonding: BTreeMap<(Address, u64), Pot>,
+    /// Stake that waits for the next election, by validator and by owner.
+    waiting: BTreeMap<Address, Waiting>,
+    newcomers: BTreeMap<Address, Vec<Newcomer>>,
+    /// What such stake has become, by validator and period.
+    joined: BTreeMap<(Address, u64), Pot>,
     elected: Option<ValidatorSet>,
 }
 
@@ -36,11 +47,15 @@ impl<S> Clone for Book<'_, S> {
         Self {
             state: self.state,
             rules: self.rules,
+            is_revised: self.is_revised,
             stored: self.stored.clone(),
             overview: self.overview.clone(),
             validators: self.validators.clone(),
             stakers: self.stakers.clone(),
             unbonding: self.unbonding.clone(),
+            waiting: self.waiting.clone(),
+            newcomers: self.newcomers.clone(),
+            joined: self.joined.clone(),
             elected: self.elected.clone(),
         }
     }
@@ -77,11 +92,13 @@ impl<'a, S: StateStore> Book<'a, S> {
         rules: &'a StakingRules,
         appointed: &ValidatorSet,
         slot: u64,
+        is_revised: bool,
     ) -> Result<Self> {
         let stored = state.overview()?;
         let mut book = Self {
             state,
             rules,
+            is_revised,
             overview: stored.clone().unwrap_or(Overview {
                 period: 1,
                 started: slot,
@@ -93,6 +110,9 @@ impl<'a, S: StateStore> Book<'a, S> {
             validators: BTreeMap::new(),
             stakers: BTreeMap::new(),
             unbonding: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            newcomers: BTreeMap::new(),
+            joined: BTreeMap::new(),
             elected: None,
         };
         if book.stored.is_none() {
@@ -176,13 +196,13 @@ impl<'a, S: StateStore> Book<'a, S> {
     }
 
     /// `None` if the current validators should remain.
-    fn elect(&self, current: &ValidatorSet, seed: Hash) -> Result<Option<ValidatorSet>> {
+    fn elect(&mut self, current: &ValidatorSet, seed: Hash) -> Result<Option<ValidatorSet>> {
         let mut candidates = Vec::new();
-        for address in &self.overview.candidates {
-            let validator = self.validator(*address)?.context(CORRUPT)?;
-            let stake = validator.stake.money;
+        for address in self.overview.candidates.clone() {
+            let validator = self.validator(address)?.context(CORRUPT)?;
+            let stake = self.total_stake(address, &validator)?;
             if self.is_present(&validator) && stake >= self.rules.min_stake {
-                candidates.push((Reverse(stake), *address, validator.key));
+                candidates.push((Reverse(stake), address, validator.key));
             }
         }
         candidates.sort_by_key(|(stake, address, _)| (*stake, *address));
@@ -207,11 +227,12 @@ impl<'a, S: StateStore> Book<'a, S> {
 
     /// Whether almost everybody has either checked in or wants to leave. Otherwise,
     /// somebody who keeps check-ins out of the blocks could get rid of the others.
-    fn can_leave(&self, current: &ValidatorSet) -> Result<bool> {
+    fn can_leave(&mut self, current: &ValidatorSet) -> Result<bool> {
         let mut agreed = Vec::new();
         for (number, address) in (0..).zip(current.addresses()) {
             let validator = self.validator(address)?.context(CORRUPT)?;
-            let leaves = validator.banned || validator.stake.money < self.rules.min_stake;
+            let stake = self.total_stake(address, &validator)?;
+            let leaves = validator.banned || stake < self.rules.min_stake;
             if leaves || self.is_present(&validator) {
                 agreed.push(number);
             }
@@ -251,7 +272,7 @@ impl<'a, S: StateStore> Book<'a, S> {
                 payout.told = Some(money);
                 payout.accounts.push((sender, money));
             }
-            StakeAction::CheckIn | StakeAction::CheckInWithLink { .. } => self.check_in(sender)?,
+            StakeAction::CheckIn | StakeAction::CheckInWithLink { .. } => self.check_in(request)?,
             StakeAction::Report(proof) => {
                 let penalty = self.punish(request, proof)?;
                 let reward = percent_of(REPORTER_PERCENT, penalty);
@@ -293,7 +314,7 @@ impl<'a, S: StateStore> Book<'a, S> {
             return Err(StakeError::Banned.into());
         }
         if self.overview.candidates.len() >= MAX_CANDIDATES {
-            let stake = validator.stake.money.checked_add(amount);
+            let stake = self.total_stake(sender, &validator)?.checked_add(amount);
             self.make_room(stake.context(CORRUPT)?)?;
         }
         self.validators.insert(sender, validator);
@@ -304,8 +325,9 @@ impl<'a, S: StateStore> Book<'a, S> {
 
     fn make_room(&mut self, stake: Amount) -> Result<(), ApplyError> {
         let mut least: Option<(Amount, usize)> = None;
-        for (position, address) in self.overview.candidates.iter().enumerate() {
-            let money = self.validator(*address)?.context(CORRUPT)?.stake.money;
+        for (position, address) in self.overview.candidates.clone().into_iter().enumerate() {
+            let validator = self.validator(address)?.context(CORRUPT)?;
+            let money = self.total_stake(address, &validator)?;
             least = Some(least.map_or((money, position), |least| least.min((money, position))));
         }
         match least {
@@ -335,11 +357,14 @@ impl<'a, S: StateStore> Book<'a, S> {
         if !self.overview.candidates.contains(&address) {
             return Err(StakeError::UnknownValidator.into());
         }
+        if self.is_revised {
+            return self.delegate_newly(owner, address, amount);
+        }
         let shares = validator.stake.add(amount).context(CORRUPT)?;
         if shares == 0 {
             return Err(StakeError::AmountTooSmall.into());
         }
-        let mut staker = self.staker(owner)?;
+        let (mut staker, _) = self.staker(owner)?;
         let delegations = &mut staker.delegations;
         match delegations.iter().position(|(other, _)| *other == address) {
             Some(position) => {
@@ -356,39 +381,130 @@ impl<'a, S: StateStore> Book<'a, S> {
         Ok(())
     }
 
+    /// The stake waits for the next election, and earns nothing until then.
+    fn delegate_newly(
+        &mut self,
+        owner: Address,
+        address: Address,
+        amount: Amount,
+    ) -> Result<(), ApplyError> {
+        let (staker, mut newcomers) = self.staker(owner)?;
+        let mut places: BTreeSet<_> = staker.delegations.iter().map(|(v, _)| *v).collect();
+        places.extend(newcomers.iter().map(|new| new.validator));
+        if !places.contains(&address) && places.len() >= MAX_ENTRIES {
+            return Err(StakeError::TooManyEntries.into());
+        }
+        let mut waiting = self.waiting(address)?;
+        let shares = waiting.pot.add(amount).context(CORRUPT)?;
+        match newcomers.iter_mut().find(|new| new.validator == address) {
+            Some(new) => new.shares = new.shares.checked_add(shares).context(CORRUPT)?,
+            None => newcomers.push(Newcomer {
+                validator: address,
+                period: self.overview.period,
+                shares,
+            }),
+        }
+        self.waiting.insert(address, waiting);
+        self.newcomers.insert(owner, newcomers);
+        Ok(())
+    }
+
+    /// Takes back what waits for the next election first, since it earns nothing yet.
+    /// Returns what has to come from the rest, or `None` for all of it.
+    fn undelegate_newly(
+        &mut self,
+        owner: Address,
+        address: Address,
+        amount: Option<Amount>,
+    ) -> Result<(Amount, Option<Amount>), ApplyError> {
+        let (staker, mut newcomers) = self.staker(owner)?;
+        let position = newcomers.iter().position(|new| new.validator == address);
+        let Some(position) = position else {
+            return Ok((Amount::ZERO, amount));
+        };
+        let validator = self.validator(address)?.context(CORRUPT)?;
+        let old = staker.delegations.iter().find(|(v, _)| *v == address);
+        let old = old.map_or(Amount::ZERO, |(_, shares)| {
+            validator.stake.value_of(*shares)
+        });
+        let mut waiting = self.waiting(address)?;
+        let owned = newcomers[position].shares;
+        let new = waiting.pot.value_of(owned);
+        let all = old.checked_add(new).context(CORRUPT)?;
+        let rest = match amount {
+            None => None,
+            Some(amount) if amount < MIN_DELEGATION => {
+                return Err(StakeError::AmountTooSmall.into());
+            }
+            Some(amount) => {
+                let left = all.checked_sub(amount).ok_or(StakeError::NotDelegated)?;
+                (left >= MIN_DELEGATION).then_some(amount)
+            }
+        };
+        let shares = match rest {
+            Some(amount) if amount < new => waiting.pot.shares_for(amount),
+            _ => owned,
+        };
+        let money = waiting.pot.remove(shares).context(CORRUPT)?;
+        if shares == owned {
+            newcomers.remove(position);
+        } else {
+            newcomers[position].shares = owned - shares;
+        }
+        self.waiting.insert(address, waiting);
+        self.newcomers.insert(owner, newcomers);
+        // What rounding gave too much is not asked for twice
+        let rest = rest.map(|amount| amount.checked_sub(money).unwrap_or_default());
+        Ok((money, rest))
+    }
+
     fn undelegate(
         &mut self,
         owner: Address,
         address: Address,
         amount: Option<Amount>,
     ) -> Result<Amount, ApplyError> {
-        let mut staker = self.staker(owner)?;
+        let (new, amount) = self.undelegate_newly(owner, address, amount)?;
+        let is_mixed = new > Amount::ZERO;
+        let (mut staker, _) = self.staker(owner)?;
         let position = staker.delegations.iter().position(|(v, _)| *v == address);
-        let position = position.ok_or(StakeError::NotDelegated)?;
-        let mut validator = self.validator(address)?.context(CORRUPT)?;
-        let stake = &mut validator.stake;
-        let owned = staker.delegations[position].1;
-        let shares = match amount {
-            None => owned,
-            Some(amount) if amount < MIN_DELEGATION => {
-                return Err(StakeError::AmountTooSmall.into());
-            }
-            Some(amount) => {
-                let left = owned
-                    .checked_sub(stake.shares_for(amount))
-                    .ok_or(StakeError::NotDelegated)?;
-                if stake.value_of(left) < MIN_DELEGATION {
-                    owned
+        let mut money = new;
+        match position {
+            // The new part was enough
+            _ if is_mixed && amount == Some(Amount::ZERO) => {}
+            None if is_mixed => {}
+            None => return Err(StakeError::NotDelegated.into()),
+            Some(position) => {
+                let mut validator = self.validator(address)?.context(CORRUPT)?;
+                let stake = &mut validator.stake;
+                let owned = staker.delegations[position].1;
+                let shares = match amount {
+                    None => owned,
+                    // Together with the new part, it was checked before
+                    Some(amount) if is_mixed => stake.shares_for(amount).min(owned),
+                    Some(amount) if amount < MIN_DELEGATION => {
+                        return Err(StakeError::AmountTooSmall.into());
+                    }
+                    Some(amount) => {
+                        let left = owned
+                            .checked_sub(stake.shares_for(amount))
+                            .ok_or(StakeError::NotDelegated)?;
+                        if stake.value_of(left) < MIN_DELEGATION {
+                            owned
+                        } else {
+                            owned - left
+                        }
+                    }
+                };
+                let old = stake.remove(shares).context(CORRUPT)?;
+                money = money.checked_add(old).context(CORRUPT)?;
+                if shares == owned {
+                    staker.delegations.remove(position);
                 } else {
-                    owned - left
+                    staker.delegations[position].1 = owned - shares;
                 }
+                self.validators.insert(address, validator);
             }
-        };
-        let money = stake.remove(shares).context(CORRUPT)?;
-        if shares == owned {
-            staker.delegations.remove(position);
-        } else {
-            staker.delegations[position].1 = owned - shares;
         }
 
         let period = self.overview.period;
@@ -410,14 +526,13 @@ impl<'a, S: StateStore> Book<'a, S> {
                 shares,
             }),
         }
-        self.validators.insert(address, validator);
         self.stakers.insert(owner, staker);
         self.unbonding.insert((address, period), pot);
         Ok(money)
     }
 
     fn withdraw(&mut self, owner: Address) -> Result<Amount, ApplyError> {
-        let mut staker = self.staker(owner)?;
+        let (mut staker, _) = self.staker(owner)?;
         let waited = |entry: &Unbonding| {
             entry.period.saturating_add(self.rules.unbonding_periods) <= self.overview.period
         };
@@ -437,12 +552,13 @@ impl<'a, S: StateStore> Book<'a, S> {
         Ok(sum)
     }
 
-    fn check_in(&mut self, sender: Address) -> Result<(), ApplyError> {
+    fn check_in(&mut self, request: &Request) -> Result<(), ApplyError> {
+        let sender = request.sender;
         let mut validator = self
             .validator(sender)?
             .filter(|_| self.overview.candidates.contains(&sender))
             .ok_or(StakeError::UnknownValidator)?;
-        if validator.stake.money < self.rules.min_stake {
+        if self.total_stake(sender, &validator)? < self.rules.min_stake {
             return Err(StakeError::StakeTooLow.into());
         }
         if validator.checked_in == self.overview.period {
@@ -475,6 +591,12 @@ impl<'a, S: StateStore> Book<'a, S> {
         let mut sum = penalize(&mut validator.stake).context(CORRUPT)?;
         self.validators.insert(address, validator);
         self.overview.candidates.retain(|other| *other != address);
+        let mut waiting = self.waiting(address)?;
+        if waiting.pot.shares > 0 {
+            let penalty = penalize(&mut waiting.pot).context(CORRUPT)?;
+            sum = sum.checked_add(penalty).context(CORRUPT)?;
+            self.waiting.insert(address, waiting);
+        }
         let newest = self.overview.period;
         for period in newest.saturating_sub(periods)..=newest {
             let mut pot = self.unbonding(address, period)?;
@@ -487,18 +609,88 @@ impl<'a, S: StateStore> Book<'a, S> {
         Ok(sum)
     }
 
-    fn validator(&self, address: Address) -> Result<Option<Validator>> {
-        match self.validators.get(&address) {
-            Some(validator) => Ok(Some(validator.clone())),
-            None => self.state.validator(address),
+    /// With all stake that does not wait anymore.
+    fn validator(&mut self, address: Address) -> Result<Option<Validator>> {
+        let known = match self.validators.get(&address) {
+            Some(validator) => Some(validator.clone()),
+            None => self.state.validator(address)?,
+        };
+        let Some(mut validator) = known else {
+            return Ok(None);
+        };
+        if self.is_revised {
+            let waiting = self.stored_waiting(address)?;
+            if waiting.pot.shares > 0 && waiting.period < self.overview.period {
+                let note = join(&mut validator, waiting.pot).context(CORRUPT)?;
+                self.joined.insert((address, waiting.period), note);
+                self.waiting.insert(address, Waiting::default());
+                self.validators.insert(address, validator.clone());
+            }
+        }
+        Ok(Some(validator))
+    }
+
+    fn stored_waiting(&self, address: Address) -> Result<Waiting> {
+        match self.waiting.get(&address) {
+            Some(waiting) => Ok(*waiting),
+            None => Ok(self.state.waiting(address)?.unwrap_or_default()),
         }
     }
 
-    fn staker(&self, address: Address) -> Result<Staker> {
-        match self.stakers.get(&address) {
-            Some(staker) => Ok(staker.clone()),
-            None => self.state.staker(address),
+    /// Stake that waits for the next election.
+    fn waiting(&mut self, address: Address) -> Result<Waiting> {
+        // What is older belongs to the validator by now
+        self.validator(address)?;
+        let waiting = self.stored_waiting(address)?;
+        Ok(Waiting {
+            period: self.overview.period,
+            pot: waiting.pot,
+        })
+    }
+
+    /// Everything that can be lost, and that counts in the next election.
+    fn total_stake(&mut self, address: Address, validator: &Validator) -> Result<Amount> {
+        if !self.is_revised {
+            return Ok(validator.stake.money);
         }
+        let waiting = self.waiting(address)?.pot.money;
+        validator.stake.money.checked_add(waiting).context(CORRUPT)
+    }
+
+    /// Everything that somebody has staked, and what of it waits for the next election.
+    fn staker(&mut self, address: Address) -> Result<(Staker, Vec<Newcomer>)> {
+        let mut staker = match self.stakers.get(&address) {
+            Some(staker) => staker.clone(),
+            None => self.state.staker(address)?,
+        };
+        if !self.is_revised {
+            return Ok((staker, Vec::new()));
+        }
+        let newcomers = match self.newcomers.get(&address) {
+            Some(newcomers) => newcomers.clone(),
+            None => self.state.newcomers(address)?,
+        };
+        let now = self.overview.period;
+        let (ready, waiting): (Vec<_>, Vec<_>) =
+            newcomers.into_iter().partition(|new| new.period < now);
+        if ready.is_empty() {
+            return Ok((staker, waiting));
+        }
+        for new in ready {
+            // Leaves the note, if nobody did before
+            self.validator(new.validator)?;
+            let place = (new.validator, new.period);
+            let mut note = match self.joined.get(&place) {
+                Some(note) => *note,
+                None => self.state.joined(new.validator, new.period)?,
+            };
+            let shares = note.remove(new.shares).context(CORRUPT)?;
+            self.joined.insert(place, note);
+            give(&mut staker, new.validator, shares.units()).context(CORRUPT)?;
+        }
+        self.stakers.insert(address, staker.clone());
+        self.newcomers.insert(address, waiting.clone());
+        Ok((staker, waiting))
     }
 
     fn unbonding(&self, validator: Address, period: u64) -> Result<Pot> {
@@ -526,6 +718,18 @@ impl<'a, S: StateStore> Book<'a, S> {
         for ((validator, period), pot) in &self.unbonding {
             let value = (pot.shares > 0).then(|| encode(pot));
             changes.push((StateKey::Unbonding(*validator, *period), value));
+        }
+        for (address, waiting) in &self.waiting {
+            let value = (waiting.pot.shares > 0).then(|| encode(waiting));
+            changes.push((StateKey::Waiting(*address), value));
+        }
+        for ((validator, period), note) in &self.joined {
+            let value = (note.shares > 0).then(|| encode(note));
+            changes.push((StateKey::Joined(*validator, *period), value));
+        }
+        for (address, newcomers) in &self.newcomers {
+            let value = (!newcomers.is_empty()).then(|| encode(newcomers));
+            changes.push((StateKey::Newcomers(*address), value));
         }
         if let Some(elected) = &self.elected {
             changes.push((StateKey::Validators, elected.encode_elected()));

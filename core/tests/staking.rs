@@ -37,6 +37,11 @@ const APPOINTED: u32 = 4;
 /// Owns almost everything.
 const WHALE: u32 = 10;
 
+/// Whether this file runs as a part of `revised.rs`, with the rules of kips/kip-20.md.
+fn is_revised() -> bool {
+    module_path!().contains("revised")
+}
+
 fn kisi(text: &str) -> Amount {
     text.parse().unwrap()
 }
@@ -80,6 +85,11 @@ impl Chain {
     }
 
     fn with_rules(staking: StakingRules) -> Self {
+        Self::with_upgrades(staking, is_revised().then_some(START))
+    }
+
+    /// With the rules of KIP-20 from a slot on.
+    fn with_upgrades(staking: StakingRules, revised: Option<u64>) -> Self {
         let validators = (0..APPOINTED).map(|index| account(index).public_key());
         let whale = (address(WHALE), kisi("990000"));
         let others = (WHALE + 1..WHALE + 11).map(|index| (address(index), kisi("1000")));
@@ -88,7 +98,10 @@ impl Chain {
         let genesis = Genesis {
             chain_id: CHAIN_ID,
             start_time: 1_800_000_000,
-            rules: Rules::default(),
+            rules: Rules {
+                gas_limit: 60_000_000,
+                ..Rules::default()
+            },
             community_pool: POOL,
             validators: validators.collect(),
             balances,
@@ -97,9 +110,19 @@ impl Chain {
         let upgrade = Upgrade {
             slot: START,
             staking: Some(staking),
+            contracts: revised.is_some(),
+            extended: revised.is_some(),
+            services: revised.is_some(),
+            revised: revised == Some(START),
             ..Upgrade::default()
         };
-        let spec = ChainSpec::new(genesis, vec![upgrade]).unwrap();
+        let later = revised.filter(|slot| *slot > START).map(|slot| Upgrade {
+            slot,
+            revised: true,
+            ..Upgrade::default()
+        });
+        let upgrades = [upgrade].into_iter().chain(later).collect();
+        let spec = ChainSpec::new(genesis, upgrades).unwrap();
         let mut store = MemoryStore::default();
         let (tip, update) = genesis_block(&spec, &store).unwrap();
         store.write(update);
@@ -232,7 +255,20 @@ impl Chain {
         let mut own = staker.delegations.iter();
         let shares = own.find(|(to, _)| *to == address(validator));
         let stake = self.validator(validator).stake;
-        shares.map_or(Amount::ZERO, |(_, shares)| stake.value_of(*shares))
+        let old = shares.map_or(Amount::ZERO, |(_, shares)| stake.value_of(*shares));
+        let ledger = self.ledger();
+        let new = ledger.new_stakes(address(index)).unwrap();
+        let new = new.iter().find(|new| new.validator == address(validator));
+        let pot = ledger.newcomers(address(validator)).unwrap();
+        old.checked_add(new.map_or(Amount::ZERO, |new| pot.value_of(new.shares)))
+            .unwrap()
+    }
+
+    /// Stake of a validator, with what waits for the next election.
+    fn stake(&self, index: u32) -> Amount {
+        let new = self.ledger().newcomers(address(index)).unwrap().money;
+        let old = self.validator(index).stake.money;
+        old.checked_add(new).unwrap()
     }
 
     fn validators(&self) -> ValidatorSet {
@@ -248,12 +284,17 @@ impl Chain {
         };
         let mut sum = 0;
         let mut delegated: BTreeMap<Address, u128> = BTreeMap::new();
+        let mut waiting: BTreeMap<Address, u128> = BTreeMap::new();
         let mut unbonding: BTreeMap<(Address, u64), u128> = BTreeMap::new();
         for address in &self.known {
             sum += self.balance(*address).units();
             let staker = ledger.staker(*address).unwrap();
             for (validator, shares) in staker.delegations {
                 *delegated.entry(validator).or_default() += shares;
+            }
+            for new in ledger.new_stakes(*address).unwrap() {
+                assert_eq!(new.period, overview.period);
+                *waiting.entry(new.validator).or_default() += new.shares;
             }
             for entry in staker.unbonding {
                 *unbonding
@@ -267,9 +308,13 @@ impl Chain {
                 assert_eq!(validator.stake.shares, shares);
                 assert_eq!(shares == 0, validator.stake.money == Amount::ZERO);
                 sum += validator.stake.money.units();
+                let new = ledger.newcomers(*address).unwrap();
+                assert_eq!(new.shares, waiting.remove(address).unwrap_or(0));
+                assert_eq!(new.shares == 0, new.money == Amount::ZERO);
+                sum += new.money.units();
             }
         }
-        assert!(delegated.is_empty());
+        assert!(delegated.is_empty() && waiting.is_empty());
         for ((validator, period), shares) in unbonding {
             let all = Unbonding {
                 validator,
@@ -376,21 +421,28 @@ fn stake_takes_over_as_soon_as_there_is_enough() {
 fn rewards_follow_the_stake_and_grow_by_themselves() {
     let mut chain = Chain::elected();
     chain.add(chain.tip.slot + 1, vec![(WHALE + 1, delegate(1, "900"))]);
+    if is_revised() {
+        // New stake has to wait for the next election
+        chain.check_in_all();
+        chain.next_period(vec![]);
+    }
+    let (start, earlier) = (chain.overview().started, chain.overview().emitted);
+    let (stake, stake_there) = (chain.stake(2), chain.stake(1));
     let before = chain.delegated(WHALE + 1, 1);
     let root = chain.validators().root();
     chain.check_in_all();
     chain.next_period(vec![]);
 
     // 70% for the validators, a quarter for each
-    let emitted = chain.overview().emitted;
-    let slots = chain.tip.slot - chain.overview().rewards_from.unwrap();
+    let emitted = chain.overview().emitted.checked_sub(earlier).unwrap();
+    let slots = chain.overview().started - start;
     let per_slot = 101_500_000.0 / (365.0 * 14_400.0);
     assert_eq!(whole(emitted), (per_slot * slots as f64) as u128);
-    let growth = chain.validator(2).stake.money.units() - kisi("225000").units();
+    let growth = chain.stake(2).units() - stake.units();
     let quarter = emitted.units() * 70 / 100 / 4;
     assert!(growth.abs_diff(quarter) < quarter / 100_000);
     let after = chain.delegated(WHALE + 1, 1);
-    let expected = growth as f64 * 900.0 / 225_900.0;
+    let expected = growth as f64 * before.units() as f64 / stake_there.units() as f64;
     let gained = after.checked_sub(before).unwrap().units() as f64;
     assert!((gained / expected - 1.0).abs() < 0.001);
 
@@ -436,12 +488,12 @@ fn a_commission_goes_to_the_account_of_the_validator() {
     chain.next_period(vec![]);
     assert_eq!(chain.validators().keys().len(), 5);
     let balance = chain.balance(address(operator));
-    let stake = chain.validator(operator).stake.money;
+    let stake = chain.stake(operator);
     chain.check_in_all();
     chain.add(chain.tip.slot + 1, vec![(operator, StakeAction::CheckIn)]);
     chain.next_period(vec![]);
     let commission = chain.balance(address(operator)).units() - balance.units();
-    let growth = chain.validator(operator).stake.money.units() - stake.units();
+    let growth = chain.stake(operator).units() - stake.units();
     let earned = commission + growth;
     let fifth = chain.overview().emitted.units() * 70 / 100 / 5;
     assert!(earned.abs_diff(fifth) < fifth / 10_000);
@@ -503,11 +555,11 @@ fn absent_validators_leave_and_can_come_back() {
         chain.add(chain.tip.slot + 1, three.collect());
     };
     present(&mut chain);
-    let stake = chain.validator(3).stake.money;
+    let stake = chain.stake(3);
     chain.next_period(vec![]);
     assert_eq!(chain.validators().keys().len(), 3);
-    assert_eq!(chain.validator(3).stake.money, stake);
-    assert!(chain.validator(2).stake.money > stake);
+    assert_eq!(chain.stake(3), stake);
+    assert!(chain.stake(2) > stake);
     chain.check_in_all();
     chain.next_period(vec![]);
     assert_eq!(chain.validators().keys().len(), 4);
@@ -554,7 +606,7 @@ fn cheating_costs_everybody_who_trusted_the_validator() {
     chain.next_period(vec![]);
 
     let proof = chain.double_vote(3, slot);
-    let stake = chain.validator(3).stake.money.units();
+    let stake = chain.stake(3).units();
     let (pool, own) = (chain.balance(POOL), chain.balance(address(reporter)));
     let report = |proof: &DoubleVote| StakeAction::Report(Box::new(proof.clone()));
     // Not even somebody without any money needs to pay for this
@@ -751,7 +803,8 @@ fn nobody_has_stakes_or_withdrawals_in_too_many_places() {
     for index in &others[..others.len() - 1] {
         chain.add(chain.tip.slot + 1, vec![(WHALE, delegate(*index, "5"))]);
     }
-    assert_eq!(chain.staker(WHALE).delegations.len(), MAX_ENTRIES);
+    let new = chain.ledger().new_stakes(address(WHALE)).unwrap().len();
+    assert_eq!(chain.staker(WHALE).delegations.len() + new, MAX_ENTRIES);
     let too_many = StakeError::TooManyEntries;
     assert_eq!(chain.refusal(WHALE, delegate(last, "5")), too_many);
     // More at the same ones is fine
@@ -831,13 +884,13 @@ fn a_full_list_makes_room_for_more_stake() {
         .iter()
         .find(|i| !candidates.contains(&address(**i)))
         .unwrap();
-    assert_eq!(chain.validator(*gone).stake.money, kisi("1.5"));
+    assert_eq!(chain.stake(*gone), kisi("1.5"));
     assert_eq!(
         chain.refusal(*gone, delegate(*gone, "1")),
         StakeError::UnknownValidator
     );
     chain.add(chain.tip.slot + 1, vec![(*gone, register(9, "1"))]);
-    assert_eq!(chain.validator(*gone).stake.money, kisi("2.5"));
+    assert_eq!(chain.stake(*gone), kisi("2.5"));
 }
 
 /// The finish line of this phase: forty years, and exactly a billion KISI.
@@ -873,9 +926,20 @@ const CHECKED: u32 = 60;
 /// Thousands of random steps. [`Chain::add`] counts the money after each block.
 #[test]
 fn no_order_of_events_creates_or_destroys_money() {
-    let (seeds, blocks) = if IN_BROWSER { (1, CHECKED) } else { (4, 150) };
+    let (mut seeds, blocks) = if IN_BROWSER {
+        (1u64, CHECKED)
+    } else {
+        (4, 150)
+    };
+    if is_revised() && !IN_BROWSER {
+        seeds = 12;
+    }
     for seed in 0..seeds {
-        let mut chain = Chain::new();
+        // The later ones get the new rules on the way
+        let mut chain = match seed {
+            0..4 => Chain::new(),
+            _ => Chain::with_upgrades(rules(), Some(START + 50 * seed)),
+        };
         let mut counter = 0u64;
         let mut random = |limit: u64| {
             counter += 1;
@@ -887,10 +951,12 @@ fn no_order_of_events_creates_or_destroys_money() {
         for step in 0..blocks {
             if (seed, step) == (0, CHECKED - 1) {
                 let root = chain.tip.state_root.map(|byte| format!("{byte:02x}"));
-                assert_eq!(
-                    root.concat(),
+                let expected = if is_revised() {
+                    "5e8598bb44c59818a9d281ba54ada7250a022d16c259f51b6e23c1598a25d7ca"
+                } else {
                     "419b54164c1cc0c7b1c4a240612819ce5abe6ace05d01ac82f9af08994a2ab05"
-                );
+                };
+                assert_eq!(root.concat(), expected);
             }
             let slot = chain.tip.slot + 1 + random(4) + random(20) / 19 * 25;
             let mut actions = Vec::new();
@@ -935,5 +1001,164 @@ fn no_order_of_events_creates_or_destroys_money() {
         assert!(accepted.len() >= 5, "{accepted:?}");
         #[cfg(not(target_arch = "wasm32"))]
         println!("{accepted:?}, period {}", chain.overview().period);
+    }
+}
+
+// What kips/kip-20.md changes. Where the old rules say something else, it is tested too.
+
+impl Chain {
+    /// One validator has so many votes that no election succeeds without it.
+    fn with_a_large_one() -> Self {
+        let mut chain = Self::new();
+        let amounts = [(0, "400000"), (1, "100000"), (2, "100000"), (3, "100000")];
+        let mut targets = amounts.map(|(i, a)| (address(i), kisi(a))).to_vec();
+        targets.sort();
+        chain.add(START + 1, vec![(WHALE, StakeAction::Delegate { targets })]);
+        chain.check_in_all();
+        chain.next_period(vec![(WHALE, delegate(2, "1"))]);
+        chain
+    }
+
+    fn weight(&self, index: u32) -> Option<u64> {
+        let validators = self.validators();
+        let mut members = validators.members();
+        let found = members.find(|(owner, _)| *owner == address(index));
+        found.map(|(_, weight)| weight)
+    }
+
+    fn nonce(&self, index: u32) -> u64 {
+        self.ledger().account(address(index)).unwrap().nonce
+    }
+
+    fn add_signed(&mut self, txs: Vec<Transaction>) -> NewBlock {
+        let slot = self.tip.slot + 1;
+        build_block(&self.spec, &self.tip, &self.store, slot, txs).unwrap()
+    }
+
+    fn check_in_without(&mut self, absent: u32) {
+        let others = (0..APPOINTED).filter(|i| *i != absent);
+        let others = others.map(|i| (i, StakeAction::CheckIn)).collect();
+        self.add(self.tip.slot + 1, others);
+    }
+}
+
+#[test]
+fn new_stake_earns_from_the_next_election_on() {
+    let mut chain = Chain::elected();
+    chain.check_in_all();
+    let late = (chain.tip.slot / PERIOD + 1) * PERIOD - 1;
+    let more = vec![
+        (WHALE + 1, delegate(0, "900")),
+        (WHALE, delegate(2, "9000")),
+    ];
+    chain.add(late, more);
+    let old = chain.delegated(WHALE, 0);
+    chain.next_period(vec![(WHALE, delegate(1, "1"))]);
+    let new = chain.delegated(WHALE + 1, 0);
+    assert!(chain.delegated(WHALE, 0) > old);
+    if !is_revised() {
+        assert!(new > kisi("900"));
+        return;
+    }
+    // Not a unit more, but the votes count already
+    assert_eq!(new, kisi("900"));
+    assert_eq!(chain.weight(2), Some(whole(chain.stake(2)) as u64));
+    assert!(chain.weight(2) > Some(234_000));
+    assert_eq!(chain.ledger().newcomers(address(0)).unwrap().shares, 0);
+    chain.check_in_all();
+    let before = (chain.delegated(WHALE, 0).units(), new.units());
+    chain.next_period(vec![(WHALE, delegate(1, "1"))]);
+    let after = (chain.delegated(WHALE, 0), chain.delegated(WHALE + 1, 0));
+    let growth = |after: Amount, before: u128| (after.units() - before) * 1_000_000_000 / before;
+    let (old, new) = (growth(after.0, before.0), growth(after.1, before.1));
+    assert!(old > 0 && old.abs_diff(new) <= 1, "{old} and {new}");
+}
+
+#[test]
+fn new_stake_can_be_taken_back_and_punished_like_any_other() {
+    let mut chain = Chain::elected();
+    let user = WHALE + 1;
+    chain.add(chain.tip.slot + 1, vec![(user, delegate(0, "300"))]);
+    chain.check_in_all();
+    chain.next_period(vec![]);
+    chain.add(chain.tip.slot + 1, vec![(user, delegate(0, "200"))]);
+    let all = chain.delegated(user, 0);
+    assert_eq!(
+        chain.refusal(user, undelegate(0, Some("501"))),
+        StakeError::NotDelegated
+    );
+    assert_eq!(
+        chain.refusal(user, undelegate(0, Some("0.5"))),
+        StakeError::AmountTooSmall
+    );
+    // The new part first, since it earns nothing yet
+    chain.add(chain.tip.slot + 1, vec![(user, undelegate(0, Some("50")))]);
+    let left = all.checked_sub(kisi("50")).unwrap();
+    assert!(left.units().abs_diff(chain.delegated(user, 0).units()) <= 2);
+    if is_revised() {
+        let waiting = chain.ledger().newcomers(address(0)).unwrap();
+        assert!(waiting.money < kisi("152") && waiting.money >= kisi("150"));
+    }
+    // Then the other one as well
+    chain.add(chain.tip.slot + 1, vec![(user, undelegate(0, Some("250")))]);
+    let left = left.checked_sub(kisi("250")).unwrap();
+    assert!(left.units().abs_diff(chain.delegated(user, 0).units()) <= 4);
+    chain.add(chain.tip.slot + 1, vec![(user, delegate(0, "100"))]);
+    // A penalty takes a part of both
+    let before = chain.delegated(user, 0);
+    let proof = chain.double_vote(0, chain.tip.slot);
+    let report = StakeAction::Report(Box::new(proof));
+    chain.add(chain.tip.slot + 1, vec![(1, report)]);
+    let after = chain.delegated(user, 0);
+    let expected = before.units() / 100 * 95;
+    assert!(after.units().abs_diff(expected) < 1_000);
+    chain.add(chain.tip.slot + 1, vec![(user, undelegate(0, None))]);
+    assert_eq!(chain.delegated(user, 0), Amount::ZERO);
+}
+
+/// Nobody has to do anything for that, however long it takes.
+#[test]
+fn new_stake_joins_even_if_nobody_looks() {
+    if !is_revised() {
+        return;
+    }
+    let mut chain = Chain::elected();
+    let user = WHALE + 1;
+    chain.known.insert(address(5));
+    chain.add(chain.tip.slot + 1, vec![(WHALE + 2, register(0, "50"))]);
+    let quiet = WHALE + 2;
+    chain.add(chain.tip.slot + 1, vec![(user, delegate(quiet, "70"))]);
+    for _ in 0..4 {
+        chain.check_in_all();
+        chain.next_period(vec![(WHALE, delegate(1, "1"))]);
+    }
+    assert_eq!(chain.delegated(user, quiet), kisi("70"));
+    assert_eq!(chain.staker(user).delegations.len(), 1);
+    assert_eq!(chain.ledger().new_stakes(address(user)).unwrap(), []);
+    // Twice in different periods, before anybody reads the first note
+    chain.add(chain.tip.slot + 1, vec![(user, delegate(quiet, "7"))]);
+    chain.add(chain.tip.slot + 1, vec![(quiet, undelegate(quiet, None))]);
+    assert_eq!(chain.stake(quiet), kisi("77"));
+    chain.add(chain.tip.slot + 1, vec![(user, undelegate(quiet, None))]);
+    assert_eq!(chain.stake(quiet), Amount::ZERO);
+}
+
+impl Chain {
+    fn try_signed(&self, tx: Transaction) -> InvalidTransaction {
+        let slot = self.tip.slot + 1;
+        let new = build_block(&self.spec, &self.tip, &self.store, slot, vec![tx]).unwrap();
+        new.rejected[0].1
+    }
+}
+
+impl Chain {
+    fn clone_at_tip(&self) -> Self {
+        Self {
+            spec: self.spec.clone(),
+            store: self.store.clone(),
+            tip: self.tip.clone(),
+            supply: self.supply,
+            known: self.known.clone(),
+        }
     }
 }

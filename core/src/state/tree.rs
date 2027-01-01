@@ -14,7 +14,7 @@ use crate::{
     evm::Code,
     randomness::Commitments,
     session::Sessions,
-    staking::{Overview, Pot, Staker, Validator},
+    staking::{Newcomer, Overview, Pot, Staker, Validator, Waiting},
 };
 
 /// Names one entry of the state.
@@ -37,13 +37,19 @@ pub(crate) enum StateKey {
     /// What a validator has shown of its secrets.
     Commitments(Address),
     Sessions(Address),
+    /// Stake of a validator that waits for the next election.
+    Waiting(Address),
+    /// What became of such stake, for those of its owners who have not looked since.
+    Joined(Address, u64),
+    /// Such stake of one account.
+    Newcomers(Address),
 }
 
 impl StateKey {
     pub fn hash(self) -> Hash {
         // The first byte keeps the kinds apart
         let period = match self {
-            Self::Unbonding(_, period) => period.to_le_bytes(),
+            Self::Unbonding(_, period) | Self::Joined(_, period) => period.to_le_bytes(),
             _ => [0; 8],
         };
         let (kind, address, slot): (u8, &[u8], &[u8]) = match &self {
@@ -58,6 +64,9 @@ impl StateKey {
             Self::Unbonding(address, _) => (8, address.as_bytes(), &period),
             Self::Commitments(address) => (9, address.as_bytes(), &[]),
             Self::Sessions(address) => (10, address.as_bytes(), &[]),
+            Self::Waiting(address) => (11, address.as_bytes(), &[]),
+            Self::Joined(address, _) => (12, address.as_bytes(), &period),
+            Self::Newcomers(address) => (13, address.as_bytes(), &[]),
         };
         tagged_hash("KISI-v1/state-key", &[&[kind], address, slot])
     }
@@ -162,6 +171,19 @@ impl<'a, S: StateStore> State<'a, S> {
     pub fn unbonding(&self, validator: Address, period: u64) -> Result<Pot> {
         let pot = self.get(StateKey::Unbonding(validator, period))?;
         Ok(pot.unwrap_or_default())
+    }
+
+    pub fn waiting(&self, validator: Address) -> Result<Option<Waiting>> {
+        self.get(StateKey::Waiting(validator))
+    }
+
+    pub fn joined(&self, validator: Address, period: u64) -> Result<Pot> {
+        let joined = self.get(StateKey::Joined(validator, period))?;
+        Ok(joined.unwrap_or_default())
+    }
+
+    pub fn newcomers(&self, address: Address) -> Result<Vec<Newcomer>> {
+        Ok(self.get(StateKey::Newcomers(address))?.unwrap_or_default())
     }
 
     pub fn commitments(&self, validator: Address) -> Result<Commitments> {

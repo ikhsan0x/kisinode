@@ -49,6 +49,8 @@ pub struct StakedValidator {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnStakes {
     pub delegations: Vec<(Address, Amount)>,
+    /// The part of them that earns nothing before the next election.
+    pub waiting: Vec<(Address, Amount)>,
     pub unbonding: Vec<OwnUnbonding>,
 }
 
@@ -87,7 +89,7 @@ impl<S: Storage> Node<S> {
             let weight = weight.map_or(0, |(_, weight)| u128::from(weight));
             validators.push(StakedValidator {
                 address: *address,
-                stake: validator.stake.money,
+                stake: ledger.stake_of(*address)?,
                 commission: validator.commission,
                 votes: (weight * 10_000 / total.max(1)) as u16,
                 is_present: validator.checked_in == overview.period,
@@ -130,6 +132,16 @@ impl<S: Storage> Node<S> {
             let stake = ledger.validator(validator)?;
             let stake = stake.context("a validator is missing")?.stake;
             own.delegations.push((validator, stake.value_of(shares)));
+        }
+        for new in ledger.new_stakes(address)? {
+            let validator = new.validator;
+            let amount = ledger.newcomers(validator)?.value_of(new.shares);
+            own.waiting.push((validator, amount));
+            let mut known = own.delegations.iter_mut();
+            match known.find(|(other, _)| *other == validator) {
+                Some((_, all)) => *all = all.checked_add(amount).context("too much stake")?,
+                None => own.delegations.push((validator, amount)),
+            }
         }
         let rules = self.spec().staking_at(self.next_slot());
         let (periods, length) = rules.map_or((0, 1), |rules| {

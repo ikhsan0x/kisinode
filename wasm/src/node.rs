@@ -1206,7 +1206,7 @@ impl WebNode {
         if own.is_none() && !validator.banned {
             return Ok(None);
         }
-        let stake = validator.stake.money;
+        let stake = ledger.stake_of(self.address)?;
         let duty = self.node.duty()?;
         let leaving = duty.filter(|duty| duty.leaving);
         let elsewhere = duty.is_some_and(|duty| duty.elsewhere);

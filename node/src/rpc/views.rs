@@ -108,9 +108,12 @@ pub fn stakes(stakes: &Stakes, node: &Node) -> Value {
 
 pub fn own_stakes(own: &OwnStakes, genesis: &Genesis) -> Value {
     let delegations = own.delegations.iter().map(|(validator, amount)| {
+        let waiting = own.waiting.iter().find(|(other, _)| other == validator);
         json!({
             "validator": address(*validator),
             "amount": units(*amount),
+            // Earns nothing before the next election
+            "waiting": units(waiting.map_or(Amount::ZERO, |(_, amount)| *amount)),
         })
     });
     let unbonding = own.unbonding.iter().map(|entry| {

@@ -228,7 +228,7 @@ fn view(node: &Node, me: Option<Address>, live: &Live) -> anyhow::Result<Dashboa
         if let Some(known) = known.filter(|_| listed.is_some() || banned) {
             let mine = own.delegations.iter().find(|(to, _)| *to == me);
             validator = Some(Validator {
-                stake: text(known.stake.money),
+                stake: text(node.ledger().stake_of(me)?),
                 own: text(mine.map_or(Amount::ZERO, |(_, amount)| *amount)),
                 commission: known.commission,
                 votes_percent: listed.map_or(0.0, |v| f64::from(v.votes) / 100.0),
