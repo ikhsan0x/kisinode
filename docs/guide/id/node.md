@@ -10,7 +10,7 @@ Pasang dengan [Rust](https://rustup.rs), dari salinan [kode sumbernya](https://g
 cargo install --path node
 ```
 
-Atau unduh program jadi dari halaman [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml): buka proses terbaru yang berhasil, lalu pilih `kisinode-Windows-X64`, `kisinode-Linux-X64`, atau `kisinode-macOS-ARM64`.
+Atau unduh program jadi dari halaman [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush+is%3Asuccess): buka proses terbaru di daftar itu, yang hanya berisi proses dari `main`, lalu pilih `kisinode-Windows-X64`, `kisinode-Linux-X64`, atau `kisinode-macOS-ARM64`. Jangan memakai proses dari pull request: siapa pun bisa menjalankannya dengan program buatan sendiri.
 
 Untuk Linux ada juga [rilis jadi](https://github.com/ikhsan0x/kisinode/releases), yang bisa diunduh tanpa akun GitHub.
 

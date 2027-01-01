@@ -141,7 +141,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked --release -p kisinode
       - run: cargo test --locked --release -p kisinode
-      - uses: actions/upload-artifact@v7
+      # Not what somebody proposes, because people download these
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
         with:
           name: kisinode-${{ runner.os }}-${{ runner.arch }}
           path: |
