@@ -2,6 +2,7 @@
 import {
 	decodeFunctionData,
 	encodeAbiParameters,
+	encodeEventTopics,
 	encodeFunctionData,
 	erc20Abi,
 	hashTypedData,
@@ -11,7 +12,7 @@ import {
 } from 'viem';
 import { app } from '../app.svelte';
 import { fromUnits, toUnits } from '../format';
-import type { Call, Key, TokenView } from '../node/types';
+import type { Call, Key, TokenView, TransactionDetails } from '../node/types';
 import { tokenOf } from '../tokens';
 import { ABIS, encode, events, hexOf, randomWord, read, timeOf, written } from './contracts';
 
@@ -146,7 +147,7 @@ async function findProposals(wallet: SharedWallet, ids: bigint[]): Promise<Propo
 	};
 	// The calls never change, so the server only matters for those that are new
 	const known = await look(Infinity);
-	return known.some(({ state, calls }) => state !== 'none' && !calls) ? look(5) : known;
+	return known.some(({ state, calls }) => state !== 'none' && !calls) ? look(1) : known;
 }
 
 async function proposalAt(wallet: SharedWallet, id: bigint, claims: Proposed[]): Promise<Proposal> {
@@ -192,6 +193,14 @@ export const proposeCall = (wallet: string, calls: RawCall[], days: number): Cal
 	const seconds = Math.min(days * 86_400, LONGEST_DAYS * 86_400 - 600);
 	return on(wallet, 'propose', [calls, Math.floor(app.now) + seconds]);
 };
+
+/** The number that a proposal has got in this transaction. */
+export function proposedIn({ logs }: TransactionDetails): bigint {
+	const [topic] = encodeEventTopics({ abi: ABI, eventName: 'Proposed' });
+	const log = logs.find(({ topics }) => `0x${topics[0]}` === topic)!;
+	return BigInt(`0x${log.topics[1]}`);
+}
+
 export const approveCall = (wallet: string, id: bigint): Call => on(wallet, 'approve', [id]);
 export const revokeCall = (wallet: string, id: bigint): Call => on(wallet, 'revoke', [id]);
 export const cancelCall = (wallet: string, id: bigint): Call => on(wallet, 'cancel', [id]);

@@ -11,6 +11,7 @@
 	import { pick } from '#lib/desktop/texts/index.ts';
 	import * as texts from '#lib/desktop/texts/overview.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import WaitsForYou from '#lib/kit/ui/shared/WaitsForYou.svelte';
 	import { latest } from '#lib/latest.svelte.ts';
 	import BackupHint from '#lib/ui/BackupHint.svelte';
 	import EmptyWallet from '#lib/ui/EmptyWallet.svelte';
@@ -31,6 +32,7 @@
 
 <Page title={text.title} wide>
 	<BackupHint />
+	{#if app.kit}<WaitsForYou />{/if}
 	<div class="flow">
 		<OwnedPanel flex="3 1 460px" />
 		<NodePanel flex="2 1 320px" />

@@ -7,6 +7,7 @@
 	import { formatGwei, formatInteger, nameOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import * as common from '#lib/kit/texts/common.ts';
+	import WaitingCount from '#lib/kit/ui/shared/WaitingCount.svelte';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -123,6 +124,7 @@
 				{#each items as { name, icon, path } (path)}
 					<a href={here(path)} title={name} aria-current={path === current ? 'page' : undefined}>
 						<Icon name={icon} width={1.8} /><span>{name}</span>
+						{#if path === '/shared' && app.kit}<WaitingCount />{/if}
 					</a>
 				{/each}
 			</div>

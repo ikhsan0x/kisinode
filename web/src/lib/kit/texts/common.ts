@@ -27,7 +27,8 @@ export const en = {
 	},
 	name: {
 		mine: 'You',
-		private: 'Name, only for you'
+		private: 'Name, only for you',
+		anybody: 'Contact, name.kisi or address'
 	},
 	balance: 'Balance',
 	missing: 'This network has no contracts for this yet.',
@@ -64,7 +65,8 @@ export const id: typeof en = {
 	},
 	name: {
 		mine: 'Anda',
-		private: 'Nama, hanya untuk Anda'
+		private: 'Nama, hanya untuk Anda',
+		anybody: 'Kontak, nama.kisi, atau alamat'
 	},
 	balance: 'Saldo',
 	missing: 'Jaringan ini belum punya kontrak untuk ini.',

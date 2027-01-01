@@ -15,19 +15,20 @@
 	const text = $derived(pick(texts).list);
 	const open = $derived(proposal.state === 'open' || proposal.state === 'ready');
 	const mine = $derived(wallet.owners.includes(app.address) && waitsForUser(proposal));
-	const note = $derived.by(() => {
-		if (proposal.state === 'executed') return text.paid;
+	const noteOf = (pays: boolean) => {
+		if (proposal.state === 'executed') return pays ? text.paid : pick(texts).proposal.doneTitle;
 		if (!open) return text.ended;
 		const until = fill(text.until, formatDay(proposal.deadline, app.now));
 		return `${fill(text.agreed, proposal.approved.length, wallet.threshold)}, ${until.toLowerCase()}`;
-	});
+	};
 </script>
 
 <a href="{here('/shared/proposal')}?w={wallet.address}&id={proposal.id}" data-proposal={proposal.id}>
 	<span class="muted"><Icon name={open ? 'clock' : proposal.state === 'executed' ? 'check' : 'close'} /></span>
 	<span class="what">
-		{#await lineOf(wallet.address, proposal) then line}{line}{/await}
-		<span class="small muted">{note}</span>
+		{#await lineOf(wallet.address, proposal) then { line, pays }}
+			{line}<span class="small muted">{noteOf(pays)}</span>
+		{/await}
 	</span>
 	{#if mine}<Tag kind="good" text={text.yourTurn} />{/if}
 	<span class="muted"><Icon name="next" size={18} /></span>

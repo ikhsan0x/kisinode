@@ -5,6 +5,7 @@
 	import { formatAmount, fromUnits, shortAddress, toUnits } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import * as common from '#lib/kit/texts/common.ts';
+	import WaitsForYou from '#lib/kit/ui/shared/WaitsForYou.svelte';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import BackupHint from '#lib/ui/BackupHint.svelte';
@@ -90,6 +91,8 @@
 			<Icon name="grid" size={22} />{pick(common).more.title}
 		</a>
 	</nav>
+
+	{#if app.kit}<WaitsForYou />{/if}
 
 	<section class="card stack">
 		<a class="node" href={here('/node')}>

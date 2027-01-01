@@ -2,6 +2,7 @@
 	/** Somebody from the address book, a name such as `budi.kisi`, or any address. */
 	import { untrack } from 'svelte';
 	import { readReceiver } from '#lib/contacts.ts';
+	import { pick } from '#lib/desktop/texts/index.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { Receiver } from '#lib/nameService.ts';
 	import { settings } from '#lib/settings.svelte.ts';
@@ -9,6 +10,7 @@
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Scanner from '#lib/ui/Scanner.svelte';
+	import * as common from '../texts/common.ts';
 
 	interface Props {
 		label: string;
@@ -80,11 +82,14 @@
 			autocomplete="off"
 			autocapitalize="off"
 			spellcheck="false"
-			placeholder={t().send.addressPlaceholder}
+			placeholder={pick(common).name.anybody}
 			aria-invalid={!!problem}
 			aria-describedby="{uid}-problem"
 			bind:value
-			oninput={() => (receiver = undefined)}
+			oninput={() => {
+				receiver = undefined;
+				problem = '';
+			}}
 			onchange={read}
 			onkeydown={pressed}
 		/>

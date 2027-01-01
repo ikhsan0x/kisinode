@@ -50,18 +50,19 @@ export const oneWallet = (address: () => string) =>
 		{ timed: false }
 	);
 
-/** What a proposal does, in one line. */
-export async function lineOf(wallet: string, { calls }: shared.Proposal): Promise<string> {
+/** What a proposal does, in one line, and whether that is only a payment. */
+export async function lineOf(wallet: string, { id, calls }: shared.Proposal): Promise<{ line: string; pays: boolean }> {
 	const text = pick(texts);
-	if (!calls) return text.proposal.unknownTitle;
-	const deeds = await Promise.all(calls.map((call) => shared.deedOf(wallet, call)));
+	const deeds = await Promise.all((calls ?? []).map((call) => shared.deedOf(wallet, call)));
 	const [deed] = deeds;
+	const say = (line: string) => ({ line, pays: false });
+	if (!deed) return say(fill(text.proposal.title, id));
 	// Nobody should overlook the others
-	if (deeds.length > 1) return fill(text.proposal.several, deeds.length);
-	if (deed.kind === 'people') return text.list.changePeople;
-	if (deed.kind === 'other') return fill(text.proposal.oddCall, nameOf(deed.to));
+	if (deeds.length > 1) return say(fill(text.proposal.several, deeds.length));
+	if (deed.kind === 'people') return say(text.list.changePeople);
+	if (deed.kind === 'other') return say(fill(text.proposal.oddCall, nameOf(deed.to)));
 	const amount = `${formatAmount(deed.amount, 18)} ${deed.token?.symbol ?? 'KISI'}`;
-	return fill(text.list.pays, amount, nameOf(deed.to));
+	return { line: fill(text.list.pays, amount, nameOf(deed.to)), pays: true };
 }
 
 /** What the user calls a shared wallet, or what everybody sees. */
