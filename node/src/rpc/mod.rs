@@ -8,6 +8,7 @@
 mod debug;
 mod filters;
 mod limit;
+mod listener;
 mod methods;
 mod params;
 mod simulate;
@@ -17,7 +18,8 @@ mod tests;
 mod views;
 
 use std::{
-    net::{IpAddr, SocketAddr},
+    convert::Infallible,
+    net::IpAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -25,7 +27,7 @@ use std::{
 use anyhow::Result;
 use axum::{
     Extension, Json, Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{
         ConnectInfo, DefaultBodyLimit, State, WebSocketUpgrade,
         ws::rejection::WebSocketUpgradeRejection,
@@ -34,12 +36,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use futures_util::stream;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::{SharedNode, network::address_in, shared::waited};
 use filters::Filters;
-use limit::{Limiter, Places};
+use limit::{Limiter, Place, Places};
+use listener::{Caller, PublicListener};
 
 /// Room for a batch, or for the largest transaction as hexadecimal text.
 const MAX_REQUEST_LEN: usize = 512 * 1024;
@@ -52,6 +56,13 @@ const MAX_WAITING_EACH: usize = 8;
 /// Length of all answers to one batch together. Whoever asks for more only gets the first
 /// ones, because the whole answer has to fit into the memory of a small server.
 const MAX_ANSWER_LEN: usize = 10_000_000;
+/// Bytes of finished answers that may wait until visitors have taken them.
+const MAX_UNSENT: usize = 120_000_000;
+/// The same for one visitor. Enough for the longest answer, whose text can be twice as long
+/// as what was counted.
+const MAX_UNSENT_EACH: usize = 30_000_000;
+/// An answer leaves in pieces of this length.
+const PIECE: usize = 64 * 1024;
 /// Time that sending one byte counts like, so that long answers use up a budget too.
 const BYTE: Duration = Duration::from_nanos(50);
 
@@ -101,6 +112,8 @@ struct Server {
 struct Guard {
     limiter: Mutex<Limiter>,
     waiting: Arc<Places>,
+    /// For the bytes of answers that are on their way.
+    unsent: Arc<Places>,
     /// For WebSockets, which stay open.
     connections: Arc<Places>,
     started: Instant,
@@ -127,6 +140,7 @@ pub async fn serve_public(
     listener: TcpListener,
     proxy_header: Option<HeaderName>,
 ) -> Result<()> {
+    let listener = PublicListener::new(listener, proxy_header.is_some());
     let server = Server {
         node,
         guard: Some(Arc::new(Guard::new(proxy_header))),
@@ -136,14 +150,14 @@ pub async fn serve_public(
         .route("/", get(greet).post(answer_visitor).options(preflight))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_LEN))
         .with_state(server);
-    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let service = router.into_make_service_with_connect_info::<Caller>();
     Ok(axum::serve(listener, service).await?)
 }
 
 /// Opens a WebSocket, or tells people what this address is for.
 async fn greet(
     State(server): State<Server>,
-    connection: Option<Extension<ConnectInfo<SocketAddr>>>,
+    connection: Option<Extension<ConnectInfo<Caller>>>,
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
@@ -152,7 +166,7 @@ async fn greet(
                     Guide: https://github.com/ikhsan0x/kisinode\n";
         return text.into_response();
     };
-    let address = connection.map(|Extension(ConnectInfo(address))| address.ip());
+    let address = connection.map(|Extension(ConnectInfo(Caller(address)))| address.ip());
     let visitor = match (&server.guard, address) {
         (Some(guard), Some(address)) => guard.visitor(&headers, address),
         // Websites may open WebSockets to any computer, also to the one that they run on.
@@ -182,9 +196,21 @@ async fn answer_local(State(server): State<Server>, body: Bytes) -> Response {
     }
 }
 
-fn json_response(text: String) -> Response {
-    let kind = HeaderValue::from_static("application/json");
-    ([(header::CONTENT_TYPE, kind)], text).into_response()
+/// The place is given back once almost all of the answer has left.
+fn json_response(text: String, place: Place) -> Response {
+    let headers = [
+        (
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        ),
+        (header::CONTENT_LENGTH, HeaderValue::from(text.len())),
+    ];
+    let rest = (Bytes::from(text), place);
+    let pieces = stream::unfold(rest, |(mut rest, place)| async move {
+        let piece = rest.split_to(rest.len().min(PIECE));
+        (!piece.is_empty()).then(|| (Ok::<_, Infallible>(piece), (rest, place)))
+    });
+    (headers, Body::from_stream(pieces)).into_response()
 }
 
 /// Lets websites use this node.
@@ -206,7 +232,7 @@ async fn preflight() -> Response {
 
 async fn answer_visitor(
     State(server): State<Server>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    ConnectInfo(Caller(address)): ConnectInfo<Caller>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -225,6 +251,7 @@ async fn answer_visitor(
         return too_much("rate limit exceeded, try again later");
     }
     let payer = Guard::payer(Some(&guard), visitor);
+    let unsent = guard.unsent.clone();
     let reply = tokio::task::spawn_blocking(move || {
         let mut pay = payer;
         let reply = answer(&server, &body, &mut pay).to_string();
@@ -233,7 +260,10 @@ async fn answer_visitor(
         reply
     });
     match reply.await {
-        Ok(reply) => allow_websites(json_response(reply)),
+        Ok(reply) => match unsent.take_many(visitor, reply.len()) {
+            Some(place) => allow_websites(json_response(reply, place)),
+            None => too_much("read the other answers first"),
+        },
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -243,6 +273,7 @@ impl Guard {
         Self {
             limiter: Mutex::new(Limiter::default()),
             waiting: Places::new(MAX_WAITING, MAX_WAITING_EACH),
+            unsent: Places::new(MAX_UNSENT, MAX_UNSENT_EACH),
             connections: Places::new(socket::MAX_CONNECTIONS, socket::MAX_CONNECTIONS_EACH),
             started: Instant::now(),
             proxy_header,

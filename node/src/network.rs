@@ -445,7 +445,7 @@ fn subscriber(ip: IpAddr) -> IpAddr {
 }
 
 /// Addresses of the own machine and network, which many may share.
-fn is_shared(ip: IpAddr) -> bool {
+pub(crate) fn is_shared(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => {
             let [first, second, ..] = ip.octets();

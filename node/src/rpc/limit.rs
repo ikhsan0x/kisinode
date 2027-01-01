@@ -39,8 +39,8 @@ impl Limiter {
     }
 }
 
-/// Places for what goes on at the same time, such as open connections. Nobody can take all
-/// of them alone.
+/// Places for what goes on at the same time, such as open connections or the bytes of answers
+/// that are on their way. Nobody can take all of them alone.
 pub struct Places {
     /// For everybody together.
     all: usize,
@@ -54,6 +54,7 @@ pub struct Places {
 pub struct Place {
     places: Arc<Places>,
     visitor: IpAddr,
+    count: usize,
 }
 
 impl Places {
@@ -67,16 +68,21 @@ impl Places {
 
     /// `None` if there is none left for this visitor.
     pub fn take(self: &Arc<Self>, visitor: IpAddr) -> Option<Place> {
+        self.take_many(visitor, 1)
+    }
+
+    pub fn take_many(self: &Arc<Self>, visitor: IpAddr, count: usize) -> Option<Place> {
         let visitor = household(visitor);
         let mut taken = self.taken();
         let own = taken.get(&visitor).copied().unwrap_or(0);
-        if own >= self.each || taken.values().sum::<usize>() >= self.all {
+        if own + count > self.each || taken.values().sum::<usize>() + count > self.all {
             return None;
         }
-        taken.insert(visitor, own + 1);
+        taken.insert(visitor, own + count);
         Some(Place {
             places: self.clone(),
             visitor,
+            count,
         })
     }
 
@@ -89,7 +95,7 @@ impl Drop for Place {
     fn drop(&mut self) {
         let mut taken = self.places.taken();
         match taken.get_mut(&self.visitor) {
-            Some(own) if *own > 1 => *own -= 1,
+            Some(own) if *own > self.count => *own -= self.count,
             _ => {
                 taken.remove(&self.visitor);
             }

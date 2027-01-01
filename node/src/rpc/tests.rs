@@ -272,6 +272,55 @@ fn one_request_cannot_simulate_for_long() {
     assert!(simulate("0x00", 2, 50).is_ok());
 }
 
+/// Answers wait in the memory of the node until visitors have taken them.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_leaves_answers_unread_gets_no_more() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+    let (server, _) = public();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(super::serve_public(server.node, listener, None));
+    let to = address(Address::from_bytes([0x11; 20]));
+    let changes = json!({ to.as_str().unwrap(): { "code": TALKATIVE } });
+    let call =
+        json!({ "id": 1, "method": "eth_call", "params": [{ "to": to }, "latest", changes] });
+    let call = call.to_string();
+    let request = format!(
+        "POST / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\
+         content-length: {}\r\n\r\n{call}",
+        call.len()
+    );
+    let ask = async || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream
+    };
+    let read = async |mut stream: TcpStream| {
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    let answer = read(ask().await).await;
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains(&format!("content-length: {}", body.len())));
+    assert!(!head.contains("transfer-encoding"), "{head}");
+    assert!(body.len() > 5_000_000);
+
+    let mut unread = Vec::new();
+    for _ in 0..7 {
+        unread.push(ask().await);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    let last = read(unread.pop().unwrap()).await;
+    assert!(last.starts_with("HTTP/1.1 429"), "{}", &last[..50]);
+    assert!(last.contains("read the other answers first"));
+    drop(unread);
+}
+
 #[test]
 fn a_trace_that_is_too_long_costs_no_more_than_the_call() {
     let (server, _) = public();
