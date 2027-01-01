@@ -1315,6 +1315,47 @@ fn contracts_have_to_expect_unique_tokens() {
     );
 }
 
+/// What the website offers at once (`web/src/lib/kit`) has to fit into three quarters of a
+/// block, because the rest belongs to the calls that blocks make by themselves.
+#[test]
+fn a_class_fits_into_one_transaction() {
+    const ROOM: u64 = 60_000_000 / 4 * 3;
+    let mut chain = Chain::new();
+    let factory = factory::new(&mut chain);
+    let config = abi!["Ijazah", "IJZ", "ipfs://x/", 300, user(1)];
+    let collection = factory::collection(&mut chain, &factory, config);
+    let proofs = chain.create(code_of!("KisiProofs"));
+    let people = |count: u8| -> Vec<_> {
+        let new = (1..=count).map(|i| Address::from_bytes([i; 20]));
+        new.collect()
+    };
+    let links = List(vec![Abi::from(&*"x".repeat(100)); 20]);
+    let mint = call(
+        "mintMany(address[],string[])",
+        &abi![list(&people(20)), links],
+    );
+    let contents = List((1..=100u8).map(|i| Abi::from([i; 32])).collect());
+    let values = abi![[4u8; 32], list(&people(100)), contents, 1_900_000_000];
+    let issue = call("issueMany(bytes32,address[],bytes32[],uint40)", &values);
+    for (to, input) in [(collection, mint), (proofs, issue)] {
+        // With the signature and the key of a new account
+        let encoded_len = input.len() + 4_000;
+        let call = Simulation {
+            sender: user(1),
+            to: Some(to),
+            value: Amount::ZERO,
+            input,
+            steps: Vec::new(),
+            gas_limit: ROOM,
+            encoded_len,
+        };
+        let outcome = call
+            .run(&chain.spec, &chain.tip, &chain.store, chain.slot)
+            .unwrap();
+        assert!(outcome.receipt.success, "{:?}", outcome.receipt.gas_used);
+    }
+}
+
 mod shared {
     use super::*;
 

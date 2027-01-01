@@ -1,0 +1,294 @@
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { decodeFunctionData, encodeAbiParameters, encodeErrorResult, encodeEventTopics, encodeFunctionResult, keccak256, stringToBytes, type Abi, type Hex } from 'viem';
+import { address, fakeNode, freshSettings, hexAddress } from '../../../scripts/fake-node';
+import { app } from '../app.svelte';
+import { t } from '../i18n/index.svelte';
+import type { Call, Status } from '../node/types';
+import { rpc } from '../rpc';
+import { ABIS, read } from './contracts';
+import * as proofs from './proofs';
+import * as shared from './shared';
+import * as tokens from './tokens';
+
+const kit = { tokens: hexAddress('a'), wallets: hexAddress('b'), proofs: hexAddress('c') };
+const ALL = 2n ** 256n - 1n;
+const NOBODY = hexAddress('0');
+
+/** Answers of contracts by the name of the function. */
+type Answers = Record<string, unknown | ((...args: any[]) => unknown)>;
+function contracts(abi: Abi, answers: Answers): void {
+	fakeNode({
+		read: (_: string, data: Hex) => {
+			const { functionName, args } = decodeFunctionData({ abi, data });
+			const answer = answers[functionName];
+			if (answer === undefined) throw new Error(`unexpected ${functionName}`);
+			const result = typeof answer === 'function' ? answer(...(args ?? [])) : answer;
+			return { success: true, output: encodeFunctionResult({ abi, functionName, result } as any).slice(2) };
+		}
+	});
+}
+/** What a server claims that has happened. */
+function server(abi: Abi, eventName: string, all: { indexed: object; data: [string, unknown][] }[], newest = 5) {
+	return spyOn(rpc, 'ask').mockImplementation((async (method: string) => {
+		if (method === 'eth_blockNumber') return `0x${newest.toString(16)}`;
+		return all.map(({ indexed, data }) => ({
+			topics: encodeEventTopics({ abi, eventName, args: indexed } as any),
+			data: encodeAbiParameters(data.map(([type]) => (type === 'calls' ? CALLS : { type })) as any, data.map(([, value]) => value) as any),
+			transactionHash: '0x01',
+			blockNumber: '0x2'
+		}));
+	}) as any);
+}
+const CALLS = { type: 'tuple[]', components: [{ type: 'address' }, { type: 'uint256' }, { type: 'bytes' }] };
+const decode = (abi: Abi, { input }: Call) => decodeFunctionData({ abi, data: input as Hex });
+
+beforeEach(() => {
+	freshSettings();
+	fakeNode();
+	Object.defineProperty(app, 'kit', { value: kit, configurable: true });
+	app.status = { syncing: false } as Status;
+	app.now = 1_800_000_000;
+});
+
+describe('asking a contract', () => {
+	test('tells why it refuses', async () => {
+		const output = encodeErrorResult({ abi: ABIS.SharedWallet, errorName: 'BadThreshold' }).slice(2);
+		fakeNode({ read: () => ({ success: false, output }) });
+		expect(read(address('b'), ABIS.SharedWallet, 'owners')).rejects.toThrow('BadThreshold');
+	});
+
+	test('never takes silence for an answer', async () => {
+		fakeNode({ read: () => ({ success: true, output: '' }) });
+		expect(read(address('b'), ABIS.SharedWallet, 'owners')).rejects.toThrow(t().errors.unexpected);
+	});
+});
+
+describe('a new token', () => {
+	const fixed = { name: 'Kopi Susu', symbol: 'KOPI', decimals: 2, supply: '100' };
+	const open = { ...fixed, owner: address('2'), cap: '500.25' };
+
+	test('is complete, or the form says what is missing', () => {
+		expect(tokens.problemsOf(fixed)).toEqual([]);
+		expect(tokens.problemsOf(open)).toEqual([]);
+		expect(tokens.problemsOf({ ...open, supply: '0', cap: undefined })).toEqual([]);
+		const all = { ...fixed, name: ' ', symbol: '', supply: '0' };
+		expect(tokens.problemsOf(all)).toEqual(['name', 'symbol', 'supply']);
+		// Characters can have more than one byte
+		expect(tokens.problemsOf({ ...fixed, name: 'é'.repeat(32) })).toEqual([]);
+		expect(tokens.problemsOf({ ...fixed, name: 'é'.repeat(33), symbol: 'x'.repeat(17) })).toEqual(['name', 'symbol']);
+		for (const decimals of [-1, 19, 1.5]) expect(tokens.problemsOf({ ...fixed, decimals })).toEqual(['decimals']);
+		for (const supply of ['1.234', 'x', (ALL + 1n).toString()]) expect(tokens.problemsOf({ ...fixed, supply })).toEqual(['supply']);
+		for (const cap of ['99', '0', '1.234']) expect(tokens.problemsOf({ ...open, cap })).toContain('cap');
+	});
+
+	test('is made exactly as it was typed', async () => {
+		contracts(ABIS.KisiFactory, { tokenAddress: hexAddress('d') });
+		const made = async (token: tokens.NewToken) => {
+			const planned = await tokens.planToken(token);
+			expect(planned.address).toBe(address('d'));
+			expect(planned.call.to).toBe(address('a'));
+			return decode(ABIS.KisiFactory, planned.call).args as [any, Hex];
+		};
+		const [config, salt] = await made({ ...open, name: ' Kopi Susu ' });
+		expect(config).toEqual({ name: 'Kopi Susu', symbol: 'KOPI', decimals: 2, supply: 10_000n, cap: 50_025n, owner: hexAddress('2') });
+		const [again, other] = await made(fixed);
+		expect([again.owner, again.cap]).toEqual([NOBODY, 0n]);
+		expect(other).not.toBe(salt);
+		expect((await made({ ...open, cap: undefined }))[0].cap).toBe(ALL);
+	});
+
+	test('comes from the factory only if the factory says so', async () => {
+		contracts(ABIS.KisiFactory, { creatorOf: (of: string) => (of.toLowerCase() === hexAddress('d') ? hexAddress('1') : NOBODY) });
+		expect(await tokens.isFromFactory(address('d'))).toBe(true);
+		expect(await tokens.isFromFactory(address('e'))).toBe(false);
+		server(ABIS.KisiFactory, 'TokenCreated', ['d', 'e'].map((digit) => ({
+			indexed: { token: hexAddress(digit), creator: hexAddress('1') },
+			data: [['string', 'x'], ['string', 'X']]
+		})));
+		expect(await tokens.ownCreations('token')).toEqual([address('d')]);
+	});
+});
+
+test('unique tokens go to everybody on the list', () => {
+	const one = decode(ABIS.KisiCollection, tokens.mintCall(address('d'), [{ hex: hexAddress('2'), uri: 'a.json' }]));
+	expect([one.functionName, ...one.args!]).toEqual(['mint', hexAddress('2'), 'a.json']);
+	const list = ['2', '3'].map((digit) => ({ hex: hexAddress(digit), uri: '' }));
+	const many = decode(ABIS.KisiCollection, tokens.mintCall(address('d'), list));
+	expect([many.functionName, ...many.args!]).toEqual(['mintMany', [hexAddress('2'), hexAddress('3')], ['', '']]);
+	const give = tokens.giveCall(address('d'), hexAddress('1'), hexAddress('2'), 7n);
+	// The function that asks a receiving contract
+	expect(give.input!.slice(0, 10)).toBe('0x42842e0e');
+});
+
+describe('a shared wallet', () => {
+	const wallet = { address: address('e'), owners: ['1', '2', '3'].map(address), threshold: 2, version: 1 };
+	const pay: shared.RawCall[] = [{ to: hexAddress('9'), value: 5n, data: '0x' }];
+	const steal: shared.RawCall[] = [{ to: hexAddress('6'), value: 5n, data: '0x' }];
+
+	test('hashes calls like the contract', () => {
+		// From `hashOf` of a shared wallet on the public network
+		const calls: shared.RawCall[] = [
+			{ to: `0x${'22'.repeat(20)}`, value: 5n, data: '0x' },
+			{ to: `0x${'33'.repeat(20)}`, value: 0n, data: '0xa9059cbb01' }
+		];
+		expect(shared.hashOf(calls)).toBe('0x54197d0953a13ee0c60934d39bf5239cde558f76defeff04a4b5bd8e73b71dc6');
+	});
+
+	test('counts only if the factory has made it', async () => {
+		const answers = { isWallet: false, owners: [hexAddress('1')], threshold: 1, version: 1 };
+		const abi = [...ABIS.SharedWallet, ...ABIS.SharedWalletFactory] as Abi;
+		contracts(abi, answers);
+		expect(await shared.walletAt(address('e'))).toBeNull();
+		contracts(abi, { ...answers, isWallet: true });
+		expect(await shared.walletAt(address('e'))).toEqual({ ...wallet, owners: [address('1')], threshold: 1 });
+	});
+
+	test('is found if one still belongs to it', async () => {
+		const abi = [...ABIS.SharedWallet, ...ABIS.SharedWalletFactory] as Abi;
+		let owners = [hexAddress('1'), hexAddress('2')];
+		contracts(abi, { isWallet: true, owners: () => owners, threshold: 2, version: 1 });
+		const made = (digit: string, people: Hex[]) => ({
+			indexed: { wallet: hexAddress(digit) },
+			data: [['address[]', people], ['uint8', 1]] as [string, unknown][]
+		});
+		const ask = server(ABIS.SharedWalletFactory, 'WalletCreated', [made('d', [hexAddress('2')]), made('e', owners)]);
+		const found = async (known?: string[]) => (await shared.ownWallets(known)).map((wallet) => wallet.address);
+		expect(await found()).toEqual([address('e')]);
+		// The device remembers what the server does not say
+		expect(await found([address('f'), address('e')])).toEqual([address('e'), address('f')]);
+		ask.mockRejectedValue(new Error('offline'));
+		expect(await found([address('f')])).toEqual([address('f')]);
+		owners = [hexAddress('2')];
+		expect(await found([address('f')])).toEqual([]);
+	});
+
+	const proposal = (state: number, calls: shared.RawCall[]) => ({
+		proposals: 1n,
+		proposal: [state, shared.hashOf(calls), 1_800_000_060, 2n],
+		hasApproved: (_: bigint, owner: string) => owner.toLowerCase() !== hexAddress('2')
+	});
+	const claim = (calls: shared.RawCall[]) => ({
+		indexed: { id: 1n, owner: hexAddress('3') },
+		data: [['bytes32', shared.hashOf(pay)], ['uint40', 1], ['calls', calls.map(({ to, value, data }) => [to, value, data])]] as [string, unknown][]
+	});
+
+	test('shows what really happens, and nothing that a server has made up', async () => {
+		contracts(ABIS.SharedWallet, proposal(1, pay));
+		server(ABIS.SharedWallet, 'Proposed', [claim(steal), claim(pay)]);
+		expect(await shared.proposalsOf(wallet)).toEqual([
+			{ id: 1n, state: 'open', by: address('3'), deadline: 1_800_000_060, approved: [address('1'), address('3')], calls: pay }
+		]);
+		server(ABIS.SharedWallet, 'Proposed', [claim(steal)]);
+		expect((await shared.proposalsOf(wallet))[0]).toMatchObject({ by: '', calls: null });
+	});
+
+	test('tells nobody that they have agreed once the owners are others', async () => {
+		contracts(ABIS.SharedWallet, proposal(6, pay));
+		server(ABIS.SharedWallet, 'Proposed', [claim(pay)]);
+		expect((await shared.proposalsOf(wallet))[0]).toMatchObject({ state: 'outdated', approved: [] });
+	});
+
+	test('proposes what was typed, for as long as the contract allows', async () => {
+		const calls = await shared.toRaw([{ to: address('9'), value: '0.000000000000000005' }]);
+		expect(calls).toEqual(pay);
+		expect(await shared.fromRaw(calls)).toEqual([{ to: address('9'), value: '0.000000000000000005', input: '0x' }]);
+		const until = (days: number) => Number(decode(ABIS.SharedWallet, shared.proposeCall(wallet.address, calls, days)).args![1]);
+		expect(until(7)).toBe(app.now + 7 * 86_400);
+		for (const days of [90, 400]) {
+			expect(until(days)).toBeLessThan(app.now + 90 * 86_400);
+			expect(until(days)).toBeGreaterThan(app.now + 89 * 86_400);
+		}
+		const change = await shared.ownersCall(wallet.address, [address('1'), address('4')], 2);
+		expect([change.to, change.value]).toEqual([hexAddress('e'), 0n]);
+		const { functionName, args } = decodeFunctionData({ abi: ABIS.SharedWallet, data: change.data });
+		expect([functionName, ...args!]).toEqual(['setOwners', [hexAddress('1'), hexAddress('4')], 2]);
+	});
+
+	test('is risky if one is enough, or if nobody may be missing', () => {
+		expect(shared.riskOf(3, 1)).toBe('one-is-enough');
+		expect(shared.riskOf(3, 2)).toBeNull();
+		expect(shared.riskOf(3, 3)).toBe('nobody-may-be-missing');
+		expect(shared.riskOf(1, 1)).toBe('nobody-may-be-missing');
+	});
+});
+
+describe('a proof', () => {
+	const secret = `0x${'5'.repeat(64)}` as Hex;
+	const claim: proofs.Claim = { issuer: hexAddress('2'), topic: 'Ijazah SMA 2027', subject: hexAddress('3'), secret, text: 'Budi Santoso' };
+
+	test('hides what it is about', async () => {
+		// SHA-256 of "Budi Santoso"
+		const plain = await proofs.digest('Budi Santoso');
+		expect(plain).toBe(`0x${new Bun.CryptoHasher('sha256').update('Budi Santoso').digest('hex')}`);
+		expect(proofs.seal(plain, secret)).toBe(keccak256(`0x${plain.slice(2)}${secret.slice(2)}`));
+		expect(proofs.seal(plain, proofs.newSecret())).not.toBe(proofs.seal(plain, secret));
+		// The same name typed on another device
+		expect(await proofs.digest(' Jose\u0301 ')).toBe(await proofs.digest('Jos\u00e9'));
+		expect(await proofs.digest(stringToBytes('Budi Santoso'))).toBe(plain);
+	});
+
+	test('can be checked with a link that no server sees', () => {
+		const link = proofs.linkOf(claim, 'https://x.test/proof');
+		expect(new URL(link).pathname + new URL(link).search).toBe('/proof');
+		expect(proofs.readLink(new URL(link).hash)).toEqual({ ...claim, file: undefined });
+		const file = { issuer: claim.issuer, topic: 'Rapor & nilai', secret, file: 'rapor #1.pdf' };
+		expect(proofs.readLink(new URL(proofs.linkOf(file, 'https://x.test/')).hash)).toEqual({ ...file, subject: undefined, text: undefined });
+	});
+
+	test('is not taken from a damaged link', () => {
+		const good = { i: claim.issuer, t: 'x', k: secret };
+		for (const change of [{ i: 'x' }, { k: '0x5' }, { t: ' ' }, { s: '0x1' }, { d: 'x'.repeat(2_001) }]) {
+			expect(proofs.readLink(`#${new URLSearchParams({ ...good, ...change } as any)}`)).toBeNull();
+		}
+		expect(proofs.readLink('')).toBeNull();
+	});
+
+	const answer = (times: object) => contracts(ABIS.KisiProofs, { proofOf: { issued: 0, expires: 0, revoked: 0, ...times } });
+	const now = () => Math.floor(Date.now() / 1000);
+
+	test('has one clear answer', async () => {
+		answer({});
+		expect(await proofs.check(claim)).toEqual({ state: 'unknown' });
+		answer({ issued: 7 });
+		expect(await proofs.check(claim)).toEqual({ state: 'counts', issued: 7, expires: 0 });
+		const later = now() + 60;
+		answer({ issued: 7, expires: later });
+		expect(await proofs.check(claim)).toEqual({ state: 'counts', issued: 7, expires: later });
+		answer({ issued: 7, expires: now() - 60 });
+		expect((await proofs.check(claim)).state).toBe('ended');
+		answer({ issued: 7, revoked: 9 });
+		expect(await proofs.check(claim)).toEqual({ state: 'revoked', revoked: 9 });
+		answer({ revoked: 9 });
+		expect((await proofs.check(claim)).state).toBe('revoked');
+	});
+
+	test('asks for exactly what the link says', async () => {
+		let asked: readonly unknown[] = [];
+		contracts(ABIS.KisiProofs, { proofOf: (...args: unknown[]) => ((asked = args), { issued: 1, expires: 0, revoked: 0 }) });
+		await proofs.check(claim);
+		const content = proofs.seal(await proofs.digest('Budi Santoso'), secret);
+		expect(asked).toEqual([claim.issuer, keccak256(stringToBytes('Ijazah SMA 2027')), claim.subject, content]);
+		const file = { ...claim, text: undefined, subject: undefined };
+		expect(proofs.check(file)).rejects.toThrow('needs_document');
+		await proofs.check(file, stringToBytes('Budi Santoso') as BufferSource);
+		expect(asked.slice(2)).toEqual([NOBODY, content]);
+	});
+
+	test('can be checked without a node and without a wallet', async () => {
+		app.status = undefined;
+		const output = encodeFunctionResult({ abi: ABIS.KisiProofs, functionName: 'proofOf', result: { issued: 7, expires: 0, revoked: 0 } } as any);
+		const ask = spyOn(rpc, 'ask').mockResolvedValue(output);
+		expect((await proofs.check(claim)).state).toBe('counts');
+		expect(ask.mock.calls.at(-1)![0]).toBe('eth_call');
+	});
+
+	test('is issued for a whole class', () => {
+		const all = ['2', '3'].map((digit) => ({ subject: hexAddress(digit), content: secret }));
+		const [describe, issue] = proofs.issueCalls(all, ' Lulus ', 99, true);
+		expect(decode(ABIS.KisiProofs, describe).args).toEqual(['Lulus']);
+		const topic = keccak256(stringToBytes('Lulus'));
+		expect(decode(ABIS.KisiProofs, issue).args).toEqual([topic, [hexAddress('2'), hexAddress('3')], [secret, secret], 99]);
+		expect(proofs.issueCalls([{ content: secret }], 'Lulus', 0, false)).toHaveLength(1);
+		expect(decode(ABIS.KisiProofs, proofs.revokeCall('Lulus', undefined, secret)).args).toEqual([topic, NOBODY, secret]);
+	});
+});

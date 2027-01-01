@@ -20,8 +20,18 @@ export interface NetworkConfig {
 	explorer?: string;
 	/** JSON-RPC of a node, for the window in which other websites ask for something. */
 	rpc?: string;
+	/** Contracts for tokens, shared wallets and proofs, see kips/kip-16.md to 18. Missing on
+	 * networks without them. */
+	kit?: KitAddresses;
 	/** Tell a browser its public address, so that others can reach it. */
 	iceServers: RTCIceServer[];
+}
+
+export interface KitAddresses {
+	/** `KisiFactory`, `SharedWalletFactory` and `KisiProofs`, as `0x...`. */
+	tokens: `0x${string}`;
+	wallets: `0x${string}`;
+	proofs: `0x${string}`;
 }
 
 export async function loadConfig(): Promise<NetworkConfig> {

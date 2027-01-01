@@ -74,6 +74,11 @@
 	},
 	"faucet": "https://faucet.kevincode.space",
 	"explorer": "https://kisiscan.kevincode.space",
+	"kit": {
+		"tokens": "0xEAF04Bb89476A62df19Bef77581f06C766b9ca2b",
+		"wallets": "0x4AB6193cE351DbE688016d8EC5cC785C6E5A95c6",
+		"proofs": "0x4ac0a11B21c5d78602a0a9952D6A5c24D32cDCF4"
+	},
 	"rpc": "https://rpc.kevincode.space",
 	"iceServers": [
 		{

@@ -117,6 +117,10 @@ for (const name of kit) {
 	console.log(name, evm.deployedBytecode.object.length / 2, 'bytes');
 }
 
+// Only the interfaces, for the website. With the code, they would be ten times larger
+const interfaces = Object.fromEntries(kit.map((name) => [name, newOutput[`kit/${name}.sol`][name].abi]));
+keep(join(root, 'build', 'kit.json'), JSON.stringify(interfaces) + '\n');
+
 // CreateX is not compiled here: it is the code that runs on Ethereum, byte for byte
 const createx = '0xbd8a7ea8cfca7b4e5f5041d7d4b17bc317c5ce42cfbc42066a00cf26b43eb53f';
 if (keccak256(`0x${read(system('createx')).trim()}`) !== createx) {

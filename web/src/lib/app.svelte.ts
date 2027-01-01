@@ -1,6 +1,6 @@
 /** The state of the app: one node, one wallet, and what the pages show of them. */
 import { nameIn } from './activity';
-import { loadCheckpoint, loadConfig, type NetworkConfig } from './config';
+import { loadCheckpoint, loadConfig, type KitAddresses, type NetworkConfig } from './config';
 import { movedBy, nameOf } from './format';
 import { t } from './i18n/index.svelte';
 import { kisiscan } from './kisiscan.svelte';
@@ -85,6 +85,11 @@ class App {
 	/** Number of the network, which every signature of a transaction contains. */
 	get chainId(): number | undefined {
 		return (this.config?.genesis as { chain_id: number } | null | undefined)?.chain_id;
+	}
+
+	/** Contracts for tokens, shared wallets and proofs. Missing if this network has none. */
+	get kit(): KitAddresses | undefined {
+		return this.config?.kit;
 	}
 
 	/** Whether the node in this browser is prepared for the upgrade at this slot. */
