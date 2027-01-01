@@ -2,12 +2,14 @@
 import { toUnits } from '../format';
 import { app } from '../app.svelte';
 import type { Call } from '../node/types';
-import { ABIS, encode, events, hexOf, randomWord, read, written, type Seen } from './contracts';
+import { ABIS, cleanText, encode, events, hexOf, randomWord, read, written, type Seen } from './contracts';
 
 const MAX_UNITS = 2n ** 256n - 1n;
 /** What the contract accepts, in bytes. */
 const LONGEST_NAME = 64;
 const LONGEST_SYMBOL = 16;
+/** Like the names of tokens, see chain/src/token.rs. */
+const MOST_SHOWN_NAME = 40;
 export const MOST_DECIMALS = 18;
 /** Unique tokens in one transaction, and characters of a link. They surely fit, see
  * `a_class_fits_into_one_transaction` in core/tests/kit.rs. */
@@ -137,16 +139,20 @@ export interface Collection {
 	maxSupply: bigint;
 }
 
+export const collectionName = async (address: string): Promise<string> =>
+	cleanText(await read<string>(address, ABIS.KisiCollection, 'name'), MOST_SHOWN_NAME);
+
 export async function collectionAt(address: string): Promise<Collection> {
 	const ask = <T>(name: string) => read<T>(address, ABIS.KisiCollection, name);
 	const [name, symbol, owner, minted, maxSupply] = await Promise.all([
-		ask<string>('name'),
+		collectionName(address),
 		ask<string>('symbol'),
 		ask<string>('owner'),
 		ask<bigint>('minted'),
 		ask<bigint>('maxSupply')
 	]);
-	return { address, name, symbol, owner: /^0x0{40}$/.test(owner) ? null : await written(owner), minted, maxSupply };
+	const short = cleanText(symbol, LONGEST_SYMBOL);
+	return { address, name, symbol: short, owner: /^0x0{40}$/.test(owner) ? null : await written(owner), minted, maxSupply };
 }
 
 interface Created {

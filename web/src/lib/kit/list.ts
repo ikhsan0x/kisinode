@@ -35,7 +35,9 @@ export function batchesOf<T>(all: T[]): T[][] {
  * in this page. */
 export function canOpen(uri: string): boolean {
 	try {
-		return ['https:', 'http:', 'ipfs:'].includes(new URL(uri).protocol);
+		const { protocol, username } = new URL(uri);
+		// A name in front of the host reads like the host
+		return ['https:', 'ipfs:'].includes(protocol) && !username;
 	} catch {
 		return false;
 	}

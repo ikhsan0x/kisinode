@@ -129,6 +129,13 @@ export async function timeOf(height: number): Promise<number> {
 	return Number(block.timestamp);
 }
 
+/** What a stranger has written, without characters that nobody sees or that turn the text
+ * around, and not longer than an honest one. */
+export function cleanText(text: string, most: number): string {
+	const letters = [...text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').replace(/\s+/g, ' ').trim()];
+	return letters.length > most ? `${letters.slice(0, most).join('')}…` : letters.join('');
+}
+
 /** Any number, so that the same person can make the same thing again. */
 export const randomWord = (): Hex =>
 	`0x${[...crypto.getRandomValues(new Uint8Array(32))].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;

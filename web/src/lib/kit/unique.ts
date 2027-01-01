@@ -1,10 +1,8 @@
 /** Reading unique tokens. A server tells which ones there may be. Who owns them, and
  * everything else about them, comes from the own node. */
-import { encodeEventTopics, type Hex } from 'viem';
 import { app } from '../app.svelte';
-import { rpc } from '../rpc';
-import { ABIS, hexOf, read, written } from './contracts';
-import { mintCall } from './tokens';
+import { ABIS, events, hexOf, read, written } from './contracts';
+import { collectionName, mintCall } from './tokens';
 
 /** Anybody can send tokens to anybody, so a list of them has to end somewhere. */
 export const MOST_SHOWN = 60;
@@ -32,28 +30,15 @@ export const ownerOf = (collection: string, id: bigint): Promise<string | null> 
 export const linkOf = (collection: string, id: bigint): Promise<string> =>
 	read<string>(collection, ABIS.KisiCollection, 'tokenURI', [id]);
 
-/** The most blocks that a node searches at once. */
-const RANGE = 10_000;
+/** How often a server is asked for new ones, in seconds. */
+const NEWS = 15;
 
-/** What a server claims was sent to this wallet, the newest last. Unlike `events`, this
- * looks at every contract, and has to tell which one. */
+/** What a server claims was sent to this wallet, the newest last. */
 async function sentToMe(): Promise<{ contract: string; id: bigint }[]> {
-	const topics = encodeEventTopics({
-		abi: ABIS.KisiCollection,
-		eventName: 'Transfer',
-		args: { to: await hexOf(app.address) }
-	} as never);
-	const newest = Number(await rpc.ask<Hex>('eth_blockNumber'));
-	const all: { contract: string; id: bigint }[] = [];
-	for (let from = 0; from <= newest; from += RANGE) {
-		const range = { fromBlock: `0x${from.toString(16)}`, toBlock: `0x${Math.min(from + RANGE - 1, newest).toString(16)}` };
-		type Log = { address: string; topics: string[] };
-		for (const { address, topics: found } of await rpc.ask<Log[]>('eth_getLogs', { topics, ...range })) {
-			// Tokens that are all alike have the same event, with one topic less
-			if (found.length === 4) all.push({ contract: address, id: BigInt(found[3]) });
-		}
-	}
-	return all;
+	const filter = { to: await hexOf(app.address) };
+	// Of every contract. Tokens that are all alike have the same event with one topic less
+	const seen = await events<{ tokenId: bigint }>(undefined, ABIS.KisiCollection, 'Transfer', filter, NEWS);
+	return seen.map(({ address, args }) => ({ contract: address, id: args.tokenId }));
 }
 
 /** The unique tokens of this wallet, the newest first. Only those of collections from the
@@ -66,7 +51,7 @@ export async function ownedTokens(): Promise<{ tokens: Held[]; more: boolean }> 
 		const collection = await written(contract);
 		const creator = await creatorOf(collection);
 		if (!creator) return null;
-		return { collection, creator, name: await read<string>(collection, ABIS.KisiCollection, 'name') };
+		return { collection, creator, name: await collectionName(collection) };
 	};
 	const tokens: Held[] = [];
 	for (const { contract, id } of seen.values()) {

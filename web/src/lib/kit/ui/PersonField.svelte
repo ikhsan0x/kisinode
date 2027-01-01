@@ -38,8 +38,13 @@
 		settings.stored.contacts.filter(({ address }) => !without.includes(address)).slice(0, MOST_OFFERED)
 	);
 
+	/** What was read last. Pressing Enter and leaving the field both ask for it. */
+	let looked = '';
+
 	async function read() {
 		const typed = value;
+		if (typed === looked && (receiver || problem)) return;
+		looked = typed;
 		problem = '';
 		receiver = undefined;
 		if (!typed.trim()) return;

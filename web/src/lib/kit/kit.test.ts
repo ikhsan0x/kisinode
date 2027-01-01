@@ -5,7 +5,7 @@ import { app } from '../app.svelte';
 import { t } from '../i18n/index.svelte';
 import type { Call, Status } from '../node/types';
 import { rpc } from '../rpc';
-import { ABIS, events, forgetEvents, read } from './contracts';
+import { ABIS, cleanText, events, forgetEvents, read } from './contracts';
 import * as proofs from './proofs';
 import * as shared from './shared';
 import * as tokens from './tokens';
@@ -55,6 +55,11 @@ beforeEach(() => {
 });
 
 describe('asking a contract', () => {
+	test('shows the names of strangers without tricks', () => {
+		expect(cleanText('Ijazah\u202e\u200b 2027\n\u2028 ', 40)).toBe('Ijazah 2027');
+		expect(cleanText('🎓'.repeat(50), 40)).toBe(`${'🎓'.repeat(40)}…`);
+	});
+
 	test('tells why it refuses', async () => {
 		const output = encodeErrorResult({ abi: ABIS.SharedWallet, errorName: 'BadThreshold' }).slice(2);
 		fakeNode({ read: () => ({ success: false, output }) });
@@ -379,8 +384,8 @@ describe('what people type into the forms of tokens', () => {
 	});
 
 	test('never makes a link of a stranger that runs in this page', () => {
-		for (const uri of ['https://x/1', 'http://x', 'ipfs://bafy/1']) expect(canOpen(uri)).toBe(true);
-		for (const uri of ['javascript:alert(1)', 'JavaScript:alert(1)', ' javascript:alert(1)', 'data:text/html,x', 'vbscript:x', 'x/1']) {
+		for (const uri of ['https://x/1', 'ipfs://bafy/1']) expect(canOpen(uri)).toBe(true);
+		for (const uri of ['http://x', 'https://kisinode.kevincode.space@x/1', 'javascript:alert(1)', 'JavaScript:alert(1)', ' javascript:alert(1)', 'data:text/html,x', 'vbscript:x', 'x/1']) {
 			expect(canOpen(uri)).toBe(false);
 		}
 	});
