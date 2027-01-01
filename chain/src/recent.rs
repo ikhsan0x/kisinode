@@ -145,6 +145,11 @@ pub struct OwnCalls {
 const MAX_LOG_DATA: usize = 1_024;
 /// Likewise for more logs than this.
 const MAX_LOGS: usize = 64;
+/// What strangers have sent and is larger than this...
+const LARGE: usize = 4_096;
+/// ...is not kept forever, but only the newest ones. Else they could fill up a phone. A
+/// payment has less than 500 bytes, and only one to many people at once gets so large.
+const MAX_LARGE: usize = 200;
 
 impl OwnTransaction {
     fn encode(&self) -> Vec<u8> {
@@ -253,13 +258,41 @@ impl RecentStore {
         own.map(|(_, calls)| decode(calls)).collect()
     }
 
+    /// Forgets the oldest large ones of strangers instead.
+    fn keep_own(&mut self, key: Vec<u8>, own: &OwnTransaction) -> Result<()> {
+        let bytes = own.encode();
+        let is_large = bytes.len() > LARGE && own.body.sender != self.watched;
+        self.put(key, bytes);
+        self.own_version += 1;
+        if !is_large {
+            return Ok(());
+        }
+        let mut large = Vec::new();
+        for (key, bytes) in self.table(Table::Own).rev() {
+            if bytes.len() > LARGE && OwnTransaction::decode(bytes)?.body.sender != self.watched {
+                large.push(key.to_vec());
+            }
+        }
+        for key in large.into_iter().skip(MAX_LARGE) {
+            self.delete(key);
+        }
+        Ok(())
+    }
+
     /// Keeps what the automatic calls of a block did for the watched address.
     fn keep_own_calls(&mut self, header: &Header, automatic: &Automatic) {
-        let payments = automatic.calls.iter().flat_map(|call| {
+        let received = automatic.calls.iter().flat_map(|call| {
             let own = call.received.iter().filter(|(to, _)| *to == self.watched);
             own.map(|(_, amount)| (call.to, *amount))
         });
-        let payments: Vec<_> = payments.collect();
+        // One contract can pay in as many parts as it likes
+        let mut payments: Vec<(Address, Amount)> = Vec::new();
+        for (from, amount) in received {
+            match payments.iter_mut().find(|(known, _)| *known == from) {
+                Some((_, sum)) => *sum = sum.checked_add(amount).unwrap_or(*sum),
+                None => payments.push((from, amount)),
+            }
+        }
         let mut logs = automatic.receipt.logs.clone();
         keep_own_logs(&mut logs, self.watched);
         if payments.is_empty() && logs.is_empty() {
@@ -536,8 +569,7 @@ impl Storage for RecentStore {
                     body: body.clone(),
                     outcome: Some(outcome),
                 };
-                self.put(key, own.encode());
-                self.own_version += 1;
+                self.keep_own(key, &own)?;
             }
             self.drop_waiting(&body.id());
         }
@@ -729,6 +761,46 @@ fn decode<T: BorshDeserialize>(bytes: &[u8]) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Strangers decide how much they send, and a phone has to keep it.
+    #[test]
+    fn only_some_large_transactions_of_strangers_stay() {
+        let [me, stranger] = [1, 2].map(|byte| Address::from_bytes([byte; 20]));
+        let mut store = RecentStore::new(me, 10);
+        let mut add = |height: u64, sender, len: usize| {
+            let body = TransactionBody {
+                chain_id: 5,
+                nonce: 6,
+                sender,
+                gas_limit: 8,
+                max_fee_per_gas: Amount::ZERO,
+                max_tip_per_gas: Amount::ZERO,
+                action: Action::Call {
+                    to: me,
+                    value: Amount::ONE_KISI,
+                    input: vec![0; len],
+                },
+            };
+            let own = OwnTransaction {
+                height,
+                slot: height,
+                base_fee: Amount::ZERO,
+                len: 4,
+                body,
+                outcome: None,
+            };
+            store.keep_own(Table::Own.key(&[&height.to_be_bytes(), &[0; 4]]), &own)
+        };
+        add(1, me, 50_000).unwrap();
+        add(2, stranger, 100).unwrap();
+        for height in 3..3 + MAX_LARGE as u64 + 20 {
+            add(height, stranger, 50_000).unwrap();
+        }
+        let kept = store.own_transactions().unwrap();
+        let heights: Vec<u64> = kept.iter().rev().map(|own| own.height).collect();
+        assert_eq!(heights.len(), MAX_LARGE + 2);
+        assert_eq!(heights[..3], [1, 2, 23]);
+    }
 
     /// Browsers keep these forever, and wrote them without a result before
     /// contracts existed.
