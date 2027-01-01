@@ -195,6 +195,7 @@ export const id = {
 		needsAbi: 'Rantai hanya menyimpan kode mesinnya. Untuk memakainya, tempel ABI dari pembuat kontrak.',
 		changeAbi: 'Ganti nama atau ABI',
 		trust: 'Siapa pun bisa memasang kontrak, dan kodenya bisa berbahaya. Kirim hanya ke kontrak yang Anda percaya.',
+		connecting: 'Menyambung ke node lain dulu…',
 		trying: 'Mencoba dulu di node Anda…',
 		refused: (reason: string) => `Kontrak menolak: ${reason}`,
 		refusedSilently: 'Kontrak menolak tanpa menyebut alasannya.'

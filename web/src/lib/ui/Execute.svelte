@@ -64,6 +64,14 @@
 		fromUnits(calls.reduce((sum, { value = '0' }) => sum + toUnits(value), 0n))
 	);
 
+	/** An old state of the chain gives a wrong price, and a number for the transaction that is
+	 * used already. Right after the page has loaded, nobody has told this node about newer
+	 * blocks yet. Stays true, or the next block would take away what the user is typing. */
+	let isReady = $state(false);
+	$effect(() => {
+		if (app.status?.peers && !app.status.syncing) isReady = true;
+	});
+
 	function remaining(fee: string): string {
 		const left = toUnits(app.status!.available) - toUnits(total) - toUnits(fee);
 		return formatAmount(fromUnits(left > 0n ? left : 0n));
@@ -78,24 +86,28 @@
 <Dialog label={title} {onclose}>
 	<h2 class="title">{title}</h2>
 	{@render children()}
-	{#await tryOut(calls, abi)}
-		<p class="muted">{t().contracts.trying}</p>
-	{:then { fee, session }}
-		<Group>
-			{#if total !== '0'}
-				<Fact label={t().contracts.value}>{formatAmount(total, 18)} KISI</Fact>
-			{/if}
-			<Fact label={t().send.fee}>{t().send.about(formatCost(session?.fee ?? fee))}</Fact>
-			{#if app.status}
-				<Fact label={t().send.remaining}>{remaining(session?.fee ?? fee)} KISI</Fact>
-			{/if}
-		</Group>
-		{#if app.status?.peers === 0}<Note>{t().send.offline}</Note>{/if}
-		<Approve {calls} {session} {submit} {check} onsent={sent} />
-		{#if final}<p class="small muted final">{final}</p>{/if}
-	{:catch error}
-		<p class="error" role="alert">{error.message}</p>
-	{/await}
+	{#if !isReady}
+		<p class="muted" role="status">{app.status?.syncing ? t().send.busy : t().contracts.connecting}</p>
+	{:else}
+		{#await tryOut(calls, abi)}
+			<p class="muted">{t().contracts.trying}</p>
+		{:then { fee, session }}
+			<Group>
+				{#if total !== '0'}
+					<Fact label={t().contracts.value}>{formatAmount(total, 18)} KISI</Fact>
+				{/if}
+				<Fact label={t().send.fee}>{t().send.about(formatCost(session?.fee ?? fee))}</Fact>
+				{#if app.status}
+					<Fact label={t().send.remaining}>{remaining(session?.fee ?? fee)} KISI</Fact>
+				{/if}
+			</Group>
+			{#if app.status?.peers === 0}<Note>{t().send.offline}</Note>{/if}
+			<Approve {calls} {session} {submit} {check} onsent={sent} />
+			{#if final}<p class="small muted final">{final}</p>{/if}
+		{:catch error}
+			<p class="error" role="alert">{error.message}</p>
+		{/await}
+	{/if}
 </Dialog>
 
 <style>

@@ -88,11 +88,13 @@ export async function setup(browser, program, screenshots) {
 			const page = await context.newPage();
 			page.setDefaultTimeout(20_000);
 			const person = new Person(name, page);
+			/** What opens the same wallet on another device. */
+			person.words = [];
 			person.root = wide ? 'desktop' : 'app';
 			await page.goto(`${site}/app`);
 			await person.button('Create with 24 words').click();
 			await page.locator('[data-word]').first().waitFor();
-			const words = await page.locator('[data-word]').allTextContents();
+			const words = (person.words = await page.locator('[data-word]').allTextContents());
 			await person.button('I wrote them down').click();
 			for (let i = 1; i <= 3; i++) {
 				await page.getByText(`Question ${i} of 3`).waitFor();
@@ -115,6 +117,38 @@ export async function setup(browser, program, screenshots) {
 				);
 			}
 			return person;
+		}
+
+		/** The same wallet on another device, whose connections `cut` ends and `connect` allows
+		 * again. It has no others, as browsers find each other over the same kind of connection. */
+		async onOtherDevice(name) {
+			const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+			await prepare(context, name);
+			const page = await context.newPage();
+			page.setDefaultTimeout(20_000);
+			const open = new Set();
+			let isCut = false;
+			await page.routeWebSocket(/.*/, (socket) => {
+				if (isCut) return void socket.close();
+				open.add(socket);
+				socket.connectToServer();
+			});
+			const other = new Person(name, page);
+			Object.assign(other, { root: this.root, address: this.address, words: this.words });
+			other.cut = () => {
+				isCut = true;
+				for (const socket of open) socket.close();
+				open.clear();
+			};
+			other.connect = () => (isCut = false);
+			await page.goto(`${site}/app/restore`);
+			await page.getByRole('textbox').first().fill(this.words.join(' '));
+			await other.button('Continue').click();
+			await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
+			await page.getByLabel('Repeat the password').fill(PASSWORD);
+			await other.button('Done').click();
+			await page.getByTestId('balance').waitFor();
+			return other;
 		}
 
 		button(name) {

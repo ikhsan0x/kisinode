@@ -22,6 +22,7 @@ export const en = {
 	fail: {
 		title: 'It did not work',
 		nothing: 'Nothing has changed. Only the network fee was used.',
+		lost: 'The network did not take this transaction. Nothing has changed, and it cost nothing.',
 		again: 'Try again',
 		needMore: 'You need about {0} KISI for the network fee. You have {1}.'
 	},
@@ -60,6 +61,7 @@ export const id: typeof en = {
 	fail: {
 		title: 'Tidak berhasil',
 		nothing: 'Tidak ada yang berubah. Hanya biaya jaringan yang terpakai.',
+		lost: 'Jaringan tidak menerima transaksi ini. Tidak ada yang berubah, dan tidak ada biaya.',
 		again: 'Coba lagi',
 		needMore: 'Anda butuh sekitar {0} KISI untuk biaya jaringan. Saldo Anda {1}.'
 	},

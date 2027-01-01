@@ -1,5 +1,6 @@
 <script lang="ts">
-	/** A transaction on its way into a block. Says so if it has failed there. */
+	/** A transaction on its way into a block. Says so if it has failed there, or if it is gone
+	 * because another one of this wallet came first. */
 	import { pick } from '#lib/desktop/texts/index.ts';
 	import { findTransaction } from '#lib/explorer.svelte.ts';
 	import TransactionFailure from '#lib/ui/details/TransactionFailure.svelte';
@@ -33,9 +34,11 @@
 	});
 </script>
 
-{#if found.tx?.failed}
-	<Result kind="bad" title={text.fail.title}><p class="muted">{text.fail.nothing}</p></Result>
-	<TransactionFailure details={found.details} />
+{#if found.tx === null || found.tx?.failed}
+	<Result kind="bad" title={text.fail.title}>
+		<p class="muted">{found.tx ? text.fail.nothing : text.fail.lost}</p>
+	</Result>
+	{#if found.tx}<TransactionFailure details={found.details} />{/if}
 	<button class="button fit" type="button" onclick={onagain}>{text.fail.again}</button>
 {:else}
 	<section>

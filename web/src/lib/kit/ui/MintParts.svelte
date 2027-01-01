@@ -104,7 +104,6 @@
 {#if last}{#key last}<Included id={last} onincluded={included} />{/key}{/if}
 {#if started && !done}
 	{#if !sent}
-		{#if failed}<p class="muted">{pick(common).fail.nothing}</p>{/if}
 		<button class="button fit" type="button" onclick={() => (reviewing = true)}>
 			{batches.length > 1 ? fill(text.next, part + 1, batches.length) : pick(common).fail.again}
 		</button>

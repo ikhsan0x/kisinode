@@ -198,6 +198,7 @@ export const en: Messages = {
 		needsAbi: 'The chain only stores the machine code. To use it, paste the ABI from the author of the contract.',
 		changeAbi: 'Change name or ABI',
 		trust: 'Anybody can deploy a contract, and its code can be harmful. Only send something to contracts you trust.',
+		connecting: 'Connecting to other nodes first…',
 		trying: 'Trying it on your node first…',
 		refused: (reason) => `The contract refuses: ${reason}`,
 		refusedSilently: 'The contract refuses without giving a reason.'
