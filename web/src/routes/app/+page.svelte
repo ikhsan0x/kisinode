@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { app } from '#lib/app.svelte.ts';
 	import logo from '#lib/assets/logo.svg';
+	import { pick } from '#lib/desktop/texts/index.ts';
 	import { formatAmount, fromUnits, shortAddress, toUnits } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import * as common from '#lib/kit/texts/common.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import BackupHint from '#lib/ui/BackupHint.svelte';
@@ -84,8 +86,8 @@
 				<Icon name="scan" size={22} />{t().home.scan}
 			</a>
 		{/if}
-		<a class="action" href={here('/contracts')}>
-			<Icon name="code" size={22} />{t().contracts.contract}
+		<a class="action" href={here('/more')}>
+			<Icon name="grid" size={22} />{pick(common).more.title}
 		</a>
 	</nav>
 

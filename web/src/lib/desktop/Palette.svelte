@@ -4,6 +4,7 @@
 	import { goto } from '$app/navigation';
 	import { app } from '#lib/app.svelte.ts';
 	import { formatAgo, movedBy, nameOf, shortAddress } from '#lib/format.ts';
+	import * as common from '#lib/kit/texts/common.ts';
 	import { find } from '#lib/search.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -15,6 +16,7 @@
 	let { onclose }: { onclose: () => void } = $props();
 
 	const text = $derived(pick(texts));
+	const menu = $derived(pick(common).menu);
 	const words = $derived(text.palette);
 	/** Of each kind, as long as nothing was typed. */
 	const FEW = 5;
@@ -36,7 +38,7 @@
 		{ group: words.commands, name: words.send, icon: 'up', act: here('/send') },
 		{ group: words.commands, name: words.receive, icon: 'down', act: here('/receive') },
 		{ group: words.commands, name: words.delegate, icon: 'shield', act: here('/stake/delegate') },
-		{ group: words.commands, name: words.token, icon: 'plus', act: here('/contracts/token') },
+		{ group: words.commands, name: words.token, icon: 'plus', act: here('/tokens') },
 		{ group: words.commands, name: words.deploy, icon: 'file', act: here('/contracts/deploy') },
 		{ group: words.commands, name: words.session, icon: 'clock', act: here('/settings/sessions') },
 		{ group: words.commands, name: words.console, icon: 'terminal', act: here('/developer') },
@@ -47,7 +49,10 @@
 		{ group: words.pages, name: text.wallet, icon: 'coin', act: here('/send') },
 		{ group: words.pages, name: t().names.title, icon: 'file', act: here('/names') },
 		{ group: words.pages, name: text.staking, icon: 'shield', act: here('/stake') },
-		{ group: words.pages, name: text.contracts, icon: 'file', act: here('/contracts') },
+		{ group: words.pages, name: menu.shared, icon: 'people', act: here('/shared') },
+		{ group: words.pages, name: menu.tokens, icon: 'node', act: here('/tokens') },
+		{ group: words.pages, name: menu.proofs, icon: 'file', act: here('/proofs') },
+		{ group: words.pages, name: text.contracts, icon: 'code', act: here('/contracts') },
 		{ group: words.pages, name: text.explorer, icon: 'search', act: here('/explore') },
 		{ group: words.pages, name: text.network, icon: 'globe', act: here('/node') },
 		{ group: words.pages, name: text.security, icon: 'lock', act: here('/settings/security') },

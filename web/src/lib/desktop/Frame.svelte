@@ -6,6 +6,7 @@
 	import logo from '#lib/assets/logo.svg';
 	import { formatGwei, formatInteger, nameOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import * as common from '#lib/kit/texts/common.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -20,6 +21,7 @@
 	let { children }: { children: Snippet } = $props();
 
 	const text = $derived(pick(texts));
+	const menu = $derived(pick(common).menu);
 	const status = $derived(app.status);
 
 	interface Item {
@@ -40,13 +42,16 @@
 					path: '/send',
 					also: ['/receive', '/history', '/token', '/settings/contacts', '/names']
 				},
+				{ name: menu.shared, icon: 'people', path: '/shared' },
 				{ name: text.staking, icon: 'shield', path: '/stake', also: ['/validator'] }
 			]
 		},
 		{
 			name: text.build,
 			items: [
-				{ name: text.contracts, icon: 'file', path: '/contracts' },
+				{ name: menu.tokens, icon: 'node', path: '/tokens' },
+				{ name: menu.proofs, icon: 'file', path: '/proofs' },
+				{ name: text.contracts, icon: 'code', path: '/contracts' },
 				{ name: text.developer, icon: 'terminal', path: '/developer' }
 			]
 		},

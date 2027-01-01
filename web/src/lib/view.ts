@@ -17,8 +17,13 @@ export type Path =
 	| '/explore/transactions'
 	| '/history'
 	| '/map'
+	| '/more'
 	| '/names'
 	| '/node'
+	| '/proofs'
+	| '/proofs/check'
+	| '/proofs/issue'
+	| '/proofs/one'
 	| '/receive'
 	| '/restore'
 	| '/send'
@@ -32,9 +37,22 @@ export type Path =
 	| '/settings/security'
 	| '/settings/sessions'
 	| '/settings/sites'
+	| '/shared'
+	| '/shared/new'
+	| '/shared/people'
+	| '/shared/proposal'
+	| '/shared/propose'
+	| '/shared/wallet'
 	| '/stake'
 	| '/stake/delegate'
 	| '/token'
+	| '/tokens'
+	| '/tokens/collection'
+	| '/tokens/collections'
+	| '/tokens/collections/new'
+	| '/tokens/make'
+	| '/tokens/unique'
+	| '/tokens/unique/one'
 	| '/transaction'
 	| '/validator'
 	| '/validator/run'
@@ -59,6 +77,7 @@ const address = (path: string): string => resolve(path as '/app');
 /** The same page on the other website. */
 export function other(url: { pathname: string; search: string }): string {
 	const path = url.pathname.replace(/^\/(app|desktop)/, '').replace(/\/$/, '');
-	if (!isDesktop()) return address(`/desktop${path}`) + url.search;
+	// The menu of a computer is always there
+	if (!isDesktop()) return address(path === '/more' ? '/desktop' : `/desktop${path}`) + url.search;
 	return address(ONLY_DESKTOP.includes(path) ? '/app' : `/app${path}`) + url.search;
 }

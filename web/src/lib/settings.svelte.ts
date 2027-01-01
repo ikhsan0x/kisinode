@@ -55,6 +55,23 @@ interface Stored {
 	ownNames: string[];
 	/** Registrations that have only done the first of their two steps. */
 	registrations: Registration[];
+	/** Shared wallets that this device knows, and how the user calls them. */
+	shared: { address: string; name: string }[];
+	/** Proofs that this device has issued. Only the links have their secrets, so they are
+	 * lost together with this. */
+	proofs: IssuedProof[];
+}
+
+/** See `kit/proofs.ts`. */
+export interface IssuedProof {
+	network: string;
+	/** What `linkOf` takes. */
+	claim: { issuer: `0x${string}`; topic: string; secret: `0x${string}`; subject?: `0x${string}`; text?: string; file?: string };
+	/** What the chain has. */
+	content: `0x${string}`;
+	/** Unix times in seconds. `expires` is 0 for no end. */
+	issued: number;
+	expires: number;
 }
 
 /** What a registration needs after the page was closed, see `registration.svelte.ts`. */
@@ -90,7 +107,9 @@ const DEFAULTS: Stored = {
 	sites: [],
 	paidNames: {},
 	ownNames: [],
-	registrations: []
+	registrations: [],
+	shared: [],
+	proofs: []
 };
 
 /** Until December 2026, every browser stored Indonesian even if nobody had chosen it. So
@@ -158,8 +177,8 @@ class Settings {
 	}
 
 	nameOf(address: string): string | undefined {
-		const { contacts, contracts } = this.stored;
-		return [...contacts, ...contracts].find((known) => known.address === address)?.name;
+		const { contacts, shared, contracts } = this.stored;
+		return [...contacts, ...shared, ...contracts].find((known) => known.address === address)?.name;
 	}
 
 	/** Brings addresses into the way in which they are written now. */
