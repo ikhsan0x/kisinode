@@ -1187,6 +1187,100 @@ fn new_stake_joins_even_if_nobody_looks() {
     assert_eq!(chain.stake(quiet), Amount::ZERO);
 }
 
+#[test]
+fn whoever_replaces_the_key_stops_voting() {
+    // Before the upgrade or after it
+    let early = [Some(START), Some(START + 2 * PERIOD)];
+    for revised in if is_revised() { &early[..] } else { &[None] } {
+        let mut chain = Chain::with_upgrades(rules(), *revised);
+        // Enough to keep the old list if it counted as absent
+        let amounts = [(0, "400000"), (1, "100000"), (2, "100000"), (3, "100000")];
+        let mut targets = amounts.map(|(i, a)| (address(i), kisi(a))).to_vec();
+        targets.sort();
+        let stake = StakeAction::Delegate { targets };
+        let pay = Action::Call {
+            to: address(0),
+            value: kisi("30"),
+            input: vec![],
+        };
+        let txs = vec![
+            chain.sign(WHALE, 0, pay),
+            chain.sign(WHALE, 1, Action::Stake(stake)),
+        ];
+        let new = build_block(&chain.spec, &chain.tip, &chain.store, START + 1, txs).unwrap();
+        chain.accept(&new);
+        chain.check_in_all();
+        chain.next_period(vec![]);
+        assert_eq!(chain.weight(0), Some(400_000));
+
+        let fresh = Account::new(&SeedPhrase::from_entropy(&[0; 32]), 0, 1);
+        let new_key = fresh.public_key();
+        let rotate = chain.sign(0, chain.nonce(0), Action::RotateKey { new_key });
+        let new = chain.add_signed(vec![rotate]);
+        assert_eq!(new.rejected, []);
+        chain.accept(&new);
+        // Until the next election, nothing can change
+        assert_eq!(chain.weight(0), Some(400_000));
+        for _ in 0..3 {
+            chain.check_in_without(0);
+            chain.next_period(vec![(WHALE, delegate(1, "1"))]);
+        }
+        if revised.is_none() {
+            assert_eq!(chain.weight(0), Some(400_000));
+            continue;
+        }
+        assert_eq!(chain.weight(0), None);
+        assert!(!chain.overview().candidates.contains(&address(0)));
+        let body = |action| TransactionBody {
+            chain_id: CHAIN_ID,
+            nonce: chain.nonce(0),
+            sender: address(0),
+            gas_limit: 3_000_000,
+            max_fee_per_gas: Amount::from_units(1_000_000_000_000),
+            max_tip_per_gas: Amount::ZERO,
+            action: Action::Stake(action),
+        };
+        let back = fresh.sign(body(register(0, "1")), false, &[0; 32]);
+        let refused = chain.try_signed(back);
+        assert_eq!(refused, InvalidTransaction::Stake(StakeError::KeyReplaced));
+        // Everybody gets their stake back
+        chain.add(chain.tip.slot + 1, vec![(WHALE, undelegate(0, None))]);
+        assert_eq!(chain.delegated(WHALE, 0), Amount::ZERO);
+    }
+}
+
+#[test]
+fn an_account_with_another_key_cannot_check_in() {
+    if !is_revised() {
+        return;
+    }
+    let mut chain = Chain::elected();
+    let pay = Action::Call {
+        to: address(0),
+        value: kisi("10"),
+        input: vec![],
+    };
+    let pay = chain.sign(WHALE, chain.nonce(WHALE), pay);
+    let new = chain.add_signed(vec![pay]);
+    chain.accept(&new);
+    let fresh = Account::new(&SeedPhrase::from_entropy(&[0; 32]), 0, 1);
+    let new_key = fresh.public_key();
+    let rotate = chain.sign(0, chain.nonce(0), Action::RotateKey { new_key });
+    let new = chain.add_signed(vec![rotate]);
+    chain.accept(&new);
+    let body = TransactionBody {
+        chain_id: CHAIN_ID,
+        nonce: chain.nonce(0),
+        sender: address(0),
+        gas_limit: 3_000_000,
+        max_fee_per_gas: Amount::ZERO,
+        max_tip_per_gas: Amount::ZERO,
+        action: Action::Stake(StakeAction::CheckIn),
+    };
+    let refused = chain.try_signed(fresh.sign(body, false, &[0; 32]));
+    assert_eq!(refused, InvalidTransaction::Stake(StakeError::KeyReplaced));
+}
+
 impl Chain {
     fn try_signed(&self, tx: Transaction) -> InvalidTransaction {
         let slot = self.tip.slot + 1;

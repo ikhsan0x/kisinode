@@ -151,6 +151,9 @@ impl<'a, S: StateStore> Book<'a, S> {
         seed: Hash,
     ) -> Result<Payout> {
         let payout = self.pay_rewards(current, emitted)?;
+        if self.is_revised {
+            self.drop_replaced_keys()?;
+        }
         if let Some(next) = self.elect(current, seed)? {
             self.overview.rewards_from.get_or_insert(slot);
             // Every change costs those who catch up a round trip
@@ -202,6 +205,22 @@ impl<'a, S: StateStore> Book<'a, S> {
         Ok(payout)
     }
 
+    /// A validator signs with the first key of its account. Whoever has replaced that one
+    /// may fear that somebody else knows it, so nobody should vote with it anymore.
+    fn drop_replaced_keys(&mut self) -> Result<()> {
+        let mut kept = Vec::new();
+        for address in self.overview.candidates.clone() {
+            let validator = self.validator(address)?.context(CORRUPT)?;
+            let key = self.state.public_key(address)?;
+            // Nobody knows a key before the first transaction
+            if key.is_none_or(|key| key == validator.key) {
+                kept.push(address);
+            }
+        }
+        self.overview.candidates = kept;
+        Ok(())
+    }
+
     /// `None` if the current validators should remain.
     fn elect(&mut self, current: &ValidatorSet, seed: Hash) -> Result<Option<ValidatorSet>> {
         let mut candidates = Vec::new();
@@ -246,6 +265,7 @@ impl<'a, S: StateStore> Book<'a, S> {
                 // else and take that back to make them fall below it
                 let weight = u128::from(weight) * Amount::ONE_KISI.units();
                 leaves |= stake.units() < weight.div_ceil(LEAVING_PART.into());
+                leaves |= !self.overview.candidates.contains(&address);
             }
             if leaves || self.is_present(&validator) {
                 agreed.push(number);
@@ -572,6 +592,9 @@ impl<'a, S: StateStore> Book<'a, S> {
             .validator(sender)?
             .filter(|_| self.overview.candidates.contains(&sender))
             .ok_or(StakeError::UnknownValidator)?;
+        if self.is_revised && request.key != Some(&validator.key) {
+            return Err(StakeError::KeyReplaced.into());
+        }
         if self.total_stake(sender, &validator)? < self.rules.min_stake {
             return Err(StakeError::StakeTooLow.into());
         }
