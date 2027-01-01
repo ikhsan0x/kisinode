@@ -250,6 +250,28 @@ fn answers_have_a_longest_length() {
     assert!(len < 20_000_000, "the answer has {len} bytes");
 }
 
+/// Otherwise one visitor could use up the budget of everybody else.
+#[test]
+fn nobody_pays_for_the_slow_requests_of_others() {
+    let (server, guard) = public();
+    let visitor = [10, 0, 0, 1].into();
+    let (slow, other) = (server.node.clone(), server.node.clone());
+    let (started, ready) = std::sync::mpsc::channel();
+    let busy = std::thread::spawn(move || {
+        let _turn = slow.one_at_a_time();
+        let _node = slow.lock();
+        started.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(4));
+    });
+    ready.recv().unwrap();
+    let mut pay = super::Guard::payer(Some(&guard), visitor);
+    pay().unwrap();
+    drop(other.one_at_a_time());
+    drop(other.lock());
+    pay().unwrap();
+    busy.join().unwrap();
+}
+
 #[test]
 fn filters_keep_only_what_they_need() {
     let node = node();

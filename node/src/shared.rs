@@ -1,11 +1,32 @@
-use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    cell::Cell,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use tokio::sync::watch;
 
 use crate::Node;
+
+thread_local! {
+    static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// How long this thread has waited for others until now, who had the node or the turn of
+/// [`SharedNode::one_at_a_time`].
+pub(crate) fn waited() -> Duration {
+    WAITED.get()
+}
+
+fn wait_for<T>(lock: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let locked = lock();
+    WAITED.set(WAITED.get() + started.elapsed());
+    locked
+}
 
 /// A node shared between the API and the network.
 #[derive(Clone)]
@@ -36,7 +57,7 @@ impl SharedNode {
     pub fn lock(&self) -> MutexGuard<'_, Node> {
         // A panic while locked may have left the chain half updated in memory.
         // Going on could produce invalid blocks, so stop instead
-        let node = self.0.node.lock();
+        let node = wait_for(|| self.0.node.lock());
         node.expect("the node crashed in another thread")
     }
 
@@ -44,7 +65,7 @@ impl SharedNode {
     /// does at a time, so that such requests leave the other processors to the blocks.
     pub(crate) fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
         // Nothing is behind it that a panic could leave half done
-        let slow = self.0.slow.lock();
+        let slow = wait_for(|| self.0.slow.lock());
         slow.unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 

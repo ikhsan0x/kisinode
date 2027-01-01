@@ -37,7 +37,7 @@ use axum::{
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use crate::{SharedNode, network::address_in};
+use crate::{SharedNode, network::address_in, shared::waited};
 use filters::Filters;
 use limit::{Limiter, Places};
 
@@ -255,20 +255,23 @@ impl Guard {
         named.unwrap_or(address)
     }
 
-    /// Has to be called before every request, and pays for the one before it. Programs on
+    /// Has to be called before every request, in the same thread, and pays for the one before
+    /// it. Programs on
     /// the same machine pay nothing.
     fn payer(
         guard: Option<&Arc<Self>>,
         visitor: IpAddr,
     ) -> impl FnMut() -> Result<(), RpcError> + use<> {
         let guard = guard.cloned();
-        let mut before: Option<Instant> = None;
+        let mut before: Option<(Instant, Duration)> = None;
         move || {
             let Some(guard) = &guard else {
                 return Ok(());
             };
-            if let Some(before) = before.replace(Instant::now()) {
-                guard.charge(visitor, before.elapsed());
+            if let Some((began, waited_before)) = before.replace((Instant::now(), waited())) {
+                // Only the one who keeps others waiting pays for that time
+                let waited = waited().saturating_sub(waited_before);
+                guard.charge(visitor, began.elapsed().saturating_sub(waited));
             }
             if guard.may_ask(visitor) {
                 Ok(())
