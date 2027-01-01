@@ -468,7 +468,8 @@ async function checkContracts(browser, site) {
 		await page.locator('[data-included=true]').waitFor();
 	};
 
-	await page.getByRole('link', { name: 'Contract' }).click();
+	await page.getByRole('link', { name: 'More' }).click();
+	await page.getByRole('link', { name: /^Contracts/ }).click();
 	await fani.picture('contracts');
 	await page.getByRole('link', { name: 'Create a token' }).click();
 	await page.getByLabel('Name of the token').fill('Kopi Susu');

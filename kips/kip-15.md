@@ -2,7 +2,7 @@
 kip: 15
 title: No call makes KISI
 kind: Chain
-status: Review
+status: Final
 created: 2027-01-01
 ---
 

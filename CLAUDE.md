@@ -69,6 +69,7 @@ cd sdk && bun install && bun run build && bun run check
 cd contracts && bun install && bun run check && bun test.ts ../target/release/kisinode
 NODE_PATH=web/node_modules bun dashboard/browser.js target/release/kisinode   # needs playwright
 sudo env KISINODE_TEST=1 sh deploy/test-install.sh target/release/kisinode   # only on a throwaway machine with systemd
+bun web/tests/kit.js target/release/kisinode   # the same, for tokens, shared wallets and proofs
 bun web/tests/browsers.js target/release/kisinode   # needs the web build, a release build of the node, and playwright
 ```
 

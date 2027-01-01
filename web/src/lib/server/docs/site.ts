@@ -13,7 +13,7 @@ export const SITE = 'https://kisinode.kevincode.space';
 /** The build and the tests both run in `web/`. */
 const ROOT = resolve(process.cwd(), '..');
 
-export const GUIDES = ['', 'wallet', 'send', 'names', 'staking', 'validator', 'server', 'contracts', 'node', 'questions'];
+export const GUIDES = ['', 'wallet', 'send', 'names', 'staking', 'validator', 'server', 'shared', 'contracts', 'node', 'questions'];
 const SPECS: [slug: string, file: string][] = [
 	['spec/consensus', 'docs/CONSENSUS.md'],
 	['spec/staking', 'docs/STAKING.md'],

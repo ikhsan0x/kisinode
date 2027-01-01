@@ -17,8 +17,9 @@ Kisinode adalah blockchain untuk belajar. Koinnya bernama KISI. Tanda tangannya 
 3. [Mendaftarkan nama](names.md) seperti `budi.kisi`, supaya orang tidak perlu mengetik alamat Anda.
 4. [Menitipkan stake](staking.md) dan ikut mendapat reward validator.
 5. Menjalankan validator [di browser](validator.md) atau [di server](server.md).
-6. [Membuat token, atau memakai smart contract](contracts.md).
-7. [Menjalankan node sendiri](node.md) di komputer.
+6. [Menjaga uang bersama](shared.md) dengan wallet bersama.
+7. [Membuat token, atau memakai smart contract](contracts.md).
+8. [Menjalankan node sendiri](node.md) di komputer.
 
 Wallet ada di [kisinode.kevincode.space/app](https://kisinode.kevincode.space/app). Untuk layar lebar ada juga versi yang lebih lapang di [kisinode.kevincode.space/desktop](https://kisinode.kevincode.space/desktop). Keduanya memakai wallet dan node yang sama.
 

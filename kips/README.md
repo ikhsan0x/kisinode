@@ -18,7 +18,7 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | [12](kip-12.md) | Scheduled calls | Chain | Final |
 | [13](kip-13.md) | Payments to many, and CreateX | Chain | Final |
 | [14](kip-14.md) | Names that end in .kisi | Chain | Final |
-| [15](kip-15.md) | No call makes KISI | Chain | Review |
+| [15](kip-15.md) | No call makes KISI | Chain | Final |
 | [16](kip-16.md) | Tokens and collections from a factory | Interface | Last Call |
 | [17](kip-17.md) | Shared wallets | Interface | Last Call |
 | [18](kip-18.md) | Proofs | Interface | Last Call |

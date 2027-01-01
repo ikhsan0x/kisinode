@@ -124,6 +124,8 @@ jobs:
         working-directory: contracts
       - name: Browsers, four validators and the signaling room
         run: bun web/tests/browsers.js target/release/kisinode
+      - name: Pages for tokens, shared wallets and proofs
+        run: bun web/tests/kit.js target/release/kisinode
       - name: The dashboard of a validator
         run: NODE_PATH=web/node_modules bun dashboard/browser.js target/release/kisinode
 
