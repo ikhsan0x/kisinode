@@ -17,6 +17,7 @@ Kisinode (KISI) is a post-quantum blockchain for education, with nodes that run 
 - [Building apps that use the wallet](docs/DAPPS.md)
 - [Proposals for changes (KIPs)](kips/README.md)
 - [Benchmarks](docs/BENCHMARK.md), which you can repeat at [kisinode.kevincode.space/bench](https://kisinode.kevincode.space/bench)
+- [Our own security audit](docs/AUDIT.md), and [how to report a problem](SECURITY.md)
 - [Early tests of the largest risks](docs/PHASE-0B.md)
 
 > The signature library has never been audited independently. Do not use Kisinode for anything of real value.

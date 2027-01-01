@@ -25,6 +25,8 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - Update `checkpoint` in `web/static/network.json` with every release of the node. Take it from `/api/checkpoint` of the live site.
 - A block is stored only if it is final. There are no branches, and nothing is ever undone.
 - Change rules of the public network only with an entry in `upgrades` of `web/static/network.json`, at a slot that lies far enough ahead to update every validator before.
+- Whatever comes from strangers has a limit: for its size, for how many there are of one visitor or peer, and for the work that it causes. One of them must never use up what belongs to all. What the audit found is in `docs/AUDIT.md`. Security problems that are not fixed on all servers yet get neutral commit messages.
+- Agents that work in several worktrees need a `CARGO_TARGET_DIR` each, or cargo mixes up their crates.
 - The browser node writes each step to IndexedDB in one transaction and stops writing after the first failure. Never let it skip changes.
 - What it writes is a log, see `chain/src/journal.rs`. The format of its records and keys is stored in browsers. After changing it or the sweep, break each rule on purpose to see that the tests there notice, and run the `storage` part of `web/tests/browsers.js`.
 - Use Bun for everything in `web/`, never Node.js or npm. `wrangler dev` does not work in Bun, so `web/scripts/serve.ts` starts Cloudflare's runtime directly.
