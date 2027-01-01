@@ -12,6 +12,8 @@ There is no bridge to another chain. That is the best protection that we have: n
 
 ## Is something wrong?
 
+`bun deploy/check-network.ts` looks at all of this in half a minute, and only reads: new blocks, the validators, whether two servers agree, and the sum of all KISI. During the test of 30 days it runs once per day.
+
 | Sign | Check | Likely reason |
 |---|---|---|
 | No new blocks, and transactions wait | `kisi_getValidators`, and the validators on [KisiScan](https://kisiscan.kevincode.space/validators) | Two of the four validators are offline |

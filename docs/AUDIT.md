@@ -120,7 +120,7 @@ Packages that only our tools use (`ws`, `tmp`) had known problems and were raise
 
 What remains:
 
-- **Nobody is told automatically** when the chain stands still or the sum is wrong. Somebody has to look.
+- **Nobody is told at once** when the chain stands still or the sum is wrong. `deploy/check-network.ts` looks, but only once per day.
 - If many validators ever run in browsers, they could all go at once, for example at night. With 1/3 of the stake offline, the chain waits for them.
 
 ## Not checked
