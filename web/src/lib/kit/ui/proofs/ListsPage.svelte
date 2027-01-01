@@ -4,7 +4,7 @@
 	import { page } from '$app/state';
 	import { app } from '#lib/app.svelte.ts';
 	import { pick } from '#lib/desktop/texts/index.ts';
-	import { aboutYou, byYou, type AboutYou as About } from '#lib/kit/lists.ts';
+	import { aboutYou, byYou } from '#lib/kit/lists.ts';
 	import * as texts from '#lib/kit/texts/proofs.ts';
 	import * as common from '#lib/kit/texts/common.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
@@ -23,7 +23,7 @@
 	const by = $derived(page.url.searchParams.get('list') === 'by');
 
 	let most = $state(STEP);
-	let about = $state.raw<About[]>();
+	let about = $state.raw<Awaited<ReturnType<typeof aboutYou>>>();
 	let issued = $state.raw<Awaited<ReturnType<typeof byYou>>>();
 	let offline = $state(false);
 
@@ -31,7 +31,7 @@
 		offline = false;
 		try {
 			if (byUser) issued = await byYou(shown);
-			else about = await aboutYou();
+			else about = await aboutYou(shown);
 		} catch {
 			offline = true;
 		}
@@ -75,7 +75,7 @@
 		{:else if by && issued}
 			<ByYou {...issued} onmore={() => (most += STEP)} />
 		{:else if !by && about}
-			<AboutYou all={about} />
+			<AboutYou all={about.list} more={about.more} onmore={() => (most += STEP)} />
 		{:else}
 			<p class="muted" role="status">{t().common.loading}</p>
 		{/if}

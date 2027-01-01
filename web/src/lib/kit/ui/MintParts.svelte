@@ -5,7 +5,7 @@
 	import { pick } from '#lib/desktop/texts/index.ts';
 	import { formatInteger, nameOf } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
-	import { changedSince, type Receiver } from '#lib/nameService.ts';
+	import type { Receiver } from '#lib/nameService.ts';
 	import AddressText from '#lib/ui/AddressText.svelte';
 	import Execute from '#lib/ui/Execute.svelte';
 	import Note from '#lib/ui/Note.svelte';
@@ -134,7 +134,7 @@
 		steps={[mintCall(collection.address, batch)]}
 		abi={ABIS.KisiCollection}
 		final={text.final}
-		check={() => changedSince(batch)}
+		people={batch}
 		stay
 		onclose={() => {
 			reviewing = false;

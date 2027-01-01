@@ -2,7 +2,7 @@
 	/** One unique token, and giving it away. */
 	import { app } from '#lib/app.svelte.ts';
 	import { pick } from '#lib/desktop/texts/index.ts';
-	import { nameOf, shortAddress } from '#lib/format.ts';
+	import { nameOf, shortAddress, visible } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import type { Receiver } from '#lib/nameService.ts';
@@ -18,7 +18,7 @@
 	import { here } from '#lib/view.ts';
 	import { feeProblem, type Poor } from '../check.ts';
 	import { ABIS, hexOf } from '../contracts.ts';
-	import { canOpen } from '../list.ts';
+	import { linkToOpen } from '../list.ts';
 	import * as common from '../texts/common.ts';
 	import { fill } from '../texts/fill.ts';
 	import * as unique from '../texts/unique.ts';
@@ -51,7 +51,7 @@
 
 	let dialog = $state<'open' | 'give'>();
 	let receiver = $state.raw<Receiver>();
-	let review = $state.raw<{ call: Call; to: string }>();
+	let review = $state.raw<{ call: Call; to: string; receiver: Receiver }>();
 	let sent = $state.raw<{ id: string; to: string; name: string }>();
 	let given = $state(false);
 	let poor = $state.raw<Poor | null>(null);
@@ -70,14 +70,15 @@
 	async function check(event: SubmitEvent) {
 		event.preventDefault();
 		if (!receiver) return;
-		const { address: to, hex } = receiver;
+		const chosen = receiver;
+		const { address: to, hex } = chosen;
 		failure = '';
 		poor = null;
 		try {
 			const call = giveCall(address, await hexOf(app.address), hex, BigInt(number));
 			poor = await feeProblem([call], ABIS.KisiCollection);
 			if (poor) return;
-			review = { call, to };
+			review = { call, to, receiver: chosen };
 			dialog = undefined;
 		} catch (error) {
 			const { message } = error as Error;
@@ -127,7 +128,7 @@
 				<a href="{here('/tokens/collection')}?a={address}">{name}</a>
 			</Fact>
 			<Fact label={text.owner}><span data-testid="owner">{person(owner)}</span></Fact>
-			<Fact label={text.link}><span class="mono" data-testid="link">{uri || text.noLink}</span></Fact>
+			<Fact label={text.link}><span class="mono" data-testid="link">{visible(uri) || text.noLink}</span></Fact>
 			<Fact label={pick(unique).collection.address}>
 				<CopyButton text={address} label={shortAddress(address)} />
 			</Fact>
@@ -140,13 +141,14 @@
 
 {#if dialog === 'open' && found.value}
 	{const { uri } = $derived(found.value)}
+	{const link = $derived(linkToOpen(uri))}
 	<Dialog label={text.open} onclose={() => (dialog = undefined)}>
 		<h2 class="title">{text.open}</h2>
-		<p class="card mono link">{uri}</p>
+		<p class="card mono link">{link ?? visible(uri)}</p>
 		<CopyButton text={uri} label={text.link} />
 		<Note>{text.openWarn}</Note>
-		{#if canOpen(uri)}
-			<a class="button" href={uri} target="_blank" rel="noreferrer noopener">{text.open}</a>
+		{#if link}
+			<a class="button" href={link} target="_blank" rel="noreferrer noopener">{text.open}</a>
 		{:else}
 			<Note>{text.cannotOpen}</Note>
 		{/if}
@@ -177,6 +179,7 @@
 		steps={[review.call]}
 		abi={ABIS.KisiCollection}
 		final={t().send.final}
+		people={[review.receiver]}
 		stay
 		onclose={() => (review = undefined)}
 		{onsent}

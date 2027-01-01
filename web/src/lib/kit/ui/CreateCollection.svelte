@@ -51,7 +51,7 @@
 	let who = $state<'me' | 'other'>('me');
 	let other = $state.raw<Receiver>();
 
-	let review = $state.raw<Planned & { collection: NewCollection }>();
+	let review = $state.raw<Planned & { collection: NewCollection; owner?: Receiver }>();
 	let sent = $state.raw<{ id: string; address: string; name: string }>();
 	let done = $state.raw<Collection>();
 	let poor = $state.raw<Poor | null>(null);
@@ -75,11 +75,12 @@
 		if (!ready) return;
 		failure = '';
 		poor = null;
+		const receiver = who === 'other' ? other : undefined;
 		const collection = { name, symbol, baseUri: start, maxSupply: maxSupply!, owner: owner! };
 		try {
 			const planned = await planCollection(collection);
 			poor = await feeProblem([planned.call], ABIS.KisiFactory);
-			if (!poor) review = { ...planned, collection };
+			if (!poor) review = { ...planned, collection, owner: receiver };
 		} catch (error) {
 			failure = (error as Error).message;
 		}
@@ -197,6 +198,7 @@
 		steps={[review.call]}
 		abi={ABIS.KisiFactory}
 		final={text.reviewFinal}
+		people={review.owner && [review.owner]}
 		stay
 		onclose={() => (review = undefined)}
 		{onsent}

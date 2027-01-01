@@ -12,13 +12,14 @@
 	import Section from '../Section.svelte';
 	import ProofRows from './ProofRows.svelte';
 
-	let { all }: { all: AboutYou[] } = $props();
+	let { all, more, onmore }: { all: AboutYou[]; more: boolean; onmore: () => void } = $props();
 
 	const text = $derived(pick(texts).list);
 	const strangers = $derived(fromStrangers(all));
 
 	const rowsOf = (list: AboutYou[]) =>
-		list.map(({ content, title, verdict, who }) => ({
+		list.map(({ id, content, title, verdict, who }) => ({
+			id,
 			content,
 			title: title ?? text.unknownTopic,
 			who: who.isUser ? pick(common).name.mine : (who.contact ?? who.kisiName ?? shortAddress(who.address)),
@@ -36,11 +37,14 @@
 	</Section>
 {:else}
 	{#if known.length}<ProofRows title={text.aboutYou} whoTitle={pick(texts).check.by} rows={known} />{/if}
-	{#if strangers.length}
+	{#if strangers.length || more}
 		<Section>
 			<Disclosure label={fill(text.strangers, strangers.length)}>
 				<p class="muted">{text.strangersText}</p>
 				<ProofRows title="" whoTitle={pick(texts).check.by} rows={rowsOf(strangers)} plain />
+				{#if more}
+					<button class="button quiet fit" type="button" onclick={onmore}>{text.more}</button>
+				{/if}
 			</Disclosure>
 		</Section>
 	{/if}

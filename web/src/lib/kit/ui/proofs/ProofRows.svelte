@@ -2,6 +2,8 @@
 	import type { Verdict } from '#lib/kit/proofs.ts';
 
 	export interface ProofRow {
+		/** Of `idOf`. */
+		id: string;
 		content: string;
 		title: string;
 		/** Who has issued it, or for whom. */
@@ -34,12 +36,12 @@
 	let { title, whoTitle, rows, plain = false }: Props = $props();
 
 	const text = $derived(pick(texts));
-	const link = (content: string) => `${here('/proofs/one')}?p=${content}`;
+	const link = (id: string) => `${here('/proofs/one')}?p=${id}`;
 </script>
 
 {#snippet lines()}
-	{#each rows as row (row.content)}
-		<a class="line" href={link(row.content)} data-proof={row.content}>
+	{#each rows as row (row.id)}
+		<a class="line" href={link(row.id)} data-proof={row.content}>
 			<span class="what">
 				<bdi>{row.title}</bdi>
 				<span class="small muted">
@@ -67,9 +69,9 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each rows as row (row.content)}
+					{#each rows as row (row.id)}
 						<tr data-proof={row.content}>
-							<th><a href={link(row.content)}><bdi>{row.title}</bdi></a></th>
+							<th><a href={link(row.id)}><bdi>{row.title}</bdi></a></th>
 							<td><bdi>{row.who}</bdi></td>
 							<td>{row.issued ? dayOf(row.issued) : ''}</td>
 							<td><StateTag state={row.state} /></td>

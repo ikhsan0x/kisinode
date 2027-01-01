@@ -11,14 +11,13 @@
 	import { fill } from '#lib/kit/texts/fill.ts';
 	import * as texts from '#lib/kit/texts/shared.ts';
 	import { latest } from '#lib/latest.svelte.ts';
-	import { changedSince, rememberPaid, type Receiver } from '#lib/nameService.ts';
+	import type { Receiver } from '#lib/nameService.ts';
 	import type { Call } from '#lib/node/types.ts';
 	import { settings } from '#lib/settings.svelte.ts';
 	import Choice from '#lib/ui/Choice.svelte';
 	import Execute from '#lib/ui/Execute.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
-	import NameCheck from '#lib/ui/NameCheck.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import { here, isDesktop } from '#lib/view.ts';
@@ -44,11 +43,10 @@
 	let chosen = $state(params.get('token') ?? '');
 	let days = $state<'3' | '7' | '30'>('7');
 	let reviewing = $state.raw<Call>();
-	let namesSeen = $state(false);
 	let sent = $state('');
 	let id = $state<bigint>();
 
-	const holding = $derived(holdings.value?.find(({ token }) => token.address === chosen));
+	const holding = $derived(holdings.value?.list.find(({ token }) => token.address === chosen));
 	const unit = $derived(holding?.token.symbol ?? 'KISI');
 	const decimals = $derived(holding?.token.decimals ?? 18);
 	const balance = $derived(chosen ? (holding?.amount ?? '0') : (wallet?.balance ?? '0'));
@@ -119,7 +117,7 @@
 							/>
 							<select class="field" aria-label={text.propose.what} bind:value={chosen}>
 								<option value="">KISI</option>
-								{#each holdings.value ?? [] as { token } (token.address)}
+								{#each holdings.value?.list ?? [] as { token } (token.address)}
 									<option value={token.address}>{token.symbol}</option>
 								{/each}
 							</select>
@@ -156,10 +154,9 @@
 		steps={[reviewing]}
 		abi={ABIS.SharedWallet}
 		stay
-		check={async () => (namesSeen ? changedSince(payment) : t().names.confirmChanged)}
+		people={payment}
 		onclose={() => (reviewing = undefined)}
 		onsent={async (tx) => {
-			rememberPaid(payment);
 			sent = tx;
 		}}
 	>
@@ -173,7 +170,6 @@
 			{#if holding}<Fact label={text.proposal.token}>{holding.token.name}</Fact>{/if}
 			<Fact label={text.list.untilLabel}>{fill(text.list.until, until)}</Fact>
 		</Group>
-		<NameCheck payments={payment} bind:ok={namesSeen} />
 		<p class="small muted">{fill(text.propose.agreesToo, wallet.threshold)}</p>
 	</Execute>
 {/if}

@@ -18,11 +18,13 @@
 	const text = $derived(pick(unique).unique);
 	const syncing = $derived(app.status?.syncing);
 
+	let most = $state(MOST_SHOWN);
+
 	/** Asks again once something has happened to this wallet. */
 	const found = $derived.by(() => {
 		void app.history;
 		void syncing;
-		return ownedTokens();
+		return ownedTokens(most);
 	});
 	const isStranger = (address: string) => address !== app.address && !settings.nameOf(address);
 </script>
@@ -54,7 +56,12 @@
 			</Empty>
 		{:else}
 			{#if isDesktop()}<Section title={text.title}>{@render cards()}</Section>{:else}{@render cards()}{/if}
-			{#if more}<p class="small muted">{fill(text.someOf, MOST_SHOWN)}</p>{/if}
+			{#if more}
+				<p class="small muted">{fill(text.someOf, tokens.length)}</p>
+				<button class="button quiet fit" type="button" onclick={() => (most += MOST_SHOWN)}>
+					{t().explore.more}
+				</button>
+			{/if}
 			<Note icon="eye">{text.noPicture}</Note>
 		{/if}
 	{:catch}

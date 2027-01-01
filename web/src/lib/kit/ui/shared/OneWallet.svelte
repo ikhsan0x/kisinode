@@ -83,9 +83,10 @@
 						<p class="balance numeric" data-testid="shared-balance">
 							{formatAmount(wallet.balance)} <small>KISI</small>
 						</p>
-						{#each holdings.value ?? [] as { token, amount } (token.address)}
+						{#each holdings.value?.list ?? [] as { token, amount } (token.address)}
 							<p class="muted numeric">{formatAmount(amount)} {token.symbol}</p>
 						{/each}
+						{#if holdings.value?.more}<p class="small muted">{text.moreTokens}</p>{/if}
 						<CopyButton text={address} label={shortAddress(address)} />
 					</div>
 					<div class="two">

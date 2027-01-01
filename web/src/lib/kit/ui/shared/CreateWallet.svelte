@@ -9,7 +9,6 @@
 	import * as texts from '#lib/kit/texts/shared.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { explain } from '#lib/i18n/index.svelte.ts';
-	import { changedSince } from '#lib/nameService.ts';
 	import AddressText from '#lib/ui/AddressText.svelte';
 	import Execute from '#lib/ui/Execute.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
@@ -113,7 +112,7 @@
 		abi={ABIS.SharedWalletFactory}
 		stay
 		final={text.lost}
-		check={() => changedSince(people)}
+		{people}
 		onclose={() => (planned = undefined)}
 		onsent={async (id) => {
 			rememberWallet(planned!.address, name);

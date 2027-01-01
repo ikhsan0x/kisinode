@@ -9,7 +9,6 @@
 	import { ownersCall, proposeCall, proposedIn } from '#lib/kit/shared.ts';
 	import { fill } from '#lib/kit/texts/fill.ts';
 	import * as texts from '#lib/kit/texts/shared.ts';
-	import { changedSince } from '#lib/nameService.ts';
 	import type { Call } from '#lib/node/types.ts';
 	import Execute from '#lib/ui/Execute.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
@@ -104,7 +103,7 @@
 		steps={[reviewing]}
 		abi={ABIS.SharedWallet}
 		stay
-		check={() => changedSince(people)}
+		people={people.filter(({ address }) => !wallet.owners.includes(address))}
 		onclose={() => (reviewing = undefined)}
 		onsent={async (tx) => {
 			sent = tx;

@@ -41,7 +41,7 @@
 	let who = $state<'me' | 'other'>('me');
 	let other = $state.raw<Receiver>();
 	let agreed = $state(false);
-	let review = $state.raw<{ call: Call; to: string; shown: string }>();
+	let review = $state.raw<{ call: Call; to: string; shown: string; receiver?: Receiver }>();
 	let sent = $state.raw<{ id: string; title: string; note: string }>();
 	let poor = $state.raw<Poor | null>(null);
 	let failure = $state('');
@@ -77,13 +77,14 @@
 	async function check(event: SubmitEvent) {
 		event.preventDefault();
 		if (error || !units || !target) return;
+		const receiver = who === 'other' ? other : undefined;
 		failure = '';
 		poor = null;
 		try {
-			const call = await mintMoreCall(token.address, target, units);
+			const call = await mintMoreCall(token.address, receiver?.address ?? app.address, units);
 			poor = await feeProblem([call], ABIS.KisiToken);
 			if (poor) return;
-			review = { call, to: target, shown: shown(units) };
+			review = { call, to: receiver?.address ?? app.address, shown: shown(units), receiver };
 			dialog = undefined;
 		} catch (caught) {
 			failure = (caught as Error).message;
@@ -161,6 +162,7 @@
 		submit={closing ? text.stop : text.makeMore}
 		steps={review ? [review.call] : [closeCall(token.address)]}
 		abi={ABIS.KisiToken}
+		people={review?.receiver && [review.receiver]}
 		check={closing ? async () => (agreed ? null : text.stopCheck) : undefined}
 		stay
 		onclose={() => (review = dialog = undefined)}

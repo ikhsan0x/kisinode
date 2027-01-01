@@ -81,8 +81,9 @@ const memories = new Map<string, Memory>();
 export const forgetEvents = () => memories.clear();
 
 /** Events of a contract that a server knows, the oldest first. `filter` names indexed
- * values, and without an address it can be any contract. They are only hints: a server could leave some out, or make them up. Does not ask
- * again if the last answer is younger than `age` seconds. */
+ * values, and without an address it can be any contract. They are only hints: a server could
+ * leave some out, or make them up. Does not ask again if the last answer is younger than
+ * `age` seconds. */
 export async function events<T>(
 	address: string | undefined,
 	abi: Abi,
@@ -90,7 +91,7 @@ export async function events<T>(
 	filter: Record<string, unknown> = {},
 	age = 0
 ): Promise<Seen<T>[]> {
-	const topics = encodeEventTopics({ abi, eventName, args: filter } as never);
+	const topics = encodeEventTopics({ abi, eventName, args: filter } as never) as Topics;
 	const key = JSON.stringify([rpc.url, address, topics]);
 	const memory: Memory = memories.get(key) ?? { all: [], next: 0, at: 0 };
 	memories.set(key, memory);
@@ -103,7 +104,21 @@ export async function events<T>(
 
 type Log = { address: Hex; topics: [Hex, ...Hex[]]; data: Hex; transactionHash: Hex; blockNumber: Hex };
 
-async function readOn(memory: Memory, address: string | undefined, abi: Abi, topics: unknown): Promise<void> {
+type Topics = readonly (Hex | readonly Hex[] | null)[];
+
+/** Whether it is what was asked for. Nobody but the server has checked that. */
+function fits(log: Log, address: string | undefined, topics: Topics, from: number, to: number): boolean {
+	const height = Number(log.blockNumber);
+	if (!(height >= from && height <= to)) return false;
+	if (address && log.address?.toLowerCase() !== address.toLowerCase()) return false;
+	return topics.every((wanted, i) => {
+		if (!wanted) return true;
+		const found = log.topics[i]?.toLowerCase();
+		return [wanted].flat().some((topic) => topic.toLowerCase() === found);
+	});
+}
+
+async function readOn(memory: Memory, address: string | undefined, abi: Abi, topics: Topics): Promise<void> {
 	const newest = Number(await rpc.ask<Hex>('eth_blockNumber'));
 	let range = RANGE;
 	while (memory.next <= newest) {
@@ -118,6 +133,7 @@ async function readOn(memory: Memory, address: string | undefined, abi: Abi, top
 		// One block that is too much for the server is left out. Events are only hints
 		for (const log of logs ?? []) {
 			try {
+				if (!fits(log, address, topics, memory.next, to)) continue;
 				const { args } = decodeEventLog({ abi, topics: log.topics, data: log.data });
 				found.push({ args, address: log.address, id: log.transactionHash, height: Number(log.blockNumber) });
 			} catch {

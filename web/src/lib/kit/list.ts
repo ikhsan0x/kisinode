@@ -31,14 +31,13 @@ export function batchesOf<T>(all: T[]): T[][] {
 	return batches;
 }
 
-/** Whether a link may be one to click. It is a stranger's text, and `javascript:` would run
- * in this page. */
-export function canOpen(uri: string): boolean {
-	try {
-		const { protocol, username } = new URL(uri);
-		// A name in front of the host reads like the host
-		return ['https:', 'ipfs:'].includes(protocol) && !username;
-	} catch {
-		return false;
-	}
+/** A link as the browser opens it, or `null` if it may not be one to click. It is a
+ * stranger's text, and `javascript:` would run in this page. */
+export function linkToOpen(uri: string): string | null {
+	// The browser leaves some of these out, so it would open another host than people read
+	if (/[\s\p{C}\p{Z}\\]/u.test(uri)) return null;
+	const url = URL.parse(uri);
+	// A name or password in front of the host reads like the host
+	if (!url || !['https:', 'ipfs:'].includes(url.protocol) || url.username || url.password) return null;
+	return url.href;
 }

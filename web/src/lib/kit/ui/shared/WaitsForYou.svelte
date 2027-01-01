@@ -14,7 +14,7 @@
 	const text = $derived(pick(common).home);
 	const own = ownWallets();
 	const waiting = $derived(
-		(own.value ?? []).flatMap(({ address, waiting }) => waiting.map(({ id, by }) => ({ address, id, by })))
+		(own.value ?? []).filter(({ known }) => known).flatMap(({ address, waiting }) => waiting.map(({ id, by }) => ({ address, id, by })))
 	);
 </script>
 

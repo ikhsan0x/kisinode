@@ -22,8 +22,10 @@ export const MOST_OWNERS = 16;
 export const LONGEST_DAYS = 90;
 /** How often a server is asked for wallets and proposals of others. */
 const NEWS_SECONDS = 60;
-/** Anybody can send worthless tokens, so only so many are looked at. */
+/** Anybody can send worthless tokens, so only so many are shown. */
 const MOST_TOKENS = 20;
+/** And so many contracts are asked whether they are a token at all. */
+const MOST_LOOKED_AT = 200;
 
 /** In the order of the contract. */
 export const STATES = ['none', 'open', 'ready', 'executed', 'cancelled', 'expired', 'outdated'] as const;
@@ -117,7 +119,7 @@ export async function ownWallets(known: string[] = []): Promise<SharedWallet[]> 
 export interface Proposal {
 	id: bigint;
 	state: State;
-	/** Who has proposed it. */
+	/** Who has proposed it, as a server says. Empty if this owner has not even agreed. */
 	by: string;
 	/** Unix time in seconds. */
 	deadline: number;
@@ -161,19 +163,23 @@ async function findProposals(wallet: SharedWallet, ids: bigint[]): Promise<Propo
 
 async function proposalAt(wallet: SharedWallet, id: bigint, claims: Proposed[]): Promise<Proposal> {
 	const [state, callsHash, deadline] = await read<[number, Hex, number, bigint]>(wallet.address, ABI, 'proposal', [id]);
-	const claim = claims.find(({ calls }) => hashOf(calls) === callsHash);
+	const fitting = claims.filter(({ calls }) => hashOf(calls) === callsHash);
 	// Who has agreed only means something while the owners are still the same
 	const counts = ['open', 'ready'].includes(STATES[state]);
 	const agrees = async (owner: string) =>
 		counts && (await read<boolean>(wallet.address, ABI, 'hasApproved', [id, await hexOf(owner)]));
 	const approved = await Promise.all(wallet.owners.map(agrees));
+	// The contract does not tell who has proposed it, only that they have agreed
+	const proposers = fitting.map(({ owner }) => read<boolean>(wallet.address, ABI, 'hasApproved', [id, owner]));
+	const honest = await Promise.all(proposers);
+	const by = fitting.find((_, i) => honest[i]);
 	return {
 		id,
 		state: STATES[state],
-		by: claim ? await written(claim.owner) : '',
+		by: by ? await written(by.owner) : '',
 		deadline: Number(deadline),
 		approved: wallet.owners.filter((_, i) => approved[i]),
-		calls: claim?.calls.map(({ to, value, data }) => ({ to, value, data })) ?? null
+		calls: fitting[0]?.calls.map(({ to, value, data }) => ({ to, value, data })) ?? null
 	};
 }
 
@@ -269,19 +275,25 @@ export interface Holding {
 	amount: string;
 }
 
-/** Tokens that a shared wallet has, as far as the user or a server know them. */
-export async function holdingsOf(wallet: string): Promise<Holding[]> {
+/** Tokens that a shared wallet has, as far as the user or a server know them: first those
+ * that the user has in the own list, then the newest. */
+export async function holdingsOf(wallet: string): Promise<{ list: Holding[]; more: boolean }> {
 	const to = await hexOf(wallet);
 	const arrived = events(undefined, erc20Abi as Abi, 'Transfer', { to }, NEWS_SECONDS).catch(() => []);
 	const own = (await app.call('tokens')).map(({ address }) => address);
-	const seen = await Promise.all([...new Set((await arrived).map(({ address }) => address))].map(written));
-	const all = await Promise.all(
-		[...new Set([...own, ...seen])].slice(0, MOST_TOKENS).map(async (address) => {
+	const newest = [...new Set((await arrived).reverse().map(({ address }) => address))];
+	const seen = await Promise.all(newest.slice(0, MOST_LOOKED_AT).map(written));
+	const all = [...new Set([...own, ...seen])];
+	const list: Holding[] = [];
+	// A few at a time, because whatever is no token or is empty takes no place
+	while (all.length > 0 && list.length < MOST_TOKENS) {
+		const some = all.splice(0, MOST_TOKENS).map(async (address) => {
 			const token = await tokenOf(address);
 			return token && { token, amount: await balanceOf(wallet, token).catch(() => '0') };
-		})
-	);
-	return all.filter((found): found is Holding => !!found && found.amount !== '0');
+		});
+		for (const found of await Promise.all(some)) if (found && found.amount !== '0') list.push(found);
+	}
+	return { list: list.slice(0, MOST_TOKENS), more: all.length > 0 || newest.length > MOST_LOOKED_AT || list.length > MOST_TOKENS };
 }
 
 /** What has happened with a proposal and when, as a server tells it. Nothing that matters

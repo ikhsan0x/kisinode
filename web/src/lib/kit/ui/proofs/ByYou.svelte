@@ -23,7 +23,8 @@
 
 	const text = $derived(pick(texts).list);
 	const rows = $derived(
-		list.map(({ content, title, to, verdict }) => ({
+		list.map(({ id, content, title, to, verdict }) => ({
+			id,
 			content,
 			title: title ?? text.unknownTopic,
 			who: to ? nameOf(to) : '',

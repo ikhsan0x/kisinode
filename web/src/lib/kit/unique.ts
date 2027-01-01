@@ -1,10 +1,11 @@
 /** Reading unique tokens. A server tells which ones there may be. Who owns them, and
  * everything else about them, comes from the own node. */
 import { app } from '../app.svelte';
+import { settings } from '../settings.svelte';
 import { ABIS, events, hexOf, read, written } from './contracts';
 import { collectionName, mintCall } from './tokens';
 
-/** Anybody can send tokens to anybody, so a list of them has to end somewhere. */
+/** Anybody can send tokens to anybody, so so many are shown at once. */
 export const MOST_SHOWN = 60;
 
 export interface Held {
@@ -41,10 +42,23 @@ async function sentToMe(): Promise<{ contract: string; id: bigint }[]> {
 	return seen.map(({ address, args }) => ({ contract: address, id: args.tokenId }));
 }
 
-/** The unique tokens of this wallet, the newest first. Only those of collections from the
- * factory, because another contract could claim anything. */
-export async function ownedTokens(): Promise<{ tokens: Held[]; more: boolean }> {
-	const newestFirst = (await sentToMe()).reverse();
+/** What a server claims was made with the factory by this wallet or its contacts. */
+async function knownCollections(): Promise<Set<string>> {
+	const people = [app.address, ...settings.stored.contacts.map(({ address }) => address)];
+	const creator = await Promise.all(people.map(hexOf));
+	const filter = { creator };
+	const made = await events<{ collection: string }>(app.kit!.tokens, ABIS.KisiFactory, 'CollectionCreated', filter, NEWS);
+	return new Set(made.map(({ args }) => args.collection.toLowerCase()));
+}
+
+/** The unique tokens of this wallet: first those that the user or a contact has made, or
+ * strangers could push them out of the list, and then the newest. Only those of collections
+ * from the factory, because another contract could claim anything. */
+export async function ownedTokens(most = MOST_SHOWN): Promise<{ tokens: Held[]; more: boolean }> {
+	const known = await knownCollections().catch(() => new Set<string>());
+	const all = (await sentToMe()).reverse();
+	const isKnown = ({ contract }: { contract: string }) => known.has(contract.toLowerCase());
+	const newestFirst = [...all.filter(isKnown), ...all.filter((sent) => !isKnown(sent))];
 	const seen = new Map(newestFirst.map((sent) => [`${sent.contract} ${sent.id}`, sent]));
 	const collections = new Map<string, Promise<Omit<Held, 'id'> | null>>();
 	const describe = async (contract: string) => {
@@ -58,7 +72,7 @@ export async function ownedTokens(): Promise<{ tokens: Held[]; more: boolean }> 
 		if (!collections.has(contract)) collections.set(contract, describe(contract));
 		const collection = await collections.get(contract)!;
 		if (!collection || (await ownerOf(collection.collection, id)) !== app.address) continue;
-		if (tokens.length === MOST_SHOWN) return { tokens, more: true };
+		if (tokens.length >= most) return { tokens, more: true };
 		tokens.push({ ...collection, id });
 	}
 	return { tokens, more: false };

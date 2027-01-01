@@ -3,6 +3,7 @@
  * that their owner has picked. */
 import { decodeFunctionResult, type Hex } from 'viem';
 import { app } from '../app.svelte';
+import { contactNamed } from '../contacts';
 import { parsePaymentLink } from '../format';
 import { NAMES_ABI, callData, fullName, isName, labelIn, labelOf, wordOf } from '../names';
 import { settings } from '../settings.svelte';
@@ -43,9 +44,7 @@ async function nameBackTo(hex: Hex): Promise<string | undefined> {
 
 /** A contact, a name such as `budi.kisi`, or an address. Fails if it is nobody. */
 export async function readPerson(text: string): Promise<Account> {
-	const wanted = text.trim().toLowerCase();
-	const contact = settings.stored.contacts.find(({ name }) => name.toLowerCase() === wanted);
-	const typed = contact?.address ?? parsePaymentLink(text).address;
+	const typed = contactNamed(text)?.address ?? parsePaymentLink(text).address;
 	if (!isName(typed)) return readAddress(typed);
 	const target = await askNames('resolve', wordOf(labelOf(typed).label));
 	if (BigInt(target) === 0n) throw new Error('nobody');

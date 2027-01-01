@@ -6,7 +6,7 @@
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { GRACE_SECONDS, MOST_YEARS, NAMES_ABI, callData, fullName, priceOf, wordOf } from '#lib/names.ts';
-	import { hexOf, ownNames, type OwnName } from '#lib/nameService.ts';
+	import { hexOf, ownNames, type OwnName, type Receiver } from '#lib/nameService.ts';
 	import { KISI_NAMES } from '#lib/system.ts';
 	import AddressText from './AddressText.svelte';
 	import Dialog from './Dialog.svelte';
@@ -23,7 +23,7 @@
 	let typed = $state('');
 	let failure = $state('');
 	/** The call that is about to be signed. */
-	let call = $state.raw<{ input: string; value: string; address?: string }>();
+	let call = $state.raw<{ input: string; value: string; receiver?: Receiver }>();
 
 	const titles = $derived({
 		renew: t().names.renewTitle,
@@ -58,10 +58,11 @@
 				call = { input: callData('renew', [wordOf(name.label), years]), value };
 				return;
 			}
-			const { address } = await readReceiver(typed);
+			const receiver = await readReceiver(typed);
+			const { address } = receiver;
 			const method = kind === 'target' ? 'setTarget' : 'transfer';
 			const input = callData(method, [wordOf(name.label), await hexOf(address)]);
-			call = { input, value: '0', address };
+			call = { input, value: '0', receiver };
 		} catch (error) {
 			failure = (error as Error).message;
 		}
@@ -111,6 +112,7 @@
 		input={call.input}
 		abi={NAMES_ABI}
 		returns
+		people={call.receiver && [call.receiver]}
 		onclose={close}
 	>
 		<Group>
@@ -119,12 +121,13 @@
 				<Fact label={t().names.years}>{t().names.yearCount(years)}</Fact>
 			{/if}
 		</Group>
-		{#if call.address}
+		{#if call.receiver}
 			<div>
 				<p class="small muted">
 					{asked.kind === 'target' ? t().names.leadsTo : t().names.newOwner}
 				</p>
-				<AddressText address={call.address} />
+				{#if call.receiver.name}<p>{call.receiver.name}</p>{/if}
+				<AddressText address={call.receiver.address} />
 			</div>
 		{/if}
 		{#if asked.kind === 'transfer'}<p class="error">{t().names.transferWarning}</p>{/if}

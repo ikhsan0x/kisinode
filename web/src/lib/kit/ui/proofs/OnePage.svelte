@@ -39,7 +39,7 @@
 	const ARRIVED_BY_THEN = 300;
 	const text = $derived(pick(texts).one);
 	const check = $derived(pick(texts).check);
-	const content = $derived(page.url.searchParams.get('p') as Hex);
+	const id = $derived(page.url.searchParams.get('p') as Hex);
 	/** `null` if there is no such proof, and missing while it is looked up. */
 	let loaded = $state.raw<Loaded | null>();
 	let offline = $state(false);
@@ -50,7 +50,7 @@
 	async function load() {
 		offline = false;
 		try {
-			const proof = await oneProof(content);
+			const proof = await oneProof(id);
 			if (!proof) return void (loaded = null);
 			const me = (await readPerson(app.address)).hex.toLowerCase();
 			const issuer = await whoIs(proof.issuer);
@@ -64,7 +64,7 @@
 	// Only once the node runs, and again for another proof. Not with every news of the node
 	const ready = $derived(!!app.status && !!app.kit);
 	$effect(() => {
-		void content;
+		void id;
 		if (ready) untrack(() => void load());
 	});
 

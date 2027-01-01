@@ -14,6 +14,9 @@ export interface OwnWallet extends shared.SharedWallet {
 	proposals: shared.Proposal[];
 	/** Those that the user has not decided about yet. */
 	waiting: shared.Proposal[];
+	/** Whether this device remembers it, or a contact belongs to it. Strangers can make a
+	 * wallet with anybody as an owner. */
+	known: boolean;
 }
 
 const isOpen = ({ state }: shared.Proposal) => state === 'open' || state === 'ready';
@@ -26,7 +29,11 @@ const details = async (wallet: shared.SharedWallet): Promise<OwnWallet> => {
 		shared.balanceOf(wallet.address, null),
 		shared.proposalsOf(wallet)
 	]);
-	return { ...wallet, balance, proposals, waiting: proposals.filter(waitsForUser) };
+	const { shared: remembered, contacts } = settings.stored;
+	const known =
+		remembered.some(({ address }) => address === wallet.address) ||
+		contacts.some(({ address }) => address !== app.address && wallet.owners.includes(address));
+	return { ...wallet, balance, proposals, waiting: proposals.filter(waitsForUser), known };
 };
 
 /** Asks again with every block. */

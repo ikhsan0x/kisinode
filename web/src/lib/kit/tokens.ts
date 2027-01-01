@@ -101,11 +101,12 @@ async function plan(factory: string, create: string, predict: string, config: un
 
 /** Whether the factory has made this. Another contract could have the same code and hide
  * something. */
-export async function isFromFactory(address: string): Promise<boolean> {
-	if (!app.kit) return false;
-	const creator = await read<string>(app.kit.tokens, ABIS.KisiFactory, 'creatorOf', [await hexOf(address)]);
-	return !/^0x0{40}$/.test(creator);
-}
+export const isFromFactory = async (address: string): Promise<boolean> =>
+	!/^0x0{40}$/.test(await makerOf(address));
+
+/** Who has made this with the factory, or zeros. */
+const makerOf = async (address: string): Promise<string> =>
+	app.kit ? read<string>(app.kit.tokens, ABIS.KisiFactory, 'creatorOf', [await hexOf(address)]) : `0x${'0'.repeat(40)}`;
 
 export interface Receiver {
 	hex: string;
@@ -172,7 +173,7 @@ export async function ownCreations(kind: 'token' | 'collection'): Promise<string
 	const found = await Promise.all(
 		seen.reverse().map(async ({ args }) => {
 			const address = await written((kind === 'token' ? args.token : args.collection)!);
-			return (await isFromFactory(address)) ? [address] : [];
+			return (await makerOf(address)).toLowerCase() === creator.toLowerCase() ? [address] : [];
 		})
 	);
 	return found.flat();

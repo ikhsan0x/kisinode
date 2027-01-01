@@ -3,6 +3,7 @@
 	import { app } from '#lib/app.svelte.ts';
 	import { pick } from '#lib/desktop/texts/index.ts';
 	import { shortAddress } from '#lib/format.ts';
+	import { cleanText } from '#lib/kit/contracts.ts';
 	import { isKnown, type Who } from '#lib/kit/people.ts';
 	import type { Claim } from '#lib/kit/proofLink.ts';
 	import type { Verdict } from '#lib/kit/proofs.ts';
@@ -108,7 +109,9 @@
 		{#if claim.print}
 			<Fact label={text.document}>
 				<span class="mono">{claim.print.slice(2, 10)}…{claim.print.slice(-4)}</span>
-				{#if claim.file}<bdi class="small muted file">{claim.file}</bdi>{/if}
+				{#if claim.file}
+					<span class="small muted file">{text.fileInLink} <bdi>{cleanText(claim.file, 80)}</bdi></span>
+				{/if}
 			</Fact>
 		{:else}
 			<div class="said">

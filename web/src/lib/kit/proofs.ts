@@ -82,15 +82,25 @@ async function read<T>(contract: Hex, functionName: string, args: unknown[]): Pr
 	return decodeFunctionResult({ abi: ABI, functionName, data }) as T;
 }
 
-/** A read of a contract: by the own node once it has caught up, or else by a public one. */
+/** How long a question waits for the own node, which has just started. */
+const PATIENCE_MS = 10_000;
+
+/** A read of a contract. A wallet has a node of its own, and never takes the word of a
+ * server, neither for a proof nor for a name. Only pages without a wallet ask a public one. */
 export async function ask(to: string, data: Hex): Promise<Hex> {
-	const { status } = app;
-	if (status && !status.syncing && status.peers !== 0) {
-		const answer = await app.call('read', to, data).catch(() => undefined);
-		if (answer?.success && answer.output) return `0x${answer.output}`;
+	if (!app.status) return rpc.ask<Hex>('eth_call', { to, data }, 'latest');
+	for (const end = Date.now() + PATIENCE_MS; app.status.syncing || app.status.peers === 0; ) {
+		if (Date.now() > end) throw new Error('the own node is not ready');
+		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
-	return rpc.ask<Hex>('eth_call', { to, data }, 'latest');
+	const answer = await app.call('read', to, data);
+	if (!answer.success || !answer.output) throw new Error('the contract does not answer');
+	return `0x${answer.output}`;
 }
+
+/** What names one proof and no other, for lists and links. Anybody can issue the same content. */
+export const idOf = ({ issuer, topic, subject, content }: ProofKey): Hex =>
+	keccak256(concat([issuer, topic, subject ?? NOBODY, content]));
 
 export interface NewProof {
 	subject?: Hex;

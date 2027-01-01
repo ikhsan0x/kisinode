@@ -44,7 +44,7 @@
 	let other = $state.raw<Receiver>();
 	let places = $state('18');
 
-	let review = $state.raw<Planned & { token: NewToken }>();
+	let review = $state.raw<Planned & { token: NewToken; owner?: Receiver }>();
 	let sent = $state.raw<{ id: string; address: string; symbol: string; amount: string }>();
 	let done = $state.raw<TokenView>();
 	let poor = $state.raw<Poor | null>(null);
@@ -81,10 +81,11 @@
 		failure = '';
 		poor = null;
 		const wanted = token;
+		const receiver = more && who === 'other' ? other : undefined;
 		try {
 			const planned = await planToken(wanted);
 			poor = await feeProblem([planned.call], ABIS.KisiFactory);
-			if (!poor) review = { ...planned, token: wanted };
+			if (!poor) review = { ...planned, token: wanted, owner: receiver };
 		} catch (error) {
 			failure = (error as Error).message;
 		}
@@ -231,6 +232,7 @@
 		steps={[review.call]}
 		abi={ABIS.KisiFactory}
 		final={text.reviewFinal}
+		people={review.owner && [review.owner]}
 		stay
 		onclose={() => (review = undefined)}
 		{onsent}

@@ -15,7 +15,8 @@ import { settings } from '../settings.svelte';
 import * as shared from './shared';
 import * as tokens from './tokens';
 import { readAmount, readCount } from './amount';
-import { batchesOf, canOpen, linkProblem, splitList } from './list';
+import { batchesOf, linkProblem, linkToOpen, splitList } from './list';
+import { aboutYou, byYou, oneProof } from './lists';
 import { canHold, MOST_SHOWN, ownedTokens, tokensIn } from './unique';
 
 const kit = { tokens: hexAddress('a'), wallets: hexAddress('b'), proofs: hexAddress('c') };
@@ -37,13 +38,14 @@ function contracts(abi: Abi, answers: Answers): void {
 }
 /** What a server claims that has happened. */
 function server(abi: Abi, eventName: string, all: { indexed: object; data: [string, unknown][] }[], newest = 5) {
-	return spyOn(rpc, 'ask').mockImplementation((async (method: string) => {
+	return spyOn(rpc, 'ask').mockImplementation((async (method: string, filter: any) => {
 		if (method === 'eth_blockNumber') return `0x${newest.toString(16)}`;
 		return all.map(({ indexed, data }) => ({
+			address: filter.address,
 			topics: encodeEventTopics({ abi, eventName, args: indexed } as any),
 			data: encodeAbiParameters(data.map(([type]) => (type === 'calls' ? CALLS : { type })) as any, data.map(([, value]) => value) as any),
 			transactionHash: '0x01',
-			blockNumber: '0x2'
+			blockNumber: filter.fromBlock
 		}));
 	}) as any);
 }
@@ -221,6 +223,55 @@ describe('a shared wallet', () => {
 		contracts(ABIS.SharedWallet, proposal(6, pay));
 		server(ABIS.SharedWallet, 'Proposed', [claim(pay)]);
 		expect((await shared.proposalsOf(wallet))[0]).toMatchObject({ state: 'outdated', approved: [] });
+	});
+
+	test('names as the one who asks only an owner who has agreed', async () => {
+		contracts(ABIS.SharedWallet, proposal(1, pay));
+		const other = { ...claim(pay), indexed: { id: 1n, owner: hexAddress('2') } };
+		server(ABIS.SharedWallet, 'Proposed', [other]);
+		// What happens is known, but the server has made up who asks for it
+		expect((await shared.proposalsOf(wallet))[0]).toMatchObject({ by: '', calls: pay });
+		forgetEvents();
+		server(ABIS.SharedWallet, 'Proposed', [other, claim(pay)]);
+		expect((await shared.proposalsOf(wallet))[0].by).toBe(address('3'));
+	});
+
+	test('takes only events that it has asked for', async () => {
+		const ask = server(ABIS.SharedWallet, 'Proposed', [claim(pay)]);
+		const [log] = (await rpc.ask('eth_getLogs', { address: hexAddress('e'), fromBlock: '0x2' } as never)) as any[];
+		const look = async (change: object) => {
+			forgetEvents();
+			ask.mockImplementation((async (method: string) => (method === 'eth_blockNumber' ? '0x5' : [{ ...log, ...change }])) as any);
+			const filter = { owner: hexAddress('3') };
+			return (await events(hexAddress('e'), ABIS.SharedWallet, 'Proposed', filter)).length;
+		};
+		expect(await look({})).toBe(1);
+		expect(await look({ address: hexAddress('d') })).toBe(0);
+		expect(await look({ blockNumber: '0x6' })).toBe(0);
+		expect(await look({ topics: [log.topics[0], log.topics[1], `0x${'0'.repeat(24)}${'2'.repeat(40)}`] })).toBe(0);
+		const approved = encodeEventTopics({ abi: ABIS.SharedWallet, eventName: 'Approved', args: { id: 1n, owner: hexAddress('3') } } as any);
+		expect(await look({ topics: approved, data: '0x' })).toBe(0);
+	});
+
+	test('shows its tokens also if strangers have sent many worthless things', async () => {
+		const hex = (i: number) => `0x${i.toString(16).padStart(40, '0')}`;
+		const real = `kisi${hex(1).slice(2)}`;
+		fakeNode({
+			tokens: () => [],
+			account: (at: string) => ({ token: at === real ? { address: real, name: 'Kopi', symbol: 'KOPI', decimals: 0 } : null }),
+			read: () => ({ success: true, output: '5'.padStart(64, '0') })
+		});
+		const topics = encodeEventTopics({ abi: erc20Abi, eventName: 'Transfer', args: { from: NOBODY, to: hexAddress('e') } });
+		const sent = (count: number) =>
+			spyOn(rpc, 'ask').mockImplementation((async (method: string) =>
+				method === 'eth_blockNumber'
+					? '0x5'
+					: Array.from({ length: count }, (_, i) => ({ address: hex(i + 1), topics, data: `0x${'1'.padStart(64, '0')}`, blockNumber: '0x1' }))) as any);
+		sent(100);
+		expect(await shared.holdingsOf(wallet.address)).toMatchObject({ list: [{ amount: '5' }], more: false });
+		forgetEvents();
+		sent(300);
+		expect(await shared.holdingsOf(wallet.address)).toEqual({ list: [], more: true });
 	});
 
 	test('asks a server only for blocks that it has not seen yet', async () => {
@@ -457,6 +508,66 @@ describe('a proof', () => {
 		ask.mockRestore();
 	});
 
+	test('never takes the word of a server if the wallet has a node', async () => {
+		answer({ issued: 7 });
+		const node = app.call;
+		const ask = spyOn(rpc, 'ask').mockRejectedValue(new Error('asked a server'));
+		app.status = { syncing: true, peers: 1 } as Status;
+		// It waits for the own node, which has just started
+		setTimeout(synced, 300);
+		expect((await proofs.check(claim)).state).toBe('counts');
+		app.call = (async (method: string, ...args: never[]) => {
+			if (method === 'read') throw new Error('busy');
+			return (node as any)(method, ...args);
+		}) as never;
+		await expect(proofs.check(claim)).rejects.toThrow('busy');
+		expect(ask).not.toHaveBeenCalled();
+		ask.mockRestore();
+	});
+
+	describe('in a list', () => {
+		const TOPIC = keccak256(stringToBytes('Lulus'));
+		const me = hexAddress('1');
+		const content = (i: number): Hex => `0x${i.toString(16).padStart(64, '0')}`;
+		/** From the oldest to the newest. */
+		const issued = (...all: [Hex, number][]) => {
+			synced();
+			answer({ issued: 7 });
+			const made = all.map(([issuer, i]) => ({
+				indexed: { issuer, topic: TOPIC, subject: me },
+				data: [['bytes32', content(i)], ['uint40', 0], ['string', '']] as [string, unknown][]
+			}));
+			const mock = server(ABIS.KisiProofs, 'Issued', made);
+			const usual = mock.getMockImplementation()!;
+			const [described] = encodeEventTopics({ abi: ABIS.KisiProofs, eventName: 'TopicDescribed' } as any);
+			mock.mockImplementation((async (method: string, filter: any) => (filter?.topics?.[0] === described ? [] : (usual as any)(method, filter))) as any);
+		};
+		const school = hexAddress('5');
+		const stranger = hexAddress('6');
+
+		test('a copy of a stranger does not take its place', async () => {
+			issued([school, 1], [stranger, 1]);
+			const { list } = await aboutYou(50);
+			expect(list).toHaveLength(2);
+			expect(new Set(list.map(({ id }) => id)).size).toBe(2);
+			for (const { id, issuer } of list) expect((await oneProof(id))!.issuer).toBe(issuer);
+			expect(await oneProof(content(1))).toBeUndefined();
+		});
+
+		test('one stranger does not hide the others', async () => {
+			issued([school, 1], ...Array.from({ length: 60 }, (_, i): [Hex, number] => [stranger, i + 2]));
+			const { list, more } = await aboutYou(50);
+			expect([list.length, more]).toEqual([50, true]);
+			expect(list.some(({ issuer }) => issuer === school)).toBe(true);
+			expect((await aboutYou(100)).more).toBe(false);
+		});
+
+		test('what the user has issued is there once', async () => {
+			issued([me, 1]);
+			expect((await byYou(10)).total).toBe(1);
+		});
+	});
+
 	test('is issued for a whole class', () => {
 		const content = proofs.seal(plain, secret);
 		const all = ['2', '3'].map((digit) => ({ subject: hexAddress(digit), content }));
@@ -554,10 +665,18 @@ describe('what people type into the forms of tokens', () => {
 	});
 
 	test('never makes a link of a stranger that runs in this page', () => {
-		for (const uri of ['https://x/1', 'ipfs://bafy/1']) expect(canOpen(uri)).toBe(true);
-		for (const uri of ['http://x', 'https://kisinode.kevincode.space@x/1', 'javascript:alert(1)', 'JavaScript:alert(1)', ' javascript:alert(1)', 'data:text/html,x', 'vbscript:x', 'x/1']) {
-			expect(canOpen(uri)).toBe(false);
+		for (const uri of ['https://x/1', 'ipfs://bafy/1']) expect(linkToOpen(uri)).toBe(uri);
+		for (const uri of ['http://x', 'https://kisinode.kevincode.space@x/1', 'https://:kisinode.kevincode.space@x/1', 'javascript:alert(1)', 'JavaScript:alert(1)', ' javascript:alert(1)', 'data:text/html,x', 'vbscript:x', 'x/1']) {
+			expect(linkToOpen(uri)).toBeNull();
 		}
+	});
+
+	test('never makes a link that opens another host than people read', () => {
+		for (const uri of ['https://bank.example\t.evil.example/', 'https://bank.example\u202e/', 'https://bank.example\\@evil.example/', 'https://a.example/\u200b']) {
+			expect(linkToOpen(uri)).toBeNull();
+		}
+		// Letters that only look like others
+		expect(linkToOpen('https://b\u0430nk.example/')).toBe('https://xn--bnk-6cd.example/');
 	});
 });
 
@@ -568,7 +687,7 @@ describe('unique tokens', () => {
 	const ONE = { [collection]: ABIS.KisiCollection, [fake]: ABIS.KisiCollection, [kit.tokens]: ABIS.KisiFactory };
 
 	/** A factory that has made `collection`, whose tokens belong to `owners`. */
-	function node(owners: Record<string, string>, quoted = true) {
+	function node(owners: Record<string, string>, quoted = true, real: string[] = [collection]) {
 		fakeNode({
 			account: () => ({ codeBytes: 10 }),
 			quote: () => ({ answer: { success: quoted } }),
@@ -577,7 +696,7 @@ describe('unique tokens', () => {
 				const { functionName, args } = decodeFunctionData({ abi, data });
 				const owner = owners[String(args?.[0])];
 				const answers: Record<string, unknown> = {
-					creatorOf: String(args?.[0]).toLowerCase() === collection ? hexAddress('2') : NOBODY,
+					creatorOf: real.includes(String(args?.[0]).toLowerCase()) ? hexAddress('2') : NOBODY,
 					name: 'Tickets',
 					ownerOf: owner,
 					tokenURI: `ipfs://x/${args?.[0]}`
@@ -597,8 +716,8 @@ describe('unique tokens', () => {
 				encodeEventTopics({ abi: ABIS.KisiCollection, eventName: 'Transfer', args: { from: NOBODY, to: me, tokenId: id } } as never);
 			// The second one is like the payment of a token, and has no number
 			return [
-				...all.map(([address, id]) => ({ address, topics: topics(id) })),
-				{ address: collection, topics: topics(1n).slice(0, 3) }
+				...all.map(([address, id]) => ({ address, topics: topics(id), data: '0x', blockNumber: '0x1' })),
+				{ address: collection, topics: topics(1n).slice(0, 3), data: '0x', blockNumber: '0x1' }
 			];
 		}) as never);
 
@@ -619,6 +738,32 @@ describe('unique tokens', () => {
 		expect(owned).toHaveLength(MOST_SHOWN);
 		expect(owned[0].id).toBe(BigInt(MOST_SHOWN + 1));
 		expect(more).toBe(true);
+	});
+
+	test('of contacts are not pushed out by those of strangers', async () => {
+		freshSettings({ contacts: [{ name: 'Sekolah', address: address('2') }] });
+		const ids = Array.from({ length: MOST_SHOWN + 5 }, (_, i) => BigInt(i + 1));
+		const other = `0x${'c'.repeat(40)}`;
+		Object.assign(ONE, { [other]: ABIS.KisiCollection });
+		node(Object.fromEntries(ids.map((id) => [String(id), me])), true, [collection, other]);
+		const sent = claims([collection, 1n], ...ids.map((id): [string, bigint] => [other, id]));
+		const usual = sent.getMockImplementation()!;
+		const created = encodeEventTopics({ abi: ABIS.KisiFactory, eventName: 'CollectionCreated', args: { creator: hexAddress('2') } } as never);
+		const event = ABIS.KisiFactory.find((item: any) => item.name === 'CollectionCreated') as any;
+		const names = event.inputs.filter(({ indexed }: any) => !indexed);
+		const values = names.map(({ type }: any) => (type === 'address' ? collection : type === 'string' ? 'x' : 1n));
+		const indexed = event.inputs.filter(({ indexed }: any) => indexed).map(({ name }: any) => name);
+		expect(indexed).toContain('creator');
+		const args = Object.fromEntries(indexed.map((name: string) => [name, name === 'creator' ? hexAddress('2') : collection]));
+		const topics = encodeEventTopics({ abi: ABIS.KisiFactory, eventName: 'CollectionCreated', args } as never);
+		sent.mockImplementation((async (method: string, filter: any) =>
+			filter?.topics?.[0] === created[0]
+				? [{ address: filter.address, topics, data: encodeAbiParameters(names, values), blockNumber: '0x1' }]
+				: (usual as any)(method, filter)) as never);
+		const { tokens: owned, more } = await ownedTokens();
+		expect(owned[0]).toMatchObject({ collection: address('d'), id: 1n });
+		expect([owned.length, more]).toEqual([MOST_SHOWN, true]);
+		expect((await ownedTokens(2 * MOST_SHOWN)).tokens).toHaveLength(MOST_SHOWN + 6);
 	});
 
 	test('of a collection are read from the newest one down, without destroyed ones', async () => {
