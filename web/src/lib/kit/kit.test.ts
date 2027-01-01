@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { decodeFunctionData, encodeAbiParameters, encodeErrorResult, encodeEventTopics, encodeFunctionData, encodeFunctionResult, erc20Abi, keccak256, stringToBytes, type Abi, type Hex } from 'viem';
+import { decodeFunctionData, encodeAbiParameters, encodeErrorResult, encodeEventTopics, encodeFunctionData, encodeFunctionResult, erc20Abi, keccak256, concat, hexToBytes, stringToBytes, type Abi, type Hex } from 'viem';
 import { address, fakeNode, freshSettings, hexAddress } from '../../../scripts/fake-node';
 import { app } from '../app.svelte';
 import { t } from '../i18n/index.svelte';
@@ -7,6 +7,11 @@ import type { Call, Status } from '../node/types';
 import { rpc } from '../rpc';
 import { ABIS, cleanText, events, forgetEvents, read } from './contracts';
 import * as proofs from './proofs';
+import { forgetIssued, issuedHere, keepIssued } from './issued';
+import { linkRows, looksLikeName, readClass } from './issue';
+import { linkOf, readLink, readSecret, writeSecret, type Claim } from './proofLink';
+import { toCsv } from '../csv';
+import { settings } from '../settings.svelte';
 import * as shared from './shared';
 import * as tokens from './tokens';
 import { readAmount, readCount } from './amount';
@@ -263,64 +268,127 @@ describe('a shared wallet', () => {
 });
 
 describe('a proof', () => {
-	const secret = `0x${'5'.repeat(64)}` as Hex;
-	const claim: proofs.Claim = { issuer: hexAddress('2'), topic: 'Ijazah SMA 2027', subject: hexAddress('3'), secret, text: 'Budi Santoso' };
+	const secret = `0x${'5'.repeat(32)}` as Hex;
+	const claim: Claim = { issuer: hexAddress('2'), topic: 'Ijazah SMA 2027', subject: hexAddress('3'), secret, text: 'Budi Santoso' };
+	const plain = `0x${new Bun.CryptoHasher('sha256').update('Budi Santoso').digest('hex')}` as Hex;
+	const document: Claim = { issuer: claim.issuer, topic: 'Rapor & nilai', secret, print: plain, file: 'rapor #1.pdf' };
+	const hashOf = (url: string) => new URL(url).hash;
 
-	test('hides what it is about', async () => {
-		// SHA-256 of "Budi Santoso"
-		const plain = await proofs.digest('Budi Santoso');
-		expect(plain).toBe(`0x${new Bun.CryptoHasher('sha256').update('Budi Santoso').digest('hex')}`);
+	test('hides what it is about', () => {
+		expect(proofs.digest('Budi Santoso')).toBe(plain);
 		expect(proofs.seal(plain, secret)).toBe(keccak256(`0x${plain.slice(2)}${secret.slice(2)}`));
 		expect(proofs.seal(plain, proofs.newSecret())).not.toBe(proofs.seal(plain, secret));
 		// The same name typed on another device
-		expect(await proofs.digest(' Jose\u0301 ')).toBe(await proofs.digest('Jos\u00e9'));
-		expect(await proofs.digest(stringToBytes('Budi Santoso'))).toBe(plain);
+		expect(proofs.digest(' Jose\u0301 ')).toBe(proofs.digest('Jos\u00e9'));
+		expect(proofs.contentOf(claim)).toBe(proofs.contentOf(document));
+	});
+
+	test('takes the fingerprint of a large file piece by piece', async () => {
+		const bytes = new Uint8Array(9 * 1024 * 1024 + 7).map((_, i) => i);
+		const seen: number[] = [];
+		const print = await proofs.fileDigest(new Blob([bytes]), (part) => seen.push(part));
+		expect(print).toBe(`0x${new Bun.CryptoHasher('sha256').update(bytes).digest('hex')}`);
+		expect(seen.length).toBe(3);
+		expect(seen.at(-1)).toBe(1);
+		const stop = new AbortController();
+		stop.abort();
+		expect(proofs.fileDigest(new Blob([bytes]), undefined, stop.signal)).rejects.toThrow();
 	});
 
 	test('can be checked with a link that no server sees', () => {
-		const link = proofs.linkOf(claim, 'https://x.test/proof');
+		const link = linkOf(claim, 'https://x.test/proof');
 		expect(new URL(link).pathname + new URL(link).search).toBe('/proof');
-		expect(proofs.readLink(new URL(link).hash)).toEqual({ ...claim, file: undefined });
-		const file = { issuer: claim.issuer, topic: 'Rapor & nilai', secret, file: 'rapor #1.pdf' };
-		expect(proofs.readLink(new URL(proofs.linkOf(file, 'https://x.test/')).hash)).toEqual({ ...file, subject: undefined, text: undefined });
+		expect(link).toMatch(/#1[A-Za-z0-9_-]+$/);
+		expect(readLink(hashOf(link))).toEqual(claim);
+		expect(readLink(hashOf(linkOf(document, 'https://x.test/')))).toEqual(document);
+		expect(link.length).toBeLessThan(200);
+	});
+
+	test('has the format of kips/kip-18.md', () => {
+		// Built by hand, as somebody else would do it
+		const text = (value: string) => {
+			const bytes = stringToBytes(value);
+			return Uint8Array.of(bytes.length >> 8, bytes.length & 255, ...bytes);
+		};
+		const body = concat([
+			Uint8Array.of(1),
+			hexToBytes(claim.issuer),
+			hexToBytes(secret),
+			hexToBytes(claim.subject!),
+			text('Ijazah SMA 2027'),
+			text('Budi Santoso')
+		]);
+		const all = concat([body, keccak256(body, 'bytes').slice(0, 4)]);
+		expect(linkOf(claim, '')).toBe(`#1${Buffer.from(all).toString('base64url')}`);
 	});
 
 	test('is not taken from a damaged link', () => {
-		const good = { i: claim.issuer, t: 'x', k: secret };
-		for (const change of [{ i: 'x' }, { k: '0x5' }, { t: ' ' }, { s: '0x1' }, { d: 'x'.repeat(2_001) }]) {
-			expect(proofs.readLink(`#${new URLSearchParams({ ...good, ...change } as any)}`)).toBeNull();
+		const good = linkOf(claim, '');
+		const sealed = (...parts: Uint8Array[]) => {
+			const body = concat(parts);
+			return `#1${Buffer.from(concat([body, keccak256(body, 'bytes').slice(0, 4)])).toString('base64url')}`;
+		};
+		const head = (flags: number) => [Uint8Array.of(flags), new Uint8Array(36)];
+		const text = (...bytes: number[]) => Uint8Array.of(0, bytes.length, ...bytes);
+		expect(readLink(sealed(...head(0), text(65), text(66)))).not.toBeNull();
+		const broken = [
+			'', '#', '#1', '#2' + good.slice(2), '#i=x&t=y', '#1!!!', '#1A', good.slice(0, -1), good.slice(0, 40),
+			`#1${'A'.repeat(100_000)}`,
+			// Unknown flag, missing subject, no topic, bytes left over, no UTF-8, too long
+			sealed(...head(4), text(65), text(66)),
+			sealed(...head(1), text(65)),
+			sealed(...head(0), text(32), text(66)),
+			sealed(...head(0), text(65), text(66), text()),
+			sealed(...head(0), text(65), text(0xff)),
+			sealed(...head(0), Uint8Array.of(1, 145), new Uint8Array(401).fill(65), text(66))
+		];
+		for (const link of broken) expect(readLink(link)).toBeNull();
+		// One changed character anywhere
+		for (let at = 2; at < good.length - 1; at += 7) {
+			const other = good[at] === 'A' ? 'B' : 'A';
+			expect(readLink(good.slice(0, at) + other + good.slice(at + 1))).toBeNull();
 		}
-		expect(proofs.readLink('')).toBeNull();
+		expect(() => linkOf({ ...claim, text: 'x'.repeat(4_001) }, '')).toThrow();
 	});
 
-	const answer = (times: object) => contracts(ABIS.KisiProofs, { proofOf: { issued: 0, expires: 0, revoked: 0, ...times } });
-	const now = () => Math.floor(Date.now() / 1000);
+	test('has a secret that can be typed', () => {
+		for (const value of [`0x${'0'.repeat(32)}`, `0x${'f'.repeat(32)}`, proofs.newSecret()] as Hex[]) {
+			const typed = writeSecret(value);
+			expect(typed).toHaveLength(22);
+			expect(readSecret(` ${typed.slice(0, 11)} ${typed.slice(11)} `)).toBe(value);
+		}
+		for (const wrong of ['', 'abc', '0'.repeat(22), 'z'.repeat(22)]) expect(readSecret(wrong)).toBeNull();
+	});
+
+	const answer = (times: object, isValid = true) =>
+		contracts(ABIS.KisiProofs, { proofOf: { issued: 0, expires: 0, revoked: 0, ...times }, isValid });
+	const synced = () => (app.status = { syncing: false, peers: 1 } as Status);
 
 	test('has one clear answer', async () => {
+		synced();
 		answer({});
 		expect(await proofs.check(claim)).toEqual({ state: 'unknown' });
 		answer({ issued: 7 });
 		expect(await proofs.check(claim)).toEqual({ state: 'counts', issued: 7, expires: 0 });
-		const later = now() + 60;
-		answer({ issued: 7, expires: later });
-		expect(await proofs.check(claim)).toEqual({ state: 'counts', issued: 7, expires: later });
-		answer({ issued: 7, expires: now() - 60 });
+		// The chain says whether it has ended, and not the clock of this device
+		answer({ issued: 7, expires: 8 }, true);
+		expect((await proofs.check(claim)).state).toBe('counts');
+		answer({ issued: 7, expires: 2 ** 39 }, false);
 		expect((await proofs.check(claim)).state).toBe('ended');
 		answer({ issued: 7, revoked: 9 });
-		expect(await proofs.check(claim)).toEqual({ state: 'revoked', revoked: 9 });
+		expect(await proofs.check(claim)).toEqual({ state: 'revoked', issued: 7, revoked: 9 });
 		answer({ revoked: 9 });
 		expect((await proofs.check(claim)).state).toBe('revoked');
 	});
 
 	test('asks for exactly what the link says', async () => {
+		synced();
 		let asked: readonly unknown[] = [];
 		contracts(ABIS.KisiProofs, { proofOf: (...args: unknown[]) => ((asked = args), { issued: 1, expires: 0, revoked: 0 }) });
 		await proofs.check(claim);
-		const content = proofs.seal(await proofs.digest('Budi Santoso'), secret);
+		const content = proofs.seal(plain, secret);
 		expect(asked).toEqual([claim.issuer, keccak256(stringToBytes('Ijazah SMA 2027')), claim.subject, content]);
-		const file = { ...claim, text: undefined, subject: undefined };
-		expect(proofs.check(file)).rejects.toThrow('needs_document');
-		await proofs.check(file, stringToBytes('Budi Santoso') as BufferSource);
+		await proofs.check(document);
 		expect(asked.slice(2)).toEqual([NOBODY, content]);
 	});
 
@@ -328,18 +396,69 @@ describe('a proof', () => {
 		app.status = undefined;
 		const output = encodeFunctionResult({ abi: ABIS.KisiProofs, functionName: 'proofOf', result: { issued: 7, expires: 0, revoked: 0 } } as any);
 		const ask = spyOn(rpc, 'ask').mockResolvedValue(output);
-		expect((await proofs.check(claim)).state).toBe('counts');
+		expect((await proofs.check(claim, kit.proofs)).state).toBe('counts');
 		expect(ask.mock.calls.at(-1)![0]).toBe('eth_call');
+		ask.mockRejectedValue(new Error('down'));
+		// Never an answer about the proof
+		expect(proofs.check(claim, kit.proofs)).rejects.toThrow('down');
+		ask.mockResolvedValue('0x');
+		expect(proofs.check(claim, kit.proofs)).rejects.toThrow();
+		ask.mockRestore();
 	});
 
 	test('is issued for a whole class', () => {
-		const all = ['2', '3'].map((digit) => ({ subject: hexAddress(digit), content: secret }));
+		const content = proofs.seal(plain, secret);
+		const all = ['2', '3'].map((digit) => ({ subject: hexAddress(digit), content }));
 		const [describe, issue] = proofs.issueCalls(all, ' Lulus ', 99, true);
 		expect(decode(ABIS.KisiProofs, describe).args).toEqual(['Lulus']);
 		const topic = keccak256(stringToBytes('Lulus'));
-		expect(decode(ABIS.KisiProofs, issue).args).toEqual([topic, [hexAddress('2'), hexAddress('3')], [secret, secret], 99]);
-		expect(proofs.issueCalls([{ content: secret }], 'Lulus', 0, false)).toHaveLength(1);
-		expect(decode(ABIS.KisiProofs, proofs.revokeCall('Lulus', undefined, secret)).args).toEqual([topic, NOBODY, secret]);
+		expect(decode(ABIS.KisiProofs, issue).args).toEqual([topic, [hexAddress('2'), hexAddress('3')], [content, content], 99]);
+		expect(proofs.issueCalls([{ content }], 'Lulus', 0, false)).toHaveLength(1);
+		expect(decode(ABIS.KisiProofs, proofs.revokeCall({ topic, content })).args).toEqual([topic, NOBODY, content]);
+	});
+
+	test('is not issued without a place for its secret', () => {
+		synced();
+		app.status!.network = 'test';
+		let room = true;
+		const set = spyOn(settings, 'set').mockImplementation((change) => (Object.assign(settings.stored, change), room));
+		expect(keepIssued([claim], 0)).toBe(true);
+		// A second try after a wrong password
+		expect(keepIssued([claim], 0)).toBe(true);
+		expect(issuedHere(claim.issuer)).toHaveLength(1);
+		room = false;
+		expect(keepIssued([document], 0)).toBe(false);
+		expect(issuedHere(claim.issuer)).toHaveLength(1);
+		room = true;
+		forgetIssued(proofs.contentOf(claim));
+		expect(issuedHere(claim.issuer)).toHaveLength(0);
+		set.mockRestore();
+	});
+
+	test('keeps names out of the public part', () => {
+		expect(looksLikeName('Dewi Lestari, Ijazah 2027', ['Dewi Lestari'])).toBe(true);
+		expect(looksLikeName('dewi  lestari', ['Dewi Lestari'])).toBe(true);
+		expect(looksLikeName('Ijazah 2027', ['Dewi Lestari', 'Ij'])).toBe(false);
+		expect(looksLikeName('Kasir terbaik', ['Kas'])).toBe(false);
+	});
+
+	test('reads a class line by line', async () => {
+		fakeNode({});
+		synced();
+		freshSettings({ contacts: [{ name: 'Dewi', address: address('2') }] });
+		const { pupils, problems, total } = await readClass(`Dewi, Dewi Lestari, 91\n\nBudy, Budi\n${address('3')}\n`);
+		expect(pupils.map(({ name, text }) => [name, text])).toEqual([['Dewi', 'Dewi Lestari, 91']]);
+		expect(problems).toEqual([
+			{ line: 3, kind: 'nobody', name: 'Budy' },
+			{ line: 4, kind: 'noText', name: address('3') }
+		]);
+		expect(total).toBe(3);
+		freshSettings();
+	});
+
+	test('is saved as a file that no spreadsheet runs', () => {
+		const rows = linkRows(['a', 'b', 'c', 'd'], [{ ...claim, text: '=1+1' }], ['@x'], 'https://x.test/proof');
+		expect(toCsv(rows)).toContain("'@x,Ijazah SMA 2027,'=1+1,https://x.test/proof#1");
 	});
 });
 

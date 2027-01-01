@@ -1,6 +1,13 @@
 /** Proofs, see kips/kip-18.md. `{0}` and `{1}` are filled in by `fill`. */
 export const en = {
 	list: {
+		notSeen: 'Not on the chain',
+		notSeenText: 'Its transaction has not arrived. If it never does, nobody can check this proof.',
+		remove: 'Remove from this device',
+		more: 'Show more',
+		unknownTopic: 'Unnamed kind',
+		offline: 'Without the chain, nobody can tell what counts. Try again in a moment.',
+		noHints: 'Proofs that were issued on other devices cannot be looked for now.',
 		check: 'Check a proof',
 		checkText: 'Is this certificate real? Nobody has to ask the school for that.',
 		issue: 'Issue a proof',
@@ -19,6 +26,19 @@ export const en = {
 		state: 'State'
 	},
 	check: {
+		strangerTitle: 'From somebody you do not know',
+		damaged: 'This link is damaged',
+		damagedText: 'It is incomplete, or it is not a link to a proof. Ask for the whole link again.',
+		cannot: 'Nobody can tell now',
+		noContract: 'This network has no contract for proofs.',
+		asked: 'This page has asked {0}.',
+		errSubject: 'Nobody is found under this. Type an address, a name such as budi.kisi, or a contact.',
+		errSecret: 'That is not a secret code. It has 22 letters and digits.',
+		errFields: 'Fill in what it is, and the text.',
+		errFile: 'This file cannot be read.',
+		scanned: 'That QR code is not a proof.',
+		you: 'You',
+		details: 'Details',
 		file: 'A file',
 		type: 'Type it',
 		link: 'You have a link or QR code? Just open or scan it, and everything here is filled in.',
@@ -71,6 +91,20 @@ export const en = {
 		server: 'Without a wallet, this page asks the servers of the network. With a wallet, your own node checks it.'
 	},
 	issue: {
+		handNobody: 'Give this link to the person now',
+		list: 'List',
+		errCount: '{0} lines have to be fixed. Nothing was sent.',
+		line: 'Line {0}',
+		nobody: '{0} is not a contact, and not a correct address.',
+		errLong: 'The text is too long.',
+		tooMany: 'At most {0} at once. Issue the rest afterwards.',
+		noRoom: 'This device has no room to keep the links. Nothing was sent. Save your links as a file, and remove old proofs.',
+		errDate: 'Choose today or a later day.',
+		more: 'and {0} more',
+		csvName: 'Name',
+		csvAddress: 'Address',
+		csvText: 'Text',
+		csvLink: 'Link',
 		topic: 'What do you confirm',
 		topicHint: 'The same for all proofs of this kind. Everybody can read it, so no names here.',
 		kind: 'What is the proof about',
@@ -114,6 +148,11 @@ export const en = {
 		namesInTopic: 'This looks like a name. Everybody could read it here, forever. Write it in the text below instead.'
 	},
 	one: {
+		final: 'This cannot be undone',
+		aboutNote: 'Only the link that the issuer gives you shows what it says.',
+		takeFirst: 'Tick the box first.',
+		missing: 'This device knows no such proof.',
+		tooLong: 'The link is too long for a QR code. Share the link itself.',
 		title: 'Proof',
 		link: 'Link to check it',
 		qr: 'QR code to check this proof',
@@ -130,6 +169,13 @@ export const en = {
 
 export const id: typeof en = {
 	list: {
+		notSeen: 'Tidak ada di rantai',
+		notSeenText: 'Transaksinya tidak sampai. Kalau tidak pernah sampai, tidak ada yang bisa memeriksa bukti ini.',
+		remove: 'Hapus dari perangkat ini',
+		more: 'Tampilkan lagi',
+		unknownTopic: 'Jenis tanpa nama',
+		offline: 'Tanpa rantai, tidak ada yang tahu mana yang berlaku. Coba lagi sebentar.',
+		noHints: 'Bukti yang dibuat di perangkat lain tidak bisa dicari sekarang.',
 		check: 'Periksa bukti',
 		checkText: 'Sertifikat ini asli? Tidak perlu bertanya ke sekolahnya.',
 		issue: 'Buat bukti',
@@ -148,6 +194,19 @@ export const id: typeof en = {
 		state: 'Status'
 	},
 	check: {
+		strangerTitle: 'Dari orang yang tidak Anda kenal',
+		damaged: 'Tautan ini rusak',
+		damagedText: 'Tautannya tidak lengkap, atau bukan tautan bukti. Minta tautan utuhnya lagi.',
+		cannot: 'Sekarang tidak bisa dipastikan',
+		noContract: 'Jaringan ini tidak punya kontrak bukti.',
+		asked: 'Halaman ini bertanya ke {0}.',
+		errSubject: 'Tidak ditemukan. Ketik alamat, nama seperti budi.kisi, atau nama kontak.',
+		errSecret: 'Itu bukan kode rahasia. Kodenya 22 huruf dan angka.',
+		errFields: 'Isi jenis bukti dan isinya.',
+		errFile: 'Berkas ini tidak bisa dibaca.',
+		scanned: 'Kode QR itu bukan bukti.',
+		you: 'Anda',
+		details: 'Rincian',
 		file: 'Berkas',
 		type: 'Ketik',
 		link: 'Punya tautan atau kode QR? Buka atau pindai saja, semuanya terisi sendiri.',
@@ -200,6 +259,20 @@ export const id: typeof en = {
 		server: 'Tanpa wallet, halaman ini bertanya ke server jaringan. Dengan wallet, node Anda sendiri yang memeriksa.'
 	},
 	issue: {
+		handNobody: 'Berikan tautan ini ke orangnya sekarang',
+		list: 'Daftar',
+		errCount: '{0} baris perlu diperbaiki. Belum ada yang dikirim.',
+		line: 'Baris {0}',
+		nobody: '{0} bukan kontak, dan bukan alamat yang benar.',
+		errLong: 'Isinya terlalu panjang.',
+		tooMany: 'Paling banyak {0} sekaligus. Buat sisanya setelah ini.',
+		noRoom: 'Perangkat ini tidak punya tempat untuk menyimpan tautannya. Tidak ada yang dikirim. Simpan tautan sebagai berkas, lalu hapus bukti lama.',
+		errDate: 'Pilih hari ini atau sesudahnya.',
+		more: 'dan {0} lagi',
+		csvName: 'Nama',
+		csvAddress: 'Alamat',
+		csvText: 'Isi',
+		csvLink: 'Tautan',
 		topic: 'Apa yang Anda sahkan',
 		topicHint: 'Sama untuk semua bukti sejenis. Semua orang bisa membacanya, jadi jangan tulis nama.',
 		kind: 'Isi buktinya',
@@ -243,6 +316,11 @@ export const id: typeof en = {
 		namesInTopic: 'Ini sepertinya nama orang. Di sini semua orang bisa membacanya, selamanya. Tulis di bagian isi saja.'
 	},
 	one: {
+		final: 'Tidak bisa dibatalkan',
+		aboutNote: 'Isinya hanya terlihat lewat tautan yang diberikan penerbitnya.',
+		takeFirst: 'Centang kotaknya dulu.',
+		missing: 'Perangkat ini tidak mengenal bukti seperti itu.',
+		tooLong: 'Tautannya terlalu panjang untuk kode QR. Bagikan tautannya saja.',
 		title: 'Bukti',
 		link: 'Tautan untuk memeriksa',
 		qr: 'Kode QR untuk memeriksa bukti ini',

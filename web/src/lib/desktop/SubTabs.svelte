@@ -11,12 +11,18 @@
 	}
 
 	let { label, tabs, aside }: Props = $props();
+
+	/** A tab with a query is only open with exactly this query. */
+	const current = $derived.by(() => {
+		const full = page.url.pathname + page.url.search;
+		return tabs.some(({ href }) => href === full) ? full : page.url.pathname;
+	});
 </script>
 
 <div class="bar">
 	<nav aria-label={label}>
 		{#each tabs as tab (tab.href)}
-			<a href={tab.href} aria-current={page.url.pathname === tab.href ? 'page' : undefined}>{tab.label}</a>
+			<a href={tab.href} aria-current={current === tab.href ? 'page' : undefined}>{tab.label}</a>
 		{/each}
 	</nav>
 	{@render aside?.()}

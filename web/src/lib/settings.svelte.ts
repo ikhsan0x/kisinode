@@ -1,5 +1,6 @@
 /** Preferences of the user. They stay in this browser. */
 import type { Abi } from 'viem';
+import type { Claim } from './kit/proofLink';
 
 export interface Contact {
 	name: string;
@@ -66,7 +67,7 @@ interface Stored {
 export interface IssuedProof {
 	network: string;
 	/** What `linkOf` takes. */
-	claim: { issuer: `0x${string}`; topic: string; secret: `0x${string}`; subject?: `0x${string}`; text?: string; file?: string };
+	claim: Claim;
 	/** What the chain has. */
 	content: `0x${string}`;
 	/** Unix times in seconds. `expires` is 0 for no end. */
@@ -150,14 +151,17 @@ class Settings {
 		return browser && !/^(id|ms|jv|su)\b/.test(navigator.language) ? 'en' : 'id';
 	}
 
-	set(change: Partial<Stored>): void {
+	/** `false` if the change could not be saved, and only lasts until the tab is closed. */
+	set(change: Partial<Stored>): boolean {
 		Object.assign(this.stored, change);
+		let saved = true;
 		try {
 			localStorage.setItem(KEY, JSON.stringify(this.stored));
 		} catch {
-			// Still applies until the tab is closed
+			saved = false;
 		}
 		this.applyTheme();
+		return saved;
 	}
 
 	/** Changes the theme. What dark looks like is kept for later. */
