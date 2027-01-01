@@ -272,6 +272,26 @@ fn one_request_cannot_simulate_for_long() {
     assert!(simulate("0x00", 2, 50).is_ok());
 }
 
+#[test]
+fn a_trace_that_is_too_long_costs_no_more_than_the_call() {
+    let (server, _) = public();
+    let to = format!("0x{}", "11".repeat(20));
+    let trace = |code: &str| {
+        let changes = json!({ &to: { "code": code } });
+        let options = json!({ "tracer": "callTracer", "stateOverrides": changes });
+        let params = json!([{ "to": to }, "latest", options]);
+        let started = std::time::Instant::now();
+        let reply = methods::call(&server.node, &server.filters, "debug_traceCall", &params);
+        assert_eq!(reply.unwrap_err().code, super::LIMIT_EXCEEDED, "{code}");
+        started.elapsed()
+    };
+    // Calls an empty address with 1.5 MB of input, again and again
+    let took = trace("0x5b5f5f6216e3605f60995afa505f56");
+    assert!(took.as_secs() < 3, "{took:?}");
+    // Logs without topics and data
+    trace("0x5b5f5fa05f5fa05f5fa05f5fa05f56");
+}
+
 /// Otherwise one visitor could use up the budget of everybody else.
 #[test]
 fn nobody_pays_for_the_slow_requests_of_others() {

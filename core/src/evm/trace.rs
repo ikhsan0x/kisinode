@@ -16,8 +16,10 @@ use crate::{Address, Amount};
 
 /// Calls that one trace can have. A contract can make many more within its gas.
 const MAX_CALLS: usize = 20_000;
-/// Bytes of all inputs and outputs together.
+/// Bytes of all inputs, outputs and logs together.
 const MAX_BYTES: usize = 8_000_000;
+/// Memory that a log without any data takes.
+const LOG_BYTES: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallKind {
@@ -69,19 +71,17 @@ impl Tracer {
         (!done.is_full).then_some(done.done)
     }
 
-    fn start(&mut self, trace: Trace) {
+    /// Counts a new call, and copies its input if there is room. A contract hardly pays for
+    /// the length of an input, so a copy that nobody will see could take very long.
+    fn copy(&mut self, input: &[u8]) -> Vec<u8> {
         self.calls += 1;
-        self.bytes += trace.input.len();
+        self.bytes = self.bytes.saturating_add(input.len());
         self.is_full |= self.calls > MAX_CALLS || self.bytes > MAX_BYTES;
-        let trace = if self.is_full {
-            Trace {
-                input: Vec::new(),
-                ..trace
-            }
+        if self.is_full {
+            Vec::new()
         } else {
-            trace
-        };
-        self.open.push(trace);
+            input.to_vec()
+        }
     }
 
     fn end(&mut self, result: InstructionResult, gas: &Gas, output: &[u8], to: Option<Address>) {
@@ -134,8 +134,8 @@ impl<CTX: ContextTr> Inspector<CTX> for Tracer {
             }
             _ => (inputs.caller, inputs.target_address),
         };
-        let input = inputs.input.as_bytes(context).to_vec();
-        self.start(Trace {
+        let input = self.copy(&inputs.input.as_bytes(context));
+        self.open.push(Trace {
             kind,
             from: from_evm(from),
             to: Some(from_evm(to)),
@@ -157,7 +157,8 @@ impl<CTX: ContextTr> Inspector<CTX> for Tracer {
     }
 
     fn create(&mut self, _: &mut CTX, inputs: &mut CreateInputs) -> Option<CreateOutcome> {
-        self.start(Trace {
+        let input = self.copy(inputs.init_code());
+        self.open.push(Trace {
             kind: match inputs.scheme() {
                 CreateScheme::Create2 { .. } => CallKind::Create2,
                 _ => CallKind::Create,
@@ -167,7 +168,7 @@ impl<CTX: ContextTr> Inspector<CTX> for Tracer {
             value: amount(inputs.value()),
             gas: inputs.gas_limit(),
             gas_used: 0,
-            input: inputs.init_code().to_vec(),
+            input,
             output: Vec::new(),
             error: None,
             logs: Vec::new(),
@@ -183,7 +184,7 @@ impl<CTX: ContextTr> Inspector<CTX> for Tracer {
     }
 
     fn log(&mut self, _: &mut CTX, log: EvmLog) {
-        self.bytes += log.data.data.len();
+        self.bytes += log.data.data.len() + LOG_BYTES;
         self.is_full |= self.bytes > MAX_BYTES;
         if !self.is_full
             && let Some(trace) = self.open.last_mut()
