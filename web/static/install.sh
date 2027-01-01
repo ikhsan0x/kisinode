@@ -95,6 +95,7 @@ check_system() {
 		command -v "$command" >/dev/null 2>&1 || die "the command '$command' is missing. Please install it first."
 	done
 	case $WANT in
+	fill-in-at-release) die "the first release of Kisinode is not out yet. Nothing was installed. Please try again later." ;;
 	*[!0-9a-f]* | '') die "this copy of the installer has no release filled in. Get it from $INSTALLER" ;;
 	esac
 }

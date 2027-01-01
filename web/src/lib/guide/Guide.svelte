@@ -10,7 +10,14 @@
 	import Command from './Command.svelte';
 	import { guide } from './texts.ts';
 
-	let { language }: { language: SettingsLanguage } = $props();
+	let {
+		language,
+		released
+	}: {
+		language: SettingsLanguage;
+		/** False before the first release, when there is nothing to download yet. */
+		released: boolean;
+	} = $props();
 	const texts = $derived(guide[language]);
 
 	const SITE = 'https://kisinode.kevincode.space';
@@ -60,6 +67,10 @@
 	</div>
 {/snippet}
 
+{#snippet unreleased()}
+	{#if !released}<p class="important">{texts.unreleased}</p>{/if}
+{/snippet}
+
 {#snippet numbered(list: string[])}
 	<ol class="order">
 		{#each list as item (item)}<li>{item}</li>{/each}
@@ -73,6 +84,7 @@
 		<div class="intro" id="top">
 			<h1>{texts.heading}</h1>
 			<p class="lead">{texts.lead}</p>
+			{@render unreleased()}
 			{@render command(INSTALL)}
 			<p class="small-text">{texts.after}</p>
 			{@render warning()}
@@ -113,6 +125,7 @@
 					<h2>{texts.install.title}</h2>
 					<div class="body">
 						<p>{texts.install.text}</p>
+						{@render unreleased()}
 						{@render command(INSTALL)}
 						<p>{texts.install.does}</p>
 						<ul>
