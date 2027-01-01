@@ -222,6 +222,8 @@ export default async function (test, log) {
 	await dewi.go(`shared/proposal?w=${wallet}&id=4`);
 	await alone.getByText('Nobody can tell what this does').waitFor({ timeout: 40_000 });
 	assert.equal(await dewi.button('Agree').count(), 0);
+	// Or this browser would go on to ask, and to complain
+	await alone.context().close();
 	assert.ok(test.errors.every((error) => error.includes('ERR_FAILED')), test.errors.join());
 	test.errors.length = 0;
 	log('nobody agrees to something that nobody knows');

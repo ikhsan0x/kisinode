@@ -24,8 +24,10 @@ try {
 		if ((only && only !== part) || !existsSync(`${import.meta.dirname}/kit/${part}.js`)) continue;
 		const { default: check } = await import(`./kit/${part}.js`);
 		await check(test, log);
+		// Nobody of one part belongs to the next one
+		for (const context of browser.contexts()) await context.close();
+		assert.deepEqual(test.errors, [], part);
 	}
-	assert.deepEqual(test.errors, []);
 } catch (error) {
 	console.error(error);
 	console.error('page errors:', test.errors);
