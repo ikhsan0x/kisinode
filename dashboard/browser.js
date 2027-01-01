@@ -68,8 +68,8 @@ async function test(browser) {
 		'run', 'second', '--wallet', 'second.kisi', '--listen', `127.0.0.1:${api2}`,
 		'--peer', `ws://127.0.0.1:${p2p}`, '--dashboard', `127.0.0.1:${port}`
 	];
-	let node = await start(second, /Dashboard: /);
-	assert.match(node.output, /make a code with/);
+	// The last line that it writes, without a code
+	let node = await start(second, /make a code with/);
 	const code = /^ {2}(\S+)$/m.exec(cli('dashboard', 'code', 'second'))[1];
 	const first = /kisi\w{33}/.exec(cli('wallet', 'show', 'first.kisi', '--node', local))[0];
 	const pay = (to, amount) => cli('wallet', 'send', 'first.kisi', to, amount, '--node', local);
