@@ -250,6 +250,28 @@ fn answers_have_a_longest_length() {
     assert!(len < 20_000_000, "the answer has {len} bytes");
 }
 
+/// The budget is only looked at between two requests, so one must not take too long.
+#[test]
+fn one_request_cannot_simulate_for_long() {
+    let (server, _) = public();
+    let to = format!("0x{}", "11".repeat(20));
+    let simulate = |code: &str, blocks: usize, calls: usize| {
+        let block = json!({
+            "stateOverrides": { &to: { "code": code } },
+            "calls": vec![json!({ "to": to }); calls],
+        });
+        let params = json!([{ "blockStateCalls": vec![block; blocks] }, "latest"]);
+        methods::call(&server.node, &server.filters, "eth_simulateV1", &params)
+    };
+    // Code that jumps back to its start until its gas is used up
+    for (blocks, calls) in [(1, 100), (16, 1)] {
+        let error = simulate("0x5b5f56", blocks, calls).unwrap_err();
+        assert_eq!(error.code, super::LIMIT_EXCEEDED);
+    }
+    assert!(simulate("0x5b5f56", 1, 2).is_ok());
+    assert!(simulate("0x00", 2, 50).is_ok());
+}
+
 /// Otherwise one visitor could use up the budget of everybody else.
 #[test]
 fn nobody_pays_for_the_slow_requests_of_others() {

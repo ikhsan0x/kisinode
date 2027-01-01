@@ -21,6 +21,9 @@ const MAX_BLOCKS: usize = 16;
 const MAX_CALLS: usize = 100;
 /// Bytes that all calls together may return and log. The text is at least twice as long.
 const MAX_BYTES: usize = 3_000_000;
+/// Gas after which no other call starts, all blocks together. About as much as one full
+/// block, which takes less than a second. Others wait for their turn meanwhile.
+const MAX_GAS: u64 = 50_000_000;
 /// The words of the specification for a call that the EVM did not accept or finish.
 const VM_ERROR: i64 = -32_015;
 /// Stands for the coin itself in the logs of its transfers (ERC-7528).
@@ -43,7 +46,7 @@ pub fn simulate(node: &Node, params: &Params<'_>) -> Reply {
     let mut sandbox = sandbox(node, &header, &[])?;
     let (mut height, mut time) = sandbox.block();
     let mut parent = header.id();
-    let (mut answers, mut total) = (Vec::new(), 0);
+    let (mut answers, mut total, mut all_gas) = (Vec::new(), 0, 0);
     for (index, block) in blocks.iter().enumerate() {
         let changes = Params(block);
         for (account, change) in changes.overrides_in("stateOverrides")? {
@@ -71,6 +74,10 @@ pub fn simulate(node: &Node, params: &Params<'_>) -> Reply {
         for (place, call) in all.iter().enumerate() {
             let call = read_simulation(node, call)
                 .map_err(|expected| wrong(&format!("invalid call {place}: expected {expected}")))?;
+            if all_gas >= MAX_GAS {
+                let message = "the calls use too much gas, simulate less at once";
+                return Err(RpcError::new(LIMIT_EXCEEDED, message));
+            }
             let mut tracer = Tracer::default();
             let ran = sandbox.run(&call, with_transfers.then_some(&mut tracer));
             let outcome = match ran {
@@ -82,6 +89,7 @@ pub fn simulate(node: &Node, params: &Params<'_>) -> Reply {
                 }
             };
             gas_used += outcome.receipt.gas_used;
+            all_gas += outcome.receipt.gas_used;
             let mut logs = Vec::new();
             if with_transfers && outcome.receipt.success {
                 let traces = tracer.take().unwrap_or_default();
