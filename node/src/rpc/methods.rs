@@ -35,8 +35,10 @@ use crate::{Node, SharedNode, Store};
 const MAX_LOG_RANGE: u64 = 10_000;
 /// Transactions with logs that match by address and first topic.
 const MAX_LOG_TRANSACTIONS: usize = 1_000;
-/// Total length of the topics and data in an answer.
-const MAX_LOG_BYTES: usize = 2_000_000;
+/// About the length of the text of an answer with logs.
+const MAX_LOG_BYTES: usize = 10_000_000;
+/// The same for a log without topics and data, which has many other fields.
+const EMPTY_LOG_LEN: usize = 450;
 /// Addresses or alternatives for a topic in one filter.
 const MAX_ALTERNATIVES: usize = 100;
 const MAX_FEE_HISTORY: u64 = 100;
@@ -727,7 +729,7 @@ pub fn logs_between(
         for (position, receipt) in receipts.iter().enumerate() {
             for log in &receipt.logs {
                 if filter.matches(log) {
-                    total += log.data.len() + 32 * log.topics.len();
+                    total += EMPTY_LOG_LEN + 2 * log.data.len() + 70 * log.topics.len();
                     if total > MAX_LOG_BYTES {
                         return Err(too_many());
                     }

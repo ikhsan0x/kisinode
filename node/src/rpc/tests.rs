@@ -748,3 +748,60 @@ fn imagined_riches_still_fit_together() {
     let message = answer.as_ref().err().map(|error| error.message.clone());
     assert_eq!(message, None);
 }
+
+/// A program that makes 10,000 logs without topics and data.
+const CHATTY: &[u8] = &[
+    0x61, 0x27, 0x10, // 10,000
+    0x5b, 0x5f, 0x5f, 0xa0, // LOG0 of nothing
+    0x60, 0x01, 0x90, 0x03, // One less
+    0x80, 0x60, 0x03, 0x57, // Again, unless none is left
+    0x00,
+];
+
+/// Puts a program with up to 255 bytes on the chain, and calls it once per block.
+fn call_in_blocks(node: &mut Node, code: &[u8], blocks: u64) -> Address {
+    let len = code.len() as u8;
+    let mut init_code = vec![
+        0x60, len, 0x60, 0x0b, 0x5f, 0x39, 0x60, len, 0x5f, 0xf3, 0x00,
+    ];
+    init_code.extend(code);
+    let account = account();
+    let action = Action::Create {
+        value: Amount::ZERO,
+        init_code,
+    };
+    let body = TransactionBody {
+        chain_id: 5_494,
+        nonce: 0,
+        sender: account.address(),
+        gas_limit: 8_000_000,
+        max_fee_per_gas: Amount::from_units(100_000_000_000),
+        max_tip_per_gas: Amount::ZERO,
+        action,
+    };
+    node.submit(account.sign(body, true, &[0; 32])).unwrap();
+    node.tick(1, true).unwrap();
+    let outcomes = node.store().outcomes(1).unwrap().unwrap();
+    let to = outcomes[0].created.expect("it was created");
+    for slot in 2..2 + blocks {
+        send(node, to, "0", vec![]);
+        node.tick(slot, true).unwrap();
+    }
+    to
+}
+
+#[test]
+fn logs_without_content_count_too() {
+    let mut node = node();
+    let to = call_in_blocks(&mut node, CHATTY, 3);
+    let shared = SharedNode::new(node);
+    let ask = |last: &str| {
+        let filter = json!([{ "fromBlock": "0x2", "toBlock": last, "address": address(to) }]);
+        methods::call(&shared, &Filters::default(), "eth_getLogs", &filter)
+    };
+    let two = ask("0x3").unwrap();
+    assert_eq!(two.as_array().unwrap().len(), 20_000);
+    let len = two.to_string().len();
+    assert!(len < 11_000_000, "the answer has {len} bytes");
+    assert_eq!(ask("0x4").unwrap_err().code, super::LIMIT_EXCEEDED);
+}
