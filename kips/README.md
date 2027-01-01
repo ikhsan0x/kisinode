@@ -18,6 +18,7 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | [12](kip-12.md) | Scheduled calls | Chain | Final |
 | [13](kip-13.md) | Payments to many, and CreateX | Chain | Final |
 | [14](kip-14.md) | Names that end in .kisi | Chain | Final |
+| [15](kip-15.md) | No call makes KISI | Chain | Review |
 
 KIP-10 to KIP-14 started together at slot 67200 (December 29, 2026, 13:20 UTC), with one entry in `upgrades` of `web/static/network.json`. The first block with these rules is block 498.
 

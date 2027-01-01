@@ -73,6 +73,23 @@ codegen-units = 1
 # out which CPU features are enabled. Gradle strips the Android library itself
 strip = "debuginfo"
 
+# A sum that does not fit must stop a node, and not go on with a wrong number. Tests have
+# the same checks. Only for our own code, because hashes and signatures would get slower
+[profile.release.package.kisi-chain]
+overflow-checks = true
+
+[profile.release.package.kisi-consensus]
+overflow-checks = true
+
+[profile.release.package.kisi-core]
+overflow-checks = true
+
+[profile.release.package.kisi-net]
+overflow-checks = true
+
+[profile.release.package.kisinode]
+overflow-checks = true
+
 # Same as release but optimized for size. See docs/BENCHMARK.md for the trade-off
 [profile.release-size]
 inherits = "release"

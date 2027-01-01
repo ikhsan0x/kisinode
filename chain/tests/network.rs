@@ -200,6 +200,8 @@ struct Member {
     /// Highest block that was compared with the other members.
     compared: u64,
     alive: bool,
+    /// How many seconds its clock goes ahead, or behind if this is negative.
+    clock: i64,
     /// Runs in a browser: it votes carefully, and its disk is slow.
     browser: bool,
     /// What it has not written yet, with the messages that wait for that.
@@ -315,6 +317,7 @@ impl Network {
             disk: Disk::new(),
             compared: 0,
             alive: true,
+            clock: 0,
         });
         self.settle(self.members.len() - 1);
     }
@@ -465,7 +468,8 @@ impl Network {
         member: usize,
         action: impl FnOnce(&mut Engine, &mut ChainView<'_, RecentStore>, u64) -> anyhow::Result<T>,
     ) -> T {
-        let (now, unix) = (self.now, self.unix());
+        let unix = self.unix().strict_add_signed(self.members[member].clock);
+        let now = self.now;
         let Member { node, engine, .. } = &mut self.members[member];
         let mut chain = ChainView::at(node, unix);
         let result = action(engine, &mut chain, now).unwrap();
@@ -981,6 +985,44 @@ fn the_chain_survives_one_dead_validator_and_waits_for_the_second() {
         network.restart(dead, &spec(4));
         network.connect_all(4);
         network.run_until(5);
+    }
+}
+
+/// Nobody's clock is exactly right. A few seconds do no harm, and one that is completely
+/// wrong counts like a validator that is offline.
+#[test]
+fn wrong_clocks_slow_the_network_down_but_never_split_it() {
+    for (seed, clocks, longest) in [
+        (70, [2, -2, 0, 1], 20_000),
+        (71, [3, 0, 0, -3], 30_000),
+        (72, [600, 0, 0, 0], 30_000),
+        (73, [0, -600, 0, 0], 30_000),
+    ] {
+        let mut network = Network::of_validators(4, seed);
+        // Nobody starts before the first slot
+        network.run(1_200_000);
+        for (member, clock) in clocks.into_iter().enumerate() {
+            network.members[member].clock = clock;
+        }
+        for nonce in 0..6 {
+            network.submit(2, transfer(1, nonce, 0));
+            // Whose clock is ten minutes late cannot believe what it hears
+            let start = network.now;
+            let has_it = |height: &u64| *height > nonce;
+            while network.heights().into_iter().filter(has_it).count() < 3 {
+                network.run(100);
+                let time = network.now - start;
+                assert!(time <= longest, "{clocks:?}: {time} ms");
+            }
+        }
+        // They all agree again once the clocks are right
+        network.members.iter_mut().for_each(|m| m.clock = 0);
+        network.connect_all(4);
+        network.submit(2, transfer(1, 6, 0));
+        network.run_until(7);
+        network.run(30_000);
+        network.assert_agreement();
+        assert!(network.faults.is_empty(), "{:?}", network.faults);
     }
 }
 

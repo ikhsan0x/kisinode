@@ -21,7 +21,8 @@ const SPECS: [slug: string, file: string][] = [
 	['spec/dapps', 'docs/DAPPS.md'],
 	['spec/sdk', 'sdk/README.md'],
 	['spec/benchmark', 'docs/BENCHMARK.md'],
-	['spec/audit', 'docs/AUDIT.md']
+	['spec/audit', 'docs/AUDIT.md'],
+	['spec/incidents', 'docs/INCIDENTS.md']
 ];
 
 export type Group = 'guides' | 'specs' | 'kips';

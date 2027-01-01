@@ -10,6 +10,7 @@ mod trace;
 
 use std::{collections::BTreeMap, fmt, marker::PhantomData, sync::Arc};
 
+use anyhow::Context as _;
 use borsh::{BorshDeserialize, BorshSerialize};
 /// Large numbers, which the stakes need too.
 pub(crate) use revm::primitives::U256;
@@ -285,6 +286,11 @@ pub(crate) fn run(
 
     let gas_used = result.tx_gas_used();
     let work = result.gas().block_regular_gas_used();
+    if makes_money(world, &changes, fee_of(call.gas_price, gas_used)?)
+        .map_err(CallError::Storage)?
+    {
+        return fail_completely(world, call);
+    }
     let created = result.created_address().map(from_evm);
     let outcome = match result {
         ExecutionResult::Success { logs, output, .. } => Outcome {
@@ -306,6 +312,46 @@ pub(crate) fn run(
         outcome,
         changes,
         work,
+    })
+}
+
+fn fee_of(price: Amount, gas: u64) -> Result<Amount, CallError> {
+    let fee = price.checked_mul(gas).context("the fee is too high");
+    fee.map_err(CallError::Storage)
+}
+
+/// Whether there are more KISI after a call than before. `fee` is paid, but nobody has
+/// received it yet. This never happens, as far as we know. But on other chains, a mistake
+/// in what belongs to Ethereum's rules has made money out of nothing, and nobody noticed
+/// before it was gone. So no mistake in `revm` or around it can do that here. See
+/// kips/kip-15.md.
+fn makes_money(world: &impl World, changes: &Changes, fee: Amount) -> anyhow::Result<bool> {
+    let (mut before, mut after) = (U256::ZERO, U256::from(fee.units()));
+    for (address, account) in &changes.accounts {
+        before += U256::from(world.account(*address)?.balance.units());
+        after += U256::from(account.balance.units());
+    }
+    Ok(after > before)
+}
+
+/// A call that must not have any effect. It pays for all of its gas.
+fn fail_completely(world: &impl World, call: &Call<'_>) -> Result<Ran, CallError> {
+    let mut sender = world.account(call.sender).map_err(CallError::Storage)?;
+    let left = sender
+        .balance
+        .checked_sub(fee_of(call.gas_price, call.gas_limit)?);
+    sender.balance = left
+        .context("the sender cannot pay")
+        .map_err(CallError::Storage)?;
+    sender.nonce += 1;
+    let accounts = BTreeMap::from([(call.sender, sender)]);
+    Ok(Ran {
+        outcome: failure(call.gas_limit, Vec::new()),
+        changes: Changes {
+            accounts,
+            ..Changes::default()
+        },
+        work: call.gas_limit.min(call.work_limit),
     })
 }
 
@@ -563,4 +609,96 @@ fn to_evm(address: Address) -> evm::Address {
 
 fn from_evm(address: evm::Address) -> Address {
     Address::from_bytes(address.0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    use super::*;
+
+    const SENDER: Address = Address::from_bytes([1; 20]);
+    const RECEIVER: Address = Address::from_bytes([2; 20]);
+
+    /// The EVM sees `extra` more on the receiver than there is, as if a mistake had made
+    /// it. Only the first look is wrong, which is the one of the EVM.
+    struct Faulty {
+        extra: u128,
+        looks: Cell<u32>,
+    }
+
+    impl World for Faulty {
+        fn account(&self, address: Address) -> anyhow::Result<Account> {
+            let mut units = 1_000_000;
+            if address == RECEIVER {
+                let looks = self.looks.replace(self.looks.get() + 1);
+                units = if looks == 0 { 5 + self.extra } else { 5 };
+            }
+            let balance = Amount::from_units(units);
+            Ok(Account { nonce: 7, balance })
+        }
+
+        fn code(&self, _: Address) -> anyhow::Result<Option<Arc<Code>>> {
+            Ok(None)
+        }
+
+        fn storage(&self, _: Address, _: Hash) -> anyhow::Result<Hash> {
+            Ok([0; 32])
+        }
+
+        fn key(&self, _: Address) -> anyhow::Result<Option<PublicKey>> {
+            Ok(None)
+        }
+    }
+
+    fn pay(extra: u128) -> Ran {
+        let world = Faulty {
+            extra,
+            looks: Cell::new(0),
+        };
+        let environment = Environment {
+            chain_id: 1,
+            height: 1,
+            time: 1,
+            proposer: Address::from_bytes([3; 20]),
+            gas_limit: 30_000_000,
+            base_fee: Amount::from_units(2),
+            parent: [0; 32],
+            random: Some([0; 32]),
+        };
+        let call = Call {
+            sender: SENDER,
+            nonce: 7,
+            to: Some(RECEIVER),
+            value: Amount::from_units(10),
+            input: &[],
+            gas_limit: 30_000,
+            gas_price: Amount::from_units(2),
+            intrinsic_gas: 21_000,
+            intrinsic_state_gas: 0,
+            work_limit: MAX_CALL_GAS,
+            unpaid: false,
+        };
+        run(&world, &environment, &call, None).unwrap()
+    }
+
+    #[test]
+    fn a_call_that_makes_money_fails_and_pays_for_all_of_its_gas() {
+        let units = |ran: &Ran, address| ran.changes.accounts[&address].balance.units();
+        let right = pay(0);
+        assert!(right.outcome.receipt.success);
+        assert_eq!(units(&right, SENDER), 1_000_000 - 10 - 2 * 21_000);
+        assert_eq!(units(&right, RECEIVER), 15);
+
+        // The smallest mistake there is
+        let wrong = pay(1);
+        assert!(!wrong.outcome.receipt.success);
+        assert_eq!(wrong.outcome.receipt.gas_used, 30_000);
+        assert_eq!(wrong.changes.accounts.len(), 1);
+        assert_eq!(units(&wrong, SENDER), 1_000_000 - 2 * 30_000);
+        assert_eq!(wrong.changes.accounts[&SENDER].nonce, 8);
+    }
 }

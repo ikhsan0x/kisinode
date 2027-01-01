@@ -9,6 +9,7 @@ import { keccak256 } from 'viem';
 
 const root = import.meta.dir;
 const names = [
+	'Chaos',
 	'KisiNames',
 	'KisiScheduler',
 	'KisiVrf',
@@ -59,9 +60,9 @@ const input = {
 const imported = (path: string) => ({ contents: read(join(root, 'node_modules', path)) });
 const output = JSON.parse(solc.compile(JSON.stringify(input), { import: imported }));
 const problems = (output.errors ?? []).filter(
-	// The test contract uses `selfdestruct` on purpose
+	// The test contracts use `selfdestruct` and `tstore` on purpose
 	({ errorCode, severity }: { errorCode: string; severity: string }) =>
-		severity === 'error' || errorCode !== '5159'
+		severity === 'error' || !['5159', '2394'].includes(errorCode)
 );
 for (const { formattedMessage } of problems) console.error(formattedMessage);
 if (problems.length > 0) process.exit(1);

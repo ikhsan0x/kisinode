@@ -11,7 +11,7 @@ Post-quantum blockchain for education. The plan is `docs/PLAN.md`. Read the sect
 - Crypto crates are pinned with `=`. Upgrade one only together with a full native and WASM test run.
 - Pinned values in `core/tests/` are promises to users and nodes. If one changes, the encoding, addresses or key derivation changed. Never update it just to make a test pass.
 - Amounts are `u128` with 18 decimals. In JavaScript use `BigInt`, and a string in JSON.
-- Use `revm` with no features on every target, and sort its state changes before hashing them. After updating it, repeat the ignored test of `core/tests/contracts.rs` and compare every price in `core/src/evm/built_in.rs` with the time it takes. See `docs/CONTRACTS.md`.
+- Use `revm` with no features on every target, and sort its state changes before hashing them. After updating it, run `core/tests/chaos.rs` with 25,000 `ROUNDS`, repeat the ignored test of `core/tests/contracts.rs` and compare every price in `core/src/evm/built_in.rs` with the time it takes. See `docs/CONTRACTS.md`.
 - Never sign with `k256` or `p256`. See `.cargo/audit.toml`.
 - `core/` never writes to storage. It returns a `StateUpdate`, which must be stored in the same database transaction as its block.
 - `consensus/`, `net/` and `chain/` open no sockets and read no clock or random numbers. Test protocol changes with the simulations in `chain/tests/network.rs`, and raise `CHAOS_ROUNDS` and `FUZZ_ROUNDS` once before committing.

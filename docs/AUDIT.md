@@ -90,7 +90,35 @@ What stays as it is:
 
 - `core/tests/money.rs` mixes payments, contracts, batches, sponsors, sessions, stakes and penalties at random, and counts all money after every block.
 - `core/tests/decoding.rs` feeds random and damaged bytes to every decoder.
+- `core/tests/chaos.rs` runs random programs that try to confuse the EVM.
 - About 50 more tests for the rules above, most of them in `chain/tests/network.rs`.
+
+## Second round: what has happened to other chains
+
+On the same day, we went through a list of about 50 incidents of Ethereum-like chains from 2016 to 2026, and asked for each kind whether it could happen here. **No new way was found to make or steal KISI.** Three things were missing, and were added.
+
+| What went wrong elsewhere | Here |
+|---|---|
+| Something was not undone with a failed call, and money doubled (ApeChain 2026, Evmos 2024, Saga 2026) | `revm` undoes everything itself, and nothing of ours is inside of that. 25,000 random programs of nested calls, `CREATE2`, `SELFDESTRUCT` and reverts made no KISI, and left nothing behind when they failed. **New:** a second lock after every call ([KIP-15](../kips/kip-15.md)) |
+| Balances lower than zero became huge (Cosmos EVM 2026) | Amounts only have sums that are checked. **New:** our whole code checks every sum in the finished program too, which costs less than 1% of the time |
+| Nobody counted the money (IOTA, ApeChain) | We counted every KISI of the public network from block 0 to 736: genesis plus rewards, **with a difference of exactly 0** |
+| A receipt said "done" for something that was thrown away (IOTA 2026) | Receipts and balances come from the same run, and failed batches have no events. Trying something out (`eth_call`) gives the same result as the real transaction, and stores nothing |
+| Two different things had the same short hash (IOTA 2026) | Blocks, transactions and votes have 256 bits. Only the one-time keys of sessions use 128, which [KIP-3](../kips/kip-3.md) explains |
+| A built-in function could be tricked by `DELEGATECALL` (Aurora, Moonbeam, Velas 2022) | Ours only check signatures. None can move money or change anything |
+| The builder of a block left traces of a refused transaction (Base 2026) | Each transaction works on a copy. Whoever builds a block uses the same code as those who check it, and every test does both |
+| Versions did not agree after an update (Polygon 2022, geth 2020 and 2021) | Changes start at a slot. This time, old and new validators ran in one network before the public one was updated. The new version also checked all 738 public blocks again, with the same result |
+| One server made all blocks, and its replacement was not ready (Arbitrum, Base, zkSync) | Any three of the four validators go on alone. But the project runs all four of them |
+| Messages between nodes stopped them (geth 2026, Avalanche 2024) | That was the main result of the first round, and is fixed |
+| Wrong clocks | **New simulation:** a few seconds do no harm, and a validator whose clock is ten minutes wrong counts as offline. The chain never splits |
+| A bridge carried false money away within minutes | There is no bridge. What one would need is in [INCIDENTS.md](INCIDENTS.md) |
+| Nobody knew who had to do what | **New:** [what to do when something goes wrong](INCIDENTS.md) |
+
+Packages that only our tools use (`ws`, `tmp`) had known problems and were raised. None of them is part of the website or the node.
+
+What remains:
+
+- **Nobody is told automatically** when the chain stands still or the sum is wrong. Somebody has to look.
+- If many validators ever run in browsers, they could all go at once, for example at night. With 1/3 of the stake offline, the chain waits for them.
 
 ## Not checked
 
