@@ -33,7 +33,7 @@ cargo install --locked wasm-bindgen-cli@0.2.130
 
 ### Joining the test network
 
-Install the program with Rust, or download it from the [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml) page: open the newest successful run and choose `kisinode-Windows-X64`, `kisinode-Linux-X64` or `kisinode-macOS-ARM64`.
+Install the program with Rust, or download it from the [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush+is%3Asuccess) page: open the newest run of this list, which only has those of `main`, and choose `kisinode-Windows-X64`, `kisinode-Linux-X64` or `kisinode-macOS-ARM64`.
 
 ```bash
 cargo install --path node

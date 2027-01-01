@@ -10,7 +10,7 @@ Install it with [Rust](https://rustup.rs), from a copy of the [source code](http
 cargo install --path node
 ```
 
-Or download a ready program from the [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml) page: open the newest successful run and choose `kisinode-Windows-X64`, `kisinode-Linux-X64` or `kisinode-macOS-ARM64`.
+Or download a ready program from the [Actions](https://github.com/ikhsan0x/kisinode/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush+is%3Asuccess) page: open the newest run of this list, which only has those of `main`, and choose `kisinode-Windows-X64`, `kisinode-Linux-X64` or `kisinode-macOS-ARM64`. Do not use a run of a pull request: anybody can start one with a program of their own.
 
 For Linux there are also finished [releases](https://github.com/ikhsan0x/kisinode/releases), without an account at GitHub.
 
