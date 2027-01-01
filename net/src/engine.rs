@@ -516,6 +516,20 @@ impl Engine {
         heights.max().unwrap_or(0)
     }
 
+    /// Highest block that there seems to be, if most peers are ahead of `height`. After a while without
+    /// connections, this node does not know the newest validators yet, so nobody can prove
+    /// anything to it. Only tells people to wait: some peers may lie, so nothing here may
+    /// depend on it.
+    pub fn claimed_height(&self, height: u64) -> Option<u64> {
+        let peers = self.peers.values().filter(|peer| peer.node.is_some());
+        let best: Vec<u64> = peers.map(|peer| peer.height.max(peer.claim)).collect();
+        let ahead = || best.iter().filter(|best| **best > height);
+        ahead()
+            .max()
+            .copied()
+            .filter(|_| 2 * ahead().count() >= best.len())
+    }
+
     /// Nodes that this one has a connection to which it opened itself.
     fn dialled(&self) -> BTreeSet<[u8; 16]> {
         let peers = self.peers.values().filter(|peer| peer.outgoing);

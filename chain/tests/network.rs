@@ -4391,6 +4391,36 @@ fn a_claim_is_dropped_once_it_brings_nothing() {
 }
 
 #[test]
+fn a_few_liars_do_not_keep_people_waiting() {
+    let mut network = Network::new(1, 27);
+    grow(&mut network, 16);
+    let honest = |n| hello_from(&network, 0, n);
+    let mut lie = honest(0xe0);
+    let (header, _) = lie.tip.as_mut().unwrap();
+    header.validators_root = [7; 32];
+    header.height = 17;
+    let friends = [honest(0xa1), honest(0xa2), honest(0xa3)];
+    let claimed = |network: &Network| network.members[0].engine.claimed_height(16);
+    assert_eq!(claimed(&network), None);
+    add_peer(&mut network, 0, STRANGER, false, lie.clone());
+    assert_eq!(claimed(&network), Some(17));
+    for (id, friend) in (100..).zip(friends) {
+        add_peer(&mut network, 0, id, true, friend);
+    }
+    assert_eq!(claimed(&network), None);
+    lie.node = [0xe1; 16];
+    add_peer(&mut network, 0, 200, false, lie.clone());
+    assert_eq!(claimed(&network), None);
+    // Half of them, and this node may really be behind
+    lie.node = [0xe2; 16];
+    add_peer(&mut network, 0, 201, false, lie);
+    assert_eq!(network.members[0].engine.peer_count(), 6);
+    assert_eq!(claimed(&network), Some(17));
+    // Nothing that a node does depends on them
+    assert_eq!(network.members[0].engine.best_height(), 16);
+}
+
+#[test]
 fn a_peer_with_proven_blocks_counts_as_ahead() {
     let mut network = Network::new(1, 27);
     grow(&mut network, 16);
@@ -4403,6 +4433,8 @@ fn a_peer_with_proven_blocks_counts_as_ahead() {
     let behind =
         |network: &mut Network| network.with(1, |engine, chain, _| Ok(engine.is_behind(chain)));
     assert!(!behind(&mut network));
+    // People already see that there is more to come
+    assert_eq!(network.members[1].engine.claimed_height(0), Some(16));
     let store = network.members[0].node.store();
     let proof = Message::Headers {
         headers: (1..=16)

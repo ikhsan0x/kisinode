@@ -840,18 +840,22 @@ impl WebNode {
             .checked_mul(stake_gas)
             .and_then(|fee| fee.checked_add(KEPT_FOR_FEES))
             .and_then(|kept| available.checked_sub(kept));
+        let claimed = self.engine.claimed_height(tip.height);
         json(&Status {
             network: hex(&node.spec().hash()),
             chain_id: genesis.chain_id,
             height: tip.height,
             time: genesis.slot_time(tip.slot),
             first_block: node.store().first_block().map_err(storage_error)?,
-            best_height: self.engine.best_height().max(tip.height),
+            best_height: claimed
+                .max(Some(self.engine.best_height()))
+                .unwrap_or(0)
+                .max(tip.height),
             snapshot: node.arrived(),
             known_from: self.known_from().map_err(storage_error)?,
             peers: self.engine.peer_count(),
             latencies: self.engine.latencies().collect(),
-            syncing: self.is_syncing(),
+            syncing: self.is_syncing() || claimed.is_some(),
             outdated: node.is_outdated(),
             contracts: node.has_contracts(),
             contracts_from: node.spec().contracts_from().map(|s| genesis.slot_time(s)),
@@ -893,7 +897,8 @@ impl WebNode {
             count,
             current: genesis.slot_at((unix / 1_000.0) as u64).unwrap_or(0),
             height: self.node.tip().height,
-            syncing: self.is_syncing(),
+            syncing: self.is_syncing()
+                || self.engine.claimed_height(self.node.tip().height).is_some(),
         };
         // The page asks several times per second
         if let Some((_, slots)) = self.slots.as_ref().filter(|(last, _)| *last == input) {
