@@ -8,8 +8,9 @@ use std::{
 };
 
 use kisi_core::{
-    Action, Address, Amount, CREATEX, ChainSpec, Genesis, GenesisError, KISI_NAMES, KISI_SCHEDULER,
-    KISI_VRF, MULTI_SEND, Rules, Step, Transaction, TransactionBody, Upgrade,
+    Action, Address, Amount, CREATEX, ChainSpec, Genesis, GenesisError, KISI_NAMES,
+    KISI_RANDOM_HEIGHT, KISI_SCHEDULER, KISI_VRF, MULTI_SEND, Rules, Step, Transaction,
+    TransactionBody, Upgrade,
     block::{Block, Header},
     crypto::{Hash, SecretKey, sha3_256},
     evm::{Log, Outcome, Trace, Tracer, keccak},
@@ -2316,6 +2317,11 @@ fn number_without_link(parent: &Header) -> Hash {
     sha3_256(&[&tag, &parent.random.mix, &height.to_le_bytes()])
 }
 
+fn linked_height(chain: &Chain, height: u64) -> u64 {
+    let out = chain.read(KISI_RANDOM_HEIGHT, word(height.into()).to_vec());
+    number(&out) as u64
+}
+
 #[test]
 fn nobody_chooses_the_number_of_a_block_without_a_link() {
     if !is_revised() {
@@ -2341,6 +2347,81 @@ fn nobody_chooses_the_number_of_a_block_without_a_link() {
         numbers.insert(next.block.header.random.mix);
     }
     assert_eq!((ids.len(), numbers.len()), (19, 1));
+}
+
+#[test]
+fn contracts_can_tell_new_numbers_from_old_ones() {
+    if !is_revised() {
+        // An address without code answers with nothing
+        let chain = Chain::new();
+        assert!(chain.read(KISI_RANDOM_HEIGHT, word(1).to_vec()).is_empty());
+        return;
+    }
+    let mut chain = Chain::elected_with(Some(1));
+    let mut newest = 0;
+    let mut expected = BTreeMap::new();
+    for builder in [0, 1, 1, 2, 3, 1, 0] {
+        let (block, _) = chain.add_by(builder, vec![]);
+        if builder != 1 {
+            newest = block.header.height;
+        }
+        expected.insert(block.header.height, newest);
+    }
+    for (height, linked) in &expected {
+        assert_eq!(linked_height(&chain, *height), *linked);
+    }
+    assert_eq!(linked_height(&chain, 0), 0);
+    assert_eq!(linked_height(&chain, chain.tip.height + 2), 0);
+    let first = *expected.keys().next().unwrap();
+    while chain.tip.height < first + 254 {
+        chain.add_by(2, vec![]);
+    }
+    assert_eq!(linked_height(&chain, first), first);
+    chain.add_by(2, vec![]);
+    assert_eq!(linked_height(&chain, first), 0);
+    // A network without elected validators has no links
+    let chain = Chain::new();
+    assert_eq!(linked_height(&chain, chain.tip.height), 0);
+}
+
+/// Else a validator without links could add blocks until the turns suit it.
+#[test]
+fn blocks_without_a_link_do_not_change_the_turns() {
+    if !is_revised() {
+        return;
+    }
+    let mut roots = BTreeSet::new();
+    let mut numbers = BTreeSet::new();
+    for more in 0..3 {
+        let mut chain = Chain::elected_with(Some(1));
+        // More stake for one of them, or the old list would stay
+        let targets = vec![(address(0), kisi("5000"))];
+        let action = Action::Stake(StakeAction::Delegate { targets });
+        let tx = chain.tx(USER, action);
+        let (block, _) = chain.add_by(2, vec![tx]);
+        let linked = block.header.random.mix;
+        for _ in 0..more {
+            chain.add_by(1, vec![]);
+            assert_eq!(chain.tip.random.reveal, [0; 32]);
+        }
+        // The last block before the election has another number each time
+        assert!(numbers.insert(chain.tip.random.mix));
+        let before = chain.validators().root();
+        chain.add_in(3 * PERIOD + 1, vec![]);
+        let validators = chain.validators();
+        assert_ne!(validators.root(), before);
+        let members = validators.members().map(|(_, weight)| weight);
+        let members = validators.keys().iter().cloned().zip(members).collect();
+        let seed = tagged(b"KISI-v1/election", &linked);
+        let expected = kisi_core::ValidatorSet::elected(members, seed);
+        assert_eq!(validators.root(), expected.root(), "{more} more blocks");
+        roots.insert(validators.root());
+    }
+    assert_eq!(roots.len(), 1);
+}
+
+fn tagged(tag: &[u8], data: &[u8]) -> Hash {
+    sha3_256(&[&sha3_256(&[tag]), data])
 }
 
 impl Chain {

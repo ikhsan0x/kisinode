@@ -35,6 +35,13 @@ pub const KISI_RANDOM: Address = {
     Address::from_bytes(bytes)
 };
 
+/// Built-in function that tells which numbers of [`KISI_RANDOM`] are new (kips/kip-20.md).
+pub const KISI_RANDOM_HEIGHT: Address = {
+    let mut bytes = [0; Address::LEN];
+    (bytes[18], bytes[19]) = (0x4b, 0x04);
+    Address::from_bytes(bytes)
+};
+
 /// Payments to many with one signature (kips/kip-13.md).
 pub const MULTI_SEND: Address = kisi_address(0x02);
 /// Random numbers on request (kips/kip-11.md).
@@ -115,7 +122,19 @@ pub(crate) fn random_slot(height: u64) -> Hash {
     word(height % RECENT)
 }
 
-fn word(number: u64) -> Hash {
+/// Where [`KISI_RANDOM`] keeps the newest height until this one whose builder has shown a
+/// link. Zero if there is none since the upgrade with KIP-20.
+pub(crate) fn linked_slot(height: u64) -> Hash {
+    word(RECENT + height % RECENT)
+}
+
+/// Where [`KISI_RANDOM`] keeps the number of the newest block with a link.
+pub(crate) fn newest_link_slot() -> Hash {
+    word(2 * RECENT)
+}
+
+/// A number as the word of a contract, in its last bytes.
+pub(crate) fn word(number: u64) -> Hash {
     let mut word = [0; 32];
     word[24..].copy_from_slice(&number.to_be_bytes());
     word

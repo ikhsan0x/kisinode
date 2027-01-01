@@ -30,8 +30,8 @@ use revm::{
 use super::{World, from_evm, to_evm};
 use crate::{
     Address,
-    crypto::{Domain, MlDsa44, Signature, SignatureScheme},
-    system::{self, KISI_RANDOM},
+    crypto::{Domain, Hash, MlDsa44, Signature, SignatureScheme},
+    system::{self, KISI_RANDOM, KISI_RANDOM_HEIGHT},
 };
 
 /// Checks an ML-DSA-44 signature with the context `KISI-v1/contract`. The input is
@@ -66,29 +66,42 @@ const PAIRING_GAS: u64 = 200_000;
 const PAIRING_POINT_GAS: u64 = 140_000;
 
 /// Whether calling this address runs built-in code.
-pub(crate) fn is_built_in(address: Address, is_extended: bool) -> bool {
-    functions(is_extended).contains(&to_evm(address))
+pub(crate) fn is_built_in(address: Address, is_extended: bool, is_revised: bool) -> bool {
+    functions(is_extended, is_revised).contains(&to_evm(address))
 }
 
-fn functions(is_extended: bool) -> &'static Precompiles {
+fn functions(is_extended: bool, is_revised: bool) -> &'static Precompiles {
+    static REVISED: OnceLock<Precompiles> = OnceLock::new();
+    if !is_revised {
+        return before_revised(is_extended);
+    }
+    REVISED.get_or_init(|| {
+        let mut revised = before_revised(true).clone();
+        revised.extend([elsewhere("KISI_RANDOM_HEIGHT", KISI_RANDOM_HEIGHT)]);
+        revised
+    })
+}
+
+/// A function that needs the ledger. Only its address counts here, because `BuiltIn`
+/// answers itself.
+fn elsewhere(name: &'static str, address: Address) -> Precompile {
+    Precompile::new(
+        PrecompileId::custom(name),
+        to_evm(address),
+        |_, gas, reservoir| {
+            let nothing = |_: &[u8], _| Err(PrecompileHalt::OutOfGas);
+            Ok(call_eth_precompile(nothing, &[], gas, reservoir))
+        },
+    )
+}
+
+fn before_revised(is_extended: bool) -> &'static Precompiles {
     static EXTENDED: OnceLock<Precompiles> = OnceLock::new();
     if !is_extended {
         return all();
     }
     EXTENDED.get_or_init(|| {
         let mut extended = all().clone();
-        // Only their addresses count here. `BuiltIn` answers itself, since they need
-        // the ledger
-        let elsewhere = |name, address| {
-            Precompile::new(
-                PrecompileId::custom(name),
-                to_evm(address),
-                |_, gas, reservoir| {
-                    let nothing = |_: &[u8], _| Err(PrecompileHalt::OutOfGas);
-                    Ok(call_eth_precompile(nothing, &[], gas, reservoir))
-                },
-            )
-        };
         extended.extend([
             Precompile::new(
                 PrecompileId::Sha256,
@@ -228,6 +241,8 @@ pub(super) struct BuiltIn<'a, W> {
     /// Of the block that is being built.
     pub height: u64,
     pub is_extended: bool,
+    /// Whether the rules of KIP-20 apply.
+    pub is_revised: bool,
 }
 
 impl<W: World> BuiltIn<'_, W> {
@@ -241,7 +256,7 @@ impl<W: World> BuiltIn<'_, W> {
     ) -> anyhow::Result<Option<EthPrecompileResult>> {
         let price = match address {
             ACCOUNT_SIGNATURE => ACCOUNT_SIGNATURE_GAS,
-            KISI_RANDOM => RANDOM_GAS,
+            KISI_RANDOM | KISI_RANDOM_HEIGHT => RANDOM_GAS,
             _ => return Ok(None),
         };
         if gas < price {
@@ -249,7 +264,8 @@ impl<W: World> BuiltIn<'_, W> {
         }
         let answer = match address {
             ACCOUNT_SIGNATURE => self.check(input)?,
-            _ => self.random(input)?,
+            KISI_RANDOM => self.random(input, system::random_slot)?,
+            _ => self.random(input, system::linked_slot)?,
         };
         let answer = Bytes::copy_from_slice(&answer);
         Ok(Some(Ok(EthPrecompileOutput::new(price, answer))))
@@ -273,9 +289,9 @@ impl<W: World> BuiltIn<'_, W> {
         Ok(answer)
     }
 
-    /// The random number of the block with the height in the input. Zero if it is
-    /// older than 256 blocks, or does not exist yet.
-    fn random(&self, input: &[u8]) -> anyhow::Result<[u8; 32]> {
+    /// What is known about the random number of the block with the height in the input.
+    /// Zero if it is older than 256 blocks, or does not exist yet.
+    fn random(&self, input: &[u8], place: fn(u64) -> Hash) -> anyhow::Result<[u8; 32]> {
         let height = match input.split_at_checked(24) {
             Some((high, low)) if low.len() == 8 && high == [0; 24] => {
                 u64::from_be_bytes(low.try_into().expect("8 bytes"))
@@ -283,9 +299,7 @@ impl<W: World> BuiltIn<'_, W> {
             _ => return Ok([0; 32]),
         };
         match self.height.checked_sub(height) {
-            Some(age) if age < system::RECENT => {
-                self.world.storage(KISI_RANDOM, system::random_slot(height))
-            }
+            Some(age) if age < system::RECENT => self.world.storage(KISI_RANDOM, place(height)),
             _ => Ok([0; 32]),
         }
     }
@@ -304,7 +318,7 @@ impl<CTX: ContextTr, W: World> PrecompileProvider<CTX> for BuiltIn<'_, W> {
         inputs: &CallInputs,
     ) -> Result<Option<InterpreterResult>, String> {
         let address = &inputs.bytecode_address;
-        let Some(function) = functions(self.is_extended).get(address) else {
+        let Some(function) = functions(self.is_extended, self.is_revised).get(address) else {
             return Ok(None);
         };
         let output = {
@@ -334,10 +348,10 @@ impl<CTX: ContextTr, W: World> PrecompileProvider<CTX> for BuiltIn<'_, W> {
     }
 
     fn warm_addresses(&self) -> &AddressSet {
-        functions(self.is_extended).addresses_set()
+        functions(self.is_extended, self.is_revised).addresses_set()
     }
 
     fn contains(&self, address: &EvmAddress) -> bool {
-        functions(self.is_extended).contains(address)
+        functions(self.is_extended, self.is_revised).contains(address)
     }
 }

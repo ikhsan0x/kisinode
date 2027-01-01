@@ -150,6 +150,8 @@ pub(crate) struct Environment {
     /// The random number of this block, from the upgrade on that brought them. New
     /// data has its own price from then on.
     pub random: Option<Hash>,
+    /// Whether the rules of KIP-20 apply.
+    pub is_revised: bool,
 }
 
 pub(crate) struct Call<'a> {
@@ -257,6 +259,7 @@ pub(crate) fn run(
         world,
         height: environment.height,
         is_extended: environment.random.is_some(),
+        is_revised: environment.is_revised,
     };
     type Ended = Result<ExecutionResult, EVMError<StorageError, RevmInvalid>>;
     let (intrinsic_gas, intrinsic_state_gas) = (call.intrinsic_gas, call.intrinsic_state_gas);
@@ -673,6 +676,7 @@ mod tests {
             base_fee: Amount::from_units(2),
             parent: [0; 32],
             random: Some([0; 32]),
+            is_revised: false,
         };
         let call = Call {
             sender: SENDER,

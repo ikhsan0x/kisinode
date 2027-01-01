@@ -21,6 +21,7 @@ pragma solidity ^0.8.30;
 /// blocks are worth. See kips/kip-4.md.
 library KisiRandom {
     address private constant NUMBERS = address(0x4b03);
+    address private constant NEWEST = address(0x4b04);
     uint256 private constant KEPT = 256;
 
     /// This block does not exist yet.
@@ -41,6 +42,15 @@ library KisiRandom {
     /// Whether it is too late, so that another block has to decide.
     function isGone(uint256 height) internal view returns (bool) {
         return block.number >= height + KEPT;
+    }
+
+    /// Whether the builder of that block has shown a link, so that nobody else knew its
+    /// number before. If not, it follows from the one of the block before. Always false on a
+    /// network without the rules of kips/kip-20.md.
+    function isNew(uint256 height) internal view returns (bool) {
+        if (!isReady(height)) return false;
+        (bool ok, bytes memory answer) = NEWEST.staticcall(abi.encode(height));
+        return ok && answer.length == 32 && abi.decode(answer, (uint256)) == height;
     }
 
     /// A number that belongs to this contract and to `purpose`, such as the number of a

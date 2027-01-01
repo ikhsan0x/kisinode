@@ -31,8 +31,8 @@ pub use genesis::{
 };
 pub use merkle::merkle_root;
 pub use system::{
-    CREATE2_FACTORY, CREATEX, HISTORY, KISI_NAMES, KISI_RANDOM, KISI_SCHEDULER, KISI_VRF,
-    MULTI_SEND, MULTICALL, WRAPPED_KISI,
+    CREATE2_FACTORY, CREATEX, HISTORY, KISI_NAMES, KISI_RANDOM, KISI_RANDOM_HEIGHT, KISI_SCHEDULER,
+    KISI_VRF, MULTI_SEND, MULTICALL, WRAPPED_KISI,
 };
 pub use transaction::{
     Action, Extended, MAX_STEPS, MAX_TRANSACTION_LEN, Step, Transaction, TransactionBody,

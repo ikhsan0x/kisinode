@@ -98,7 +98,9 @@ impl<'a, S: StateStore> Ledger<'a, S> {
     /// Whether this action runs a contract, if it takes effect once there are any.
     /// Such a transaction does not know in advance how much gas it needs.
     pub fn runs_code(&self, action: &Action) -> anyhow::Result<bool> {
-        runs_code(action, true, |address| Ok(self.0.code(address)?.is_some()))
+        runs_code(action, true, true, |address| {
+            Ok(self.0.code(address)?.is_some())
+        })
     }
 
     /// Gas for an account that this action would create, on top of
@@ -315,7 +317,45 @@ impl<'a, S: StateStore> Execution<'a, S> {
         self.storage.insert(history, parent_id);
         let numbers = (system::KISI_RANDOM, system::random_slot(height));
         self.storage.insert(numbers, random.mix);
+        if is_revised {
+            self.note_link(height, &random)?;
+        }
         Ok(())
+    }
+
+    /// Writes down which numbers are new, because their builder has shown a link.
+    fn note_link(&mut self, height: u64, random: &Random) -> anyhow::Result<()> {
+        let linked = if random.reveal == Hash::default() {
+            let before = system::linked_slot(self.parent.height);
+            self.state.storage(system::KISI_RANDOM, before)?
+        } else {
+            let newest = (system::KISI_RANDOM, system::newest_link_slot());
+            self.storage.insert(newest, random.mix);
+            system::word(height)
+        };
+        let place = (system::KISI_RANDOM, system::linked_slot(height));
+        self.storage.insert(place, linked);
+        Ok(())
+    }
+
+    /// What the order of the next validators depends on. Nobody knows it before the last
+    /// block of the old period is final.
+    fn election_seed(&self) -> anyhow::Result<Hash> {
+        let parent = self.parent;
+        let mut known = if parent.has_random() {
+            parent.random.mix
+        } else {
+            parent.id()
+        };
+        if self.spec.revised_at(self.slot) {
+            // Blocks without a link would only add more attempts for whoever makes them
+            let linked = system::linked_slot(parent.height);
+            if self.state.storage(system::KISI_RANDOM, linked)? != Hash::default() {
+                let newest = system::newest_link_slot();
+                known = self.state.storage(system::KISI_RANDOM, newest)?;
+            }
+        }
+        Ok(tagged_hash("KISI-v1/election", &[&known]))
     }
 
     /// Before the first transaction, so that all of them belong to the new period.
@@ -333,13 +373,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
         if book.is_period_over(self.slot) {
             let start = book.rewards_from().unwrap_or(self.slot);
             let emitted = self.spec.emitted_at(self.slot, start);
-            // Nobody knows it before the last block of the old period is final
-            let known = if self.parent.has_random() {
-                self.parent.random.mix
-            } else {
-                self.parent.id()
-            };
-            let seed = tagged_hash("KISI-v1/election", &[&known]);
+            let seed = self.election_seed()?;
             let payout = book.start_period(&self.validators, self.slot, emitted, seed)?;
             self.pay_out(payout)?;
             self.fill_faucet(rules)?;
@@ -396,7 +430,8 @@ impl<'a, S: StateStore> Execution<'a, S> {
             return Ok(false);
         }
         let is_extended = self.random.is_some();
-        runs_code(action, is_extended, |address| {
+        let is_revised = self.spec.revised_at(self.slot);
+        runs_code(action, is_extended, is_revised, |address| {
             Ok(self.code(address)?.is_some())
         })
     }
@@ -425,6 +460,7 @@ impl<'a, S: StateStore> Execution<'a, S> {
             base_fee: self.base_fee,
             parent: self.parent.id(),
             random: self.random.map(|random| random.mix),
+            is_revised: self.spec.revised_at(self.slot),
         }
     }
 
@@ -807,11 +843,12 @@ impl<'a, S: StateStore> Execution<'a, S> {
 fn runs_code(
     action: &Action,
     is_extended: bool,
+    is_revised: bool,
     has_code: impl FnOnce(Address) -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
     Ok(match action {
         Action::Call { to, input, .. } => {
-            !input.is_empty() || evm::is_built_in(*to, is_extended) || has_code(*to)?
+            !input.is_empty() || evm::is_built_in(*to, is_extended, is_revised) || has_code(*to)?
         }
         Action::Create { .. } | Action::Batch { .. } | Action::Sponsored { .. } => true,
         Action::RotateKey { .. } | Action::Stake(_) | Action::Session(_) => false,
