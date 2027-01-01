@@ -22,6 +22,7 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | [16](kip-16.md) | Tokens and collections from a factory | Interface | Last Call |
 | [17](kip-17.md) | Shared wallets | Interface | Last Call |
 | [18](kip-18.md) | Proofs | Interface | Last Call |
+| [19](kip-19.md) | Stake in the Ethereum view, and limits of the public RPC | Interface | Draft |
 
 KIP-10 to KIP-14 started together at slot 67200 (December 29, 2026, 13:20 UTC), with one entry in `upgrades` of `web/static/network.json`. The first block with these rules is block 498.
 
