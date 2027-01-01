@@ -1,7 +1,7 @@
 //! Batches, sponsors, sessions, random numbers, system contracts and the price of new
 //! data: everything from kips/kip-2.md to kip-6.md. Runs natively and on wasm32.
 
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{cell::Cell, collections::BTreeSet, sync::OnceLock};
 
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, KISI_RANDOM, MULTICALL, Rules, Step, Transaction,
@@ -20,7 +20,7 @@ use kisi_core::{
     randomness::Links,
     session::{SessionAction, SessionError, Target},
     staking::{StakeAction, StakingRules},
-    state::MemoryStore,
+    state::{MemoryStore, StateStore},
     wallet::{Account, SeedPhrase},
 };
 
@@ -854,6 +854,53 @@ fn old_block_ids_are_known() {
     for height in [next, next + 1, u128::MAX] {
         assert_eq!(chain.read(asks, word(height).to_vec()), [0; 32]);
     }
+}
+
+/// Counts how often somebody asks for a value.
+struct Counting<'a>(&'a MemoryStore, Cell<usize>);
+
+impl StateStore for Counting<'_> {
+    fn node(&self, key: &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
+        self.0.node(key)
+    }
+
+    fn value(&self, key: &Hash, version: u64) -> anyhow::Result<Option<Vec<u8>>> {
+        self.1.set(self.1.get() + 1);
+        self.0.value(key, version)
+    }
+}
+
+/// The instruction costs so little that a block has room for more than a million of them.
+#[test]
+fn old_block_ids_are_read_only_once() {
+    let mut chain = Chain::new();
+    // BLOCKHASH(NUMBER - 2) until 50,000 gas are left
+    let asks = chain.deploy(&unhex(
+        "5b600243034050 61c3505a11 5f57 00"
+            .replace(' ', "")
+            .as_str(),
+    ));
+    let call = |nonce| {
+        let action = Action::Call {
+            to: asks,
+            value: Amount::ZERO,
+            input: vec![],
+        };
+        chain.sign(1, nonce, action)
+    };
+    let first = chain.nonce(1);
+    let txs = [call(first), call(first + 1)];
+    let store = Counting(&chain.store, Cell::new(0));
+    let slot = chain.tip.slot + 1;
+    let link = chain.link(slot);
+    let block = build_block_with(&chain.spec, &chain.tip, &store, slot, link, txs);
+    let block = block.unwrap().block;
+    assert!(
+        block.header.gas_used > 5_000_000,
+        "{}",
+        block.header.gas_used
+    );
+    assert!(store.1.get() < 100, "{} reads", store.1.get());
 }
 
 /// Of the ids, the contract knows more, but neither the instruction nor the random
