@@ -24,7 +24,10 @@ use kisi_core::{
     state::{Entry, Outline, StateUpdate},
     wallet::{Account, SeedPhrase},
 };
-use kisi_net::{DisconnectReason, Engine, Hello, Message, NewBlock, NewProposal, Output, PeerId};
+use kisi_net::{
+    DisconnectReason, Engine, Hello, MAX_MESSAGE_LEN, Message, NewBlock, NewProposal, Output,
+    PeerId,
+};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -2089,12 +2092,19 @@ fn one_part(entries: &[Entry]) -> Outline {
 /// A network with elected validators that has existed for a while. `extra` accounts make
 /// its state larger.
 fn grown_network(seed: u8, extra: u32) -> (Network, ChainSpec) {
+    grown_with(seed, (0..extra).map(numbered_address))
+}
+
+fn numbered_address(number: u32) -> Address {
+    let hash = sha3_256(&[b"extra", &number.to_le_bytes()]);
+    Address::from_bytes(*hash.first_chunk().unwrap())
+}
+
+/// Like [`grown_network`], with these accounts.
+fn grown_with(seed: u8, extra: impl Iterator<Item = Address>) -> (Network, ChainSpec) {
     let mut genesis = genesis(4);
-    genesis.balances.extend((0..extra).map(|number| {
-        let hash = sha3_256(&[b"extra", &number.to_le_bytes()]);
-        let address = Address::from_bytes(*hash.first_chunk().unwrap());
-        (address, Amount::from_units(1))
-    }));
+    let extra = extra.map(|address| (address, Amount::from_units(1)));
+    genesis.balances.extend(extra);
     let upgrade = spec_with_stakes(4).upgrades()[0].clone();
     let spec = ChainSpec::new(genesis, vec![upgrade]).unwrap();
     let mut network = Network::with_spec(&spec, seed);
@@ -2240,6 +2250,54 @@ fn a_large_snapshot_survives_a_bad_connection() {
     assert_same_state(&network, 0, 4);
     let parts = network.sent("SnapshotPart");
     assert!((8..40).contains(&parts), "{parts}");
+}
+
+/// Anybody can find accounts or storage slots whose keys start with the same bits. They
+/// all end up in one part, which does not fit into one message then.
+#[cfg(not(target_arch = "wasm32"))] // Needs several threads to find them quickly
+#[test]
+fn a_part_of_a_snapshot_can_be_larger_than_a_message() {
+    let same_part = |address: &Address| {
+        let key = tagged_hash("KISI-v1/state-key", &[&[0], address.as_bytes(), &[]]);
+        key[0] == 0 && key[1] < 32
+    };
+    let crowded: Vec<Address> = std::thread::scope(|scope| {
+        let found = [0u32, 1, 2, 3].map(|quarter| {
+            let all = (quarter * 4_000_000..).take(4_000_000);
+            scope.spawn(move || {
+                all.map(numbered_address)
+                    .filter(same_part)
+                    .collect::<Vec<_>>()
+            })
+        });
+        found
+            .into_iter()
+            .flat_map(|part| part.join().unwrap())
+            .collect()
+    });
+    let (mut network, spec) = grown_with(39, crowded.iter().copied());
+    let checkpoint = newest_checkpoint(&network, 0);
+    let node = &network.members[0].node;
+    let (first, mut last) = ([0; 32], [0xff; 32]);
+    (last[0], last[1]) = (0, 31);
+    let entries = node
+        .store()
+        .entries(checkpoint.height, &first, &last)
+        .unwrap();
+    let len = borsh::to_vec(&entries).unwrap().len();
+    assert!(len > MAX_MESSAGE_LEN + 150_000, "{len}");
+
+    network.join_as(latecomer(&spec, checkpoint), None);
+    network.connect(4, 1);
+    let start = network.now;
+    while network.members[4].node.arrived().is_some() {
+        assert!(network.now < start + 400_000);
+        network.run(10_000);
+    }
+    network.run(10_000);
+    network.assert_agreement();
+    assert_same_state(&network, 0, 4);
+    assert!(network.members.iter().all(|m| m.disconnects.is_empty()));
 }
 
 /// Nodes that are too new or too old to have the snapshot must not keep anybody from

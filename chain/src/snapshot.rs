@@ -15,7 +15,7 @@ use kisi_core::{
     ledger::validators_after,
     state::{Entry, MemoryStore, Outline, rebuild},
 };
-use kisi_net::{ImportError, Piece};
+use kisi_net::{ImportError, MAX_MESSAGE_LEN, Piece};
 
 use crate::{Node, Storage, hex, mempool::Mempool, unhex};
 
@@ -28,6 +28,15 @@ const SLOTS: u64 = 3_600;
 const STUCK_AFTER: u64 = 120;
 /// The same if so many others have different blocks.
 const MAX_DOUBTS: u32 = 3;
+/// A part that is too large for one message is sent in pieces of this size. Anybody can
+/// choose storage slots whose keys start with the same bits, and so make a part grow.
+/// The number of the piece stands in the upper half of the number of the part.
+const PIECE_LEN: usize = 200_000;
+/// What a message has besides the entries, rounded up.
+const MESSAGE_OVERHEAD: usize = 100;
+/// More than this is never collected for one part. The fee rises with every full block
+/// that somebody needs to fill a part, so none gets this large.
+const MAX_COLLECTED: usize = 32_000_000;
 
 /// A block that is known to belong to the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +116,15 @@ struct Arriving {
     checkpoint: Checkpoint,
     content: Option<(Header, Outline)>,
     parts: BTreeMap<u32, Vec<Entry>>,
+    /// The first pieces of large parts, all from the same node.
+    pieces: BTreeMap<u32, Pieces>,
+}
+
+#[derive(Default)]
+struct Pieces {
+    count: u32,
+    len: usize,
+    entries: Vec<Entry>,
 }
 
 impl<S: Storage> Node<S> {
@@ -146,6 +164,7 @@ impl<S: Storage> Node<S> {
                 checkpoint,
                 content: None,
                 parts: BTreeMap::new(),
+                pieces: BTreeMap::new(),
             });
     }
 
@@ -253,7 +272,10 @@ impl<S: Storage> Node<S> {
         };
         (0..outline.len())
             .filter(|number| !arriving.parts.contains_key(number))
-            .map(Piece::Part)
+            .map(|number| {
+                let pieces = arriving.pieces.get(&number);
+                Piece::Part(number | pieces.map_or(0, |pieces| pieces.count) << 16)
+            })
             .find(|piece| !requested.contains(piece))
     }
 
@@ -276,6 +298,8 @@ impl<S: Storage> Node<S> {
         if (arriving.content.as_ref()).is_some_and(|(_, old)| *old != outline) {
             arriving.parts.clear();
         }
+        // Pieces can only be checked together, so they have to come from one node
+        arriving.pieces.clear();
         arriving.content = Some((header, outline));
         Ok(())
     }
@@ -287,9 +311,27 @@ impl<S: Storage> Node<S> {
         let Some((_, outline)) = &arriving.content else {
             return Ok(());
         };
-        if !outline.accepts(number, &entries) {
+        let (number, piece) = (number & 0xffff, number >> 16);
+        let pieces = arriving.pieces.entry(number).or_default();
+        if piece != pieces.count {
+            return Ok(());
+        }
+        let len = encoded_len(&entries);
+        pieces.count += 1;
+        pieces.len += len;
+        pieces.entries.extend(entries);
+        // Whoever sends less than a piece has nothing left. To hash all of them each time
+        // would take long
+        let may_be_all = piece == 0 || len <= PIECE_LEN / 2;
+        if !may_be_all || !outline.accepts(number, &pieces.entries) {
+            let goes_on = len > PIECE_LEN / 2 && pieces.len <= MAX_COLLECTED && piece < 0xffff;
+            if goes_on {
+                return Ok(());
+            }
             return Err(ImportError::Invalid("a wrong part of a snapshot".into()));
         }
+        let pieces = arriving.pieces.remove(&number);
+        let entries = pieces.map_or(Vec::new(), |pieces| pieces.entries);
         arriving.parts.insert(number, entries);
         if arriving.parts.len() == outline.len() as usize {
             self.finish_snapshot().map_err(ImportError::Storage)?;
@@ -373,10 +415,43 @@ impl<S: Storage> Node<S> {
         let Some((header, outline)) = self.snapshot(block)? else {
             return Ok(None);
         };
-        let range = outline.range(number);
-        let entries = range.map(|(first, last)| self.store.entries(header.height, &first, &last));
-        entries.transpose()
+        let Some((first, last)) = outline.range(number & 0xffff) else {
+            return Ok(None);
+        };
+        let entries = self.store.entries(header.height, &first, &last)?;
+        Ok(Some(piece(entries, number >> 16)))
     }
+}
+
+fn encoded_len(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .map(|(key, value)| key.len() + 4 + value.len())
+        .sum()
+}
+
+/// What fits into one message. Older versions of this program know only piece 0, so that
+/// one has all entries if possible. The last piece is a short one, or empty.
+fn piece(entries: Vec<Entry>, number: u32) -> Vec<Entry> {
+    if encoded_len(&entries) + MESSAGE_OVERHEAD <= MAX_MESSAGE_LEN {
+        return if number == 0 { entries } else { Vec::new() };
+    }
+    let (mut at, mut len) = (0, 0);
+    let mut found = Vec::new();
+    for entry in entries {
+        let own = encoded_len(std::slice::from_ref(&entry));
+        if len > 0 && len + own > PIECE_LEN {
+            (at, len) = (at + 1, 0);
+        }
+        if at > number {
+            break;
+        }
+        len += own;
+        if at == number {
+            found.push(entry);
+        }
+    }
+    found
 }
 
 /// Changes several times per day, at the same moment for everybody.
@@ -384,4 +459,37 @@ fn part_of_day(spec: &ChainSpec, slot: u64) -> u64 {
     slot / spec
         .staking_at(slot)
         .map_or(SLOTS, |rules| rules.period_slots * PERIODS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_give_the_whole_part_again() {
+        for (count, value, pieces) in [
+            (0, 9, 1),
+            (5_000, 9, 1),
+            (9_000, 9, 3),
+            (7_500, 9, 3),
+            (12_000, 9, 4),
+        ] {
+            let entry = |number: u32| ([number as u8; 32], vec![0; value]);
+            let entries: Vec<Entry> = (0..count).map(entry).collect();
+            let mut found = Vec::new();
+            let mut number = 0;
+            loop {
+                let next = piece(entries.clone(), number);
+                let len = encoded_len(&next);
+                found.extend(next);
+                number += 1;
+                // As the receiver decides
+                if (number == 1 && found.len() == entries.len()) || len <= PIECE_LEN / 2 {
+                    break;
+                }
+            }
+            assert!(found == entries);
+            assert_eq!(number, pieces, "{count}");
+        }
+    }
 }
