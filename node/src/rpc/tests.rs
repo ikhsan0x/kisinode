@@ -279,10 +279,10 @@ async fn whoever_leaves_answers_unread_gets_no_more() {
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
     };
-    let (server, _) = public();
+    let (server, guard) = public();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    tokio::spawn(super::serve_public(server.node, listener, None));
+    tokio::spawn(super::serve(server, listener));
     let to = address(Address::from_bytes([0x11; 20]));
     let changes = json!({ to.as_str().unwrap(): { "code": TALKATIVE } });
     let call =
@@ -310,14 +310,26 @@ async fn whoever_leaves_answers_unread_gets_no_more() {
     assert!(!head.contains("transfer-encoding"), "{head}");
     assert!(body.len() > 5_000_000);
 
-    let mut unread = Vec::new();
-    for _ in 0..7 {
-        unread.push(ask().await);
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    }
-    let last = read(unread.pop().unwrap()).await;
-    assert!(last.starts_with("HTTP/1.1 429"), "{}", &last[..50]);
-    assert!(last.contains("read the other answers first"));
+    // All of it counted until it was sent, and not any longer
+    let visitor = [127, 0, 0, 1].into();
+    let others = guard.unsent.take_many(visitor, super::MAX_UNSENT_EACH);
+    assert!(others.is_some());
+    let refused = read(ask().await).await;
+    assert!(refused.starts_with("HTTP/1.1 429"), "{refused}");
+    assert!(refused.contains("read the other answers first"));
+    drop(others);
+    let unread = ask().await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while guard
+            .unsent
+            .take_many(visitor, super::MAX_UNSENT_EACH)
+            .is_some()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("an answer that nobody reads does not count");
     drop(unread);
 }
 

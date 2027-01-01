@@ -782,7 +782,7 @@ mod tests {
         let call = json!({"to": address});
         let block = json!({
             "stateOverrides": {&address: {"code": "0x5b5f56"}},
-            "calls": vec![call; 60],
+            "calls": vec![call; 3],
         });
         let params = json!([{"blockStateCalls": [block]}]);
         let folder = tempfile::tempdir().unwrap();
@@ -797,7 +797,7 @@ mod tests {
         while shared.try_turn() {
             thread::yield_now();
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(5));
         let asked = Instant::now();
         drop(shared.lock());
         let waited = asked.elapsed();

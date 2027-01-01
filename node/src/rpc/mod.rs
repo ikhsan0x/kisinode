@@ -140,12 +140,18 @@ pub async fn serve_public(
     listener: TcpListener,
     proxy_header: Option<HeaderName>,
 ) -> Result<()> {
-    let listener = PublicListener::new(listener, proxy_header.is_some());
     let server = Server {
         node,
         guard: Some(Arc::new(Guard::new(proxy_header))),
         filters: Arc::default(),
     };
+    serve(server, listener).await
+}
+
+async fn serve(server: Server, listener: TcpListener) -> Result<()> {
+    let guard = server.guard.as_ref();
+    let behind_proxy = guard.is_some_and(|guard| guard.proxy_header.is_some());
+    let listener = PublicListener::new(listener, behind_proxy);
     let router = Router::new()
         .route("/", get(greet).post(answer_visitor).options(preflight))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_LEN))

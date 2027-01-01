@@ -406,12 +406,13 @@ fn a_banned_visitor_does_not_lock_out_others_behind_the_same_proxy() {
         });
     }
 
-    // Without a proxy, visitors cannot hide behind a header
+    // Without a proxy, the header counts for nothing. And nobody is banned for the address
+    // of this machine, since a proxy that the node was not told about may stand behind it
     let node = run(&[]);
     runtime.block_on(async {
         let bad = ("X-Real-IP", "203.0.113.7");
         assert!(!visit(&node.p2p, bad, b"garbage").await);
-        assert!(connect_async(node.p2p.as_str()).await.is_err());
+        assert!(visit(&node.p2p, bad, b"").await || connect_async(node.p2p.as_str()).await.is_ok());
     });
 }
 
