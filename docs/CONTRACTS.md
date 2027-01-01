@@ -72,7 +72,7 @@ await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'tota
 | Fees | `eth_gasPrice`, `eth_maxPriorityFeePerGas`, `eth_feeHistory`, `eth_estimateGas` |
 | State | `eth_getBalance`, `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt`, `eth_call` |
 | Blocks | `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getBlockTransactionCountBy…` |
-| Transactions | `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getTransactionByBlock…AndIndex` |
+| Transactions | `eth_getTransactionByHash`, `eth_getTransactionReceipt`, `eth_getTransactionByBlock…AndIndex`. Ethereum has no word for stake, so these show it as a payment of 0 KISI from an account to itself. `kisi_getBlock` tells what it was |
 | Events | `eth_getLogs`, at most 10,000 blocks per request, filters, and `eth_subscribe` over WebSocket |
 | Trying out | `eth_simulateV1`, `eth_createAccessList`, `debug_traceTransaction`, `debug_traceCall`, `debug_traceBlockBy…` |
 | Others | `web3_sha3`, `txpool_status`, `eth_getTransactionBySenderAndNonce` |

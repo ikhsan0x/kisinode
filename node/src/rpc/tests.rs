@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::{
     filters::Filters,
     methods,
-    views::{address, bytes},
+    views::{self, address, bytes},
 };
 use crate::{Node, SharedNode, Store};
 
@@ -736,7 +736,8 @@ fn every_kind_of_transaction_is_described() {
     );
 
     let targets = vec![(me, kisi("5"))];
-    let shown = add(&other, Action::Stake(StakeAction::Delegate { targets }));
+    let delegate = Action::Stake(StakeAction::Delegate { targets });
+    let shown = add(&other, delegate.clone());
     assert_eq!(
         (&shown["kind"], &shown["to"]),
         (&json!("delegate"), &address(me))
@@ -773,6 +774,22 @@ fn every_kind_of_transaction_is_described() {
     assert_eq!(
         (&shown["kind"], &shown["sponsor"]),
         (&json!("sponsored"), &address(me))
+    );
+
+    // Tools of Ethereum would count this as a payment to the validator
+    let body = TransactionBody {
+        chain_id: 5_494,
+        nonce: 0,
+        sender: friend,
+        gas_limit: 21_000,
+        max_fee_per_gas: Amount::ZERO,
+        max_tip_per_gas: Amount::ZERO,
+        action: delegate,
+    };
+    let seen = views::transaction(&body, None);
+    assert_eq!(
+        (&seen["to"], &seen["value"]),
+        (&address(friend), &json!("0x0"))
     );
 
     let keys = OneTimeKeys::new([1; 32], friend.as_bytes(), 0);

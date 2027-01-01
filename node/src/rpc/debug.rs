@@ -15,7 +15,7 @@ use super::{
     INVALID_PARAMS, LIMIT_EXCEEDED, RpcError, SERVER_ERROR,
     methods::{Reply, call_error, sandbox},
     params::Params,
-    views::{address, bytes, quantity},
+    views::{address, bytes, paid, quantity},
 };
 use crate::{Node, Store};
 
@@ -169,7 +169,7 @@ impl Root<'_> {
                     "type": "CALL",
                     "from": address(self.sender),
                     "to": to.map(address),
-                    "value": quantity(self.action.value().units()),
+                    "value": quantity(paid(self.action).units()),
                     "input": "0x",
                     "output": bytes(output),
                 });

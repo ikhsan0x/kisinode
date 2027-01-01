@@ -441,7 +441,7 @@ pub fn transaction(body: &TransactionBody, place: Option<(&Header, usize)>) -> V
         "transactionIndex": place.map(|(_, position)| quantity(position as u64)),
         "from": address(body.sender),
         "to": recipient(body),
-        "value": units(body.action.value()),
+        "value": units(paid(&body.action)),
         "input": bytes(input),
         "nonce": quantity(body.nonce),
         "chainId": quantity(body.chain_id),
@@ -459,11 +459,22 @@ pub fn transaction(body: &TransactionBody, place: Option<(&Header, usize)>) -> V
     })
 }
 
+/// What the recipient gets. Stake is locked and still belongs to the sender. Tools would
+/// take it for a payment to the validator, since they know nothing about stake.
+pub fn paid(action: &Action) -> Amount {
+    match action {
+        Action::Stake(_) => Amount::ZERO,
+        _ => action.value(),
+    }
+}
+
 /// Tools take a transaction without one for a new contract.
 fn recipient(body: &TransactionBody) -> Option<Value> {
     match &body.action {
         Action::Call { to, .. } => Some(address(*to)),
         Action::Create { .. } => None,
+        // See `paid`
+        Action::Stake(_) => Some(address(body.sender)),
         // Concern the sender, or somebody Ethereum has no word for
         _ => Some(address(receiver(body).unwrap_or(body.sender))),
     }
