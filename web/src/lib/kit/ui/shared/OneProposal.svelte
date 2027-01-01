@@ -97,7 +97,7 @@
 		agree: text.proposal.agree,
 		agreePay: agreesAndPays,
 		pay: paysNow,
-		takeBack: text.proposal.takeBack,
+		takeBack: hasAgreed ? text.proposal.takeBack : text.proposal.takeBackSign,
 		cancel: text.proposal.cancel,
 		sendSign: text.proposal.sendSign
 	});
@@ -263,15 +263,16 @@
 					{#if isLast && payment && !lacking}<Note>{fill(text.proposal.agreePayNote, shown)}</Note>{/if}
 					{#if proposal.by}<Note icon="help">{fill(text.proposal.ask, nameOf(proposal.by))}</Note>{/if}
 				{/if}
-				{#if isOwner && hasAgreed && isOpen}
+				{#if isOwner && isOpen}
 					<Section rows>
+						<!-- A signature that somebody else has does not show on the chain -->
 						<Row
 							icon="erase"
-							label={text.proposal.takeBack}
-							note={text.proposal.takeBackText}
+							label={hasAgreed ? text.proposal.takeBack : text.proposal.takeBackSign}
+							note={hasAgreed ? text.proposal.takeBackText : text.proposal.takeBackSignText}
 							onclick={() => (act = 'takeBack')}
 						/>
-						{#if proposal.by === app.address}
+						{#if hasAgreed && proposal.by === app.address}
 							<Row
 								icon="close"
 								label={text.proposal.cancel}
@@ -313,7 +314,7 @@
 		}}
 	>
 		{#if act === 'takeBack'}
-			<p class="muted">{text.proposal.takeBackText}</p>
+			<p class="muted">{hasAgreed ? text.proposal.takeBackText : text.proposal.takeBackSignText}</p>
 		{:else if act === 'cancel'}
 			<p class="muted">{text.proposal.cancelText}</p>
 		{:else}
