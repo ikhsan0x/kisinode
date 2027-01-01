@@ -89,6 +89,11 @@ describe('a request', () => {
 			hash: hashMessage('Hello')
 		});
 		expect(await read(SITE, 'signMessage', { from, message: '0x0001ff' })).toMatchObject({ text: '0x0001ff' });
+		// What looks like a text on the screen, and is hashed as something else
+		const both = { raw: '0x1234', toString: 'Hello' };
+		for (const message of [both, { raw: '0x1234' }, ['Hello'], 5, null, undefined]) {
+			expect(await codeOf(read(SITE, 'signMessage', { from, message }))).toBe(-32602);
+		}
 	});
 
 	test('to sign data for another chain is refused', async () => {
