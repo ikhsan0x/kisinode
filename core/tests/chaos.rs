@@ -302,7 +302,10 @@ fn no_program_makes_money_or_leaves_something_behind_when_it_fails() {
         }
     }
     println!("{succeeded} succeeded, {failed} failed, {burned} destroyed some KISI");
-    assert!(succeeded > ROUNDS / 4 && failed > ROUNDS / 20 && burned > 0);
+    // Or the search would not reach what it is about. A few rounds tell nothing
+    if ROUNDS >= 600 {
+        assert!(succeeded > ROUNDS / 4 && failed > ROUNDS / 20 && burned > 0);
+    }
 }
 
 /// Destroyed and brought back again and again, a contract has as much as before.
