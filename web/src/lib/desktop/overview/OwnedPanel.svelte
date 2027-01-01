@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createTokenPath } from '#lib/kit/paths.ts';
 	/** Everything the user has, and where it is. */
 	import { app } from '#lib/app.svelte.ts';
 	import { formatAmount, fromUnits, toUnits } from '#lib/format.ts';
@@ -86,7 +87,7 @@
 			</a>
 		{/if}
 		{#if status?.contracts}
-			<a class="button quiet fit" href={here('/contracts/token')}>
+			<a class="button quiet fit" href={here(createTokenPath())}>
 				<Icon name="plus" size={18} />{text.createToken}
 			</a>
 		{/if}

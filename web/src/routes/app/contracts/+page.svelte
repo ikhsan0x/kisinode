@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createTokenPath } from '#lib/kit/paths.ts';
 	import { goto } from '$app/navigation';
 	import { app } from '#lib/app.svelte.ts';
 	import { ownContracts } from '#lib/contracts.ts';
@@ -35,7 +36,7 @@
 			icon="coin"
 			label={t().contracts.newToken}
 			note={t().contracts.newTokenNote}
-			href={here('/contracts/token')}
+			href={here(createTokenPath())}
 		/>
 		<Row
 			icon="code"

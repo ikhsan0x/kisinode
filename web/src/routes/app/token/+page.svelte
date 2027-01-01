@@ -3,6 +3,8 @@
 	import { app } from '#lib/app.svelte.ts';
 	import { formatAmount, fromUnits, shortAddress } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { tokenOrMade } from '#lib/kit/held.ts';
+	import TokenOwner from '#lib/kit/ui/TokenOwner.svelte';
 	import { latest } from '#lib/latest.svelte.ts';
 	import { here } from '#lib/view.ts';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
@@ -13,8 +15,8 @@
 	import TokenTransfer from '#lib/ui/TokenTransfer.svelte';
 
 	const address = $derived(page.url.searchParams.get('a') ?? '');
-	const tokens = latest(() => app.call('tokens'), { timed: false });
-	const token = $derived(tokens.value?.find((token) => token.address === address));
+	const found = latest(() => tokenOrMade(address), { timed: false });
+	const token = $derived(found.value);
 </script>
 
 <Page title={token?.name ?? t().token.title} back={here('')}>
@@ -28,6 +30,7 @@
 			<CopyButton text={address} label={shortAddress(address)} />
 		</section>
 		<TokenTransfer {token} />
+		<TokenOwner {token} />
 		<Group>
 			<Row
 				icon="code"
@@ -36,7 +39,7 @@
 			/>
 		</Group>
 		<Note>{t().token.note}</Note>
-	{:else if tokens.value}
+	{:else if found.value === null}
 		<p class="muted">{t().token.none}</p>
 	{/if}
 </Page>

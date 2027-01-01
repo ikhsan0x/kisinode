@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createTokenPath } from '#lib/kit/paths.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import type { IconName } from '#lib/ui/icons.ts';
 	import Icon from '#lib/ui/Icon.svelte';
@@ -29,7 +30,7 @@
 <div class="flow">
 	<Panel flex="1 1 260px">
 		{@render start('coin', t().contracts.newToken, text.about1)}
-		<a class="button fit" href={here('/contracts/token')}>{text.token}</a>
+		<a class="button fit" href={here(createTokenPath())}>{text.token}</a>
 	</Panel>
 	<Panel flex="1 1 260px">
 		{@render start('code', t().contracts.deploy, text.about2)}

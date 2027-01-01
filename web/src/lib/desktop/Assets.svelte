@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createTokenPath } from '#lib/kit/paths.ts';
 	/** What the wallet holds: KISI and tokens. */
 	import { app } from '#lib/app.svelte.ts';
 	import { formatAmount, fromUnits } from '#lib/format.ts';
@@ -18,7 +19,7 @@
 	const shown = (amount: string) => (settings.stored.hideBalance ? '••••••' : formatAmount(amount));
 </script>
 
-{#snippet aside()}<a class="link" href={here('/contracts/token')}>{t().contracts.newToken}</a>{/snippet}
+{#snippet aside()}<a class="link" href={here(createTokenPath())}>{t().contracts.newToken}</a>{/snippet}
 
 <Panel title={text.title} {aside}>
 	<div class="scroller">

@@ -1,8 +1,10 @@
 <script lang="ts">
-	import { pick } from '#lib/desktop/texts/index.ts';
-	import * as common from '#lib/kit/texts/common.ts';
-	import Page from '#lib/ui/Page.svelte';
-	import { here } from '#lib/view.ts';
+	import { page } from '$app/state';
+	import UniqueOne from '#lib/kit/ui/UniqueOne.svelte';
+
+	const params = $derived(page.url.searchParams);
+	const address = $derived(params.get('a') ?? '');
+	const number = $derived(params.get('id') ?? '');
 </script>
 
-<Page title={pick(common).menu.tokens} back={here('')}><p></p></Page>
+{#key `${address} ${number}`}<UniqueOne {address} {number} />{/key}

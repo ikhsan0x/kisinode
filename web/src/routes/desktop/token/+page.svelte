@@ -7,6 +7,8 @@
 	import * as texts from '#lib/desktop/texts/wallet.ts';
 	import { formatAmount, fromUnits } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
+	import { tokenOrMade } from '#lib/kit/held.ts';
+	import TokenOwner from '#lib/kit/ui/TokenOwner.svelte';
 	import { latest } from '#lib/latest.svelte.ts';
 	import AddressLink from '#lib/ui/AddressLink.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
@@ -17,8 +19,8 @@
 
 	const text = $derived(pick(texts).token);
 	const address = $derived(page.url.searchParams.get('a') ?? '');
-	const tokens = latest(() => app.call('tokens'), { timed: false });
-	const token = $derived(tokens.value?.find((token) => token.address === address));
+	const found = latest(() => tokenOrMade(address), { timed: false });
+	const token = $derived(found.value);
 </script>
 
 <Page title={token?.name ?? t().token.title} back={here('/send')} wide>
@@ -41,12 +43,20 @@
 				<Note>{t().token.note}</Note>
 			</Panel>
 		</div>
-	{:else if tokens.value}
+		<div class="owner"><TokenOwner {token} /></div>
+	{:else if found.value === null}
 		<p class="muted">{t().token.none}</p>
 	{/if}
 </Page>
 
 <style>
+	.owner {
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+		max-width: 720px;
+	}
+
 	.columns {
 		--columns: minmax(0, 1.4fr) minmax(300px, 1fr);
 		align-items: start;

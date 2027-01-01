@@ -171,3 +171,35 @@ export async function ownCreations(kind: 'token' | 'collection'): Promise<string
 	);
 	return found.flat();
 }
+
+export interface MadeToken {
+	/** May make more, or `null` if nobody ever can. */
+	owner: string | null;
+	/** Whether this wallet has made it with the factory. */
+	mine: boolean;
+	supply: bigint;
+	cap: bigint;
+}
+
+/** What whoever has made a token with the factory, or may make more of it, can see and do.
+ * `null` for everybody else, and for other tokens. */
+export async function madeToken(address: string): Promise<MadeToken | null> {
+	if (!app.kit) return null;
+	const creator = await read<string>(app.kit.tokens, ABIS.KisiFactory, 'creatorOf', [await hexOf(address)]);
+	if (/^0x0{40}$/.test(creator)) return null;
+	const ask = <T>(name: string) => read<T>(address, ABIS.KisiToken, name);
+	const [owner, supply, cap] = await Promise.all([ask<string>('owner'), ask<bigint>('totalSupply'), ask<bigint>('cap')]);
+	const mine = creator.toLowerCase() === (await hexOf(app.address)).toLowerCase();
+	const may = /^0x0{40}$/.test(owner) ? null : await written(owner);
+	return mine || may === app.address ? { owner: may, mine, supply, cap } : null;
+}
+
+export const isNoLimit = (cap: bigint) => cap === MAX_UNITS;
+
+export const mintMoreCall = async (token: string, to: string, units: bigint): Promise<Call> => ({
+	to: token,
+	input: encode(ABIS.KisiToken, 'mint', [await hexOf(to), units])
+});
+
+/** Nobody can make more afterwards. */
+export const closeCall = (token: string): Call => ({ to: token, input: encode(ABIS.KisiToken, 'renounceOwnership') });

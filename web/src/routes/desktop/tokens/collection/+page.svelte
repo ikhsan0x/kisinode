@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { pick } from '#lib/desktop/texts/index.ts';
-	import * as common from '#lib/kit/texts/common.ts';
-	import Page from '#lib/ui/Page.svelte';
-	import { here } from '#lib/view.ts';
+	import { page } from '$app/state';
+	import CollectionView from '#lib/kit/ui/CollectionView.svelte';
+
+	const address = $derived(page.url.searchParams.get('a') ?? '');
 </script>
 
-<Page title={pick(common).menu.tokens} back={here('')}><p></p></Page>
+{#key address}<CollectionView {address} />{/key}

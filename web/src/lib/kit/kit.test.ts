@@ -9,6 +9,9 @@ import { ABIS, events, forgetEvents, read } from './contracts';
 import * as proofs from './proofs';
 import * as shared from './shared';
 import * as tokens from './tokens';
+import { readAmount, readCount } from './amount';
+import { batchesOf, canOpen, linkProblem, splitList } from './list';
+import { canHold, MOST_SHOWN, ownedTokens, tokensIn } from './unique';
 
 const kit = { tokens: hexAddress('a'), wallets: hexAddress('b'), proofs: hexAddress('c') };
 const ALL = 2n ** 256n - 1n;
@@ -332,5 +335,155 @@ describe('a proof', () => {
 		expect(decode(ABIS.KisiProofs, issue).args).toEqual([topic, [hexAddress('2'), hexAddress('3')], [secret, secret], 99]);
 		expect(proofs.issueCalls([{ content: secret }], 'Lulus', 0, false)).toHaveLength(1);
 		expect(decode(ABIS.KisiProofs, proofs.revokeCall('Lulus', undefined, secret)).args).toEqual([topic, NOBODY, secret]);
+	});
+});
+
+describe('what people type into the forms of tokens', () => {
+	test('is an amount, with or without groups of thousands', () => {
+		freshSettings({ decimal: '.' });
+		expect(readAmount('1,000,000')).toBe('1000000');
+		expect(readAmount(' 1,234.5 ')).toBe('1234.5');
+		// Never a thousand times more than meant
+		for (const text of ['1,5', '1,00,000', '10.000,5', 'x', '', '-1']) expect(readAmount(text)).toBeNull();
+		freshSettings({ decimal: ',' });
+		expect(readAmount('1.000.000')).toBe('1000000');
+		expect(readAmount('1,5')).toBe('1.5');
+		expect(readAmount('1.5')).toBeNull();
+		expect(readCount('35')).toBe(35n);
+		expect(readCount('1,5')).toBeNull();
+	});
+
+	test('is a list with one token per line', () => {
+		expect(splitList('Dewi Lestari, ipfs://a/1,2.pdf\n\n  budi.kisi\thttps://x/2\nSari;\nKas')).toEqual([
+			{ number: 1, typed: 'Dewi Lestari', uri: 'ipfs://a/1,2.pdf' },
+			{ number: 3, typed: 'budi.kisi', uri: 'https://x/2' },
+			{ number: 4, typed: 'Sari', uri: '' },
+			{ number: 5, typed: 'Kas', uri: '' }
+		]);
+	});
+
+	test('is a link that fits into a transaction with others', () => {
+		expect(linkProblem('a'.repeat(tokens.LONGEST_LINK))).toBeNull();
+		expect(linkProblem('a'.repeat(tokens.LONGEST_LINK + 1))).toBe('long');
+		expect(linkProblem('é'.repeat(51))).toBe('long');
+		expect(linkProblem('ipfs://a/ 3.pdf')).toBe('space');
+	});
+
+	test('is split into transactions of at most twenty', () => {
+		const people = Array.from({ length: 41 }, (_, i) => i);
+		const batches = batchesOf(people);
+		expect(batches.map((batch) => batch.length)).toEqual([20, 20, 1]);
+		expect(batches.flat()).toEqual(people);
+		expect(batchesOf(people.slice(0, 20))).toHaveLength(1);
+		expect(batchesOf([])).toEqual([]);
+	});
+
+	test('never makes a link of a stranger that runs in this page', () => {
+		for (const uri of ['https://x/1', 'http://x', 'ipfs://bafy/1']) expect(canOpen(uri)).toBe(true);
+		for (const uri of ['javascript:alert(1)', 'JavaScript:alert(1)', ' javascript:alert(1)', 'data:text/html,x', 'vbscript:x', 'x/1']) {
+			expect(canOpen(uri)).toBe(false);
+		}
+	});
+});
+
+describe('unique tokens', () => {
+	const collection = hexAddress('d');
+	const fake = hexAddress('e');
+	const me = hexAddress('1');
+	const ONE = { [collection]: ABIS.KisiCollection, [fake]: ABIS.KisiCollection, [kit.tokens]: ABIS.KisiFactory };
+
+	/** A factory that has made `collection`, whose tokens belong to `owners`. */
+	function node(owners: Record<string, string>, quoted = true) {
+		fakeNode({
+			account: () => ({ codeBytes: 10 }),
+			quote: () => ({ answer: { success: quoted } }),
+			read: (to: string, data: Hex) => {
+				const abi = ONE[to.replace('kisi', '0x')];
+				const { functionName, args } = decodeFunctionData({ abi, data });
+				const owner = owners[String(args?.[0])];
+				const answers: Record<string, unknown> = {
+					creatorOf: String(args?.[0]).toLowerCase() === collection ? hexAddress('2') : NOBODY,
+					name: 'Tickets',
+					ownerOf: owner,
+					tokenURI: `ipfs://x/${args?.[0]}`
+				};
+				if (functionName === 'ownerOf' && !owner) return { success: false, output: '' };
+				const output = encodeFunctionResult({ abi, functionName, result: answers[functionName] } as never).slice(2);
+				return { success: true, output };
+			}
+		});
+	}
+
+	/** What a server claims was sent to this wallet. */
+	const claims = (...all: [string, bigint][]) =>
+		spyOn(rpc, 'ask').mockImplementation((async (method: string) => {
+			if (method === 'eth_blockNumber') return '0x5';
+			const topics = (id: bigint) =>
+				encodeEventTopics({ abi: ABIS.KisiCollection, eventName: 'Transfer', args: { from: NOBODY, to: me, tokenId: id } } as never);
+			// The second one is like the payment of a token, and has no number
+			return [
+				...all.map(([address, id]) => ({ address, topics: topics(id) })),
+				{ address: collection, topics: topics(1n).slice(0, 3) }
+			];
+		}) as never);
+
+	test('are those that this wallet still owns, of the factory only, the newest first', async () => {
+		node({ '1': me, '2': hexAddress('3'), '3': me });
+		claims([collection, 1n], [collection, 2n], [fake, 1n], [collection, 3n], [collection, 1n], [collection, 9n]);
+		const { tokens: owned, more } = await ownedTokens();
+		expect(owned.map(({ id }) => id)).toEqual([1n, 3n]);
+		expect(owned[0]).toMatchObject({ collection: address('d'), name: 'Tickets', creator: address('2') });
+		expect(more).toBe(false);
+	});
+
+	test('are not all listed if somebody has sent very many', async () => {
+		const ids = Array.from({ length: MOST_SHOWN + 1 }, (_, i) => BigInt(i + 1));
+		node(Object.fromEntries(ids.map((id) => [String(id), me])));
+		claims(...ids.map((id): [string, bigint] => [collection, id]));
+		const { tokens: owned, more } = await ownedTokens();
+		expect(owned).toHaveLength(MOST_SHOWN);
+		expect(owned[0].id).toBe(BigInt(MOST_SHOWN + 1));
+		expect(more).toBe(true);
+	});
+
+	test('of a collection are read from the newest one down, without destroyed ones', async () => {
+		node({ '5': me, '3': hexAddress('3') });
+		expect(await tokensIn(address('d'), 5n, 2)).toEqual([{ id: 5n, owner: address('1'), uri: 'ipfs://x/5' }]);
+		expect((await tokensIn(address('d'), 5n, 10)).map(({ id }) => id)).toEqual([5n, 3n]);
+		expect(await tokensIn(address('d'), 0n, 4)).toEqual([]);
+	});
+
+	test('do not get lost in a contract that cannot hold them', async () => {
+		node({}, false);
+		expect(await canHold(address('d'), { address: address('4'), hex: hexAddress('4') })).toBe(false);
+		node({}, true);
+		expect(await canHold(address('d'), { address: address('4'), hex: hexAddress('4') })).toBe(true);
+	});
+});
+
+describe('a token of the factory', () => {
+	const token = hexAddress('d');
+	const me = hexAddress('1');
+
+	function node(creator: string, owner: string) {
+		fakeNode({
+			read: (to: string, data: Hex) => {
+				const abi = to.replace('kisi', '0x') === kit.tokens ? ABIS.KisiFactory : ABIS.KisiToken;
+				const { functionName } = decodeFunctionData({ abi, data });
+				const result = { creatorOf: creator, owner, totalSupply: 10n, cap: 100n }[functionName as 'cap'];
+				return { success: true, output: encodeFunctionResult({ abi, functionName, result } as never).slice(2) };
+			}
+		});
+	}
+
+	test('tells its maker and who may make more what they can do, and nobody else', async () => {
+		node(me, NOBODY);
+		expect(await tokens.madeToken(token)).toEqual({ owner: null, mine: true, supply: 10n, cap: 100n });
+		node(hexAddress('2'), me);
+		expect(await tokens.madeToken(token)).toMatchObject({ owner: address('1'), mine: false });
+		node(hexAddress('2'), hexAddress('3'));
+		expect(await tokens.madeToken(token)).toBeNull();
+		node(NOBODY, me);
+		expect(await tokens.madeToken(token)).toBeNull();
 	});
 });

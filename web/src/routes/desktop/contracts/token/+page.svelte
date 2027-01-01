@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { app } from '#lib/app.svelte.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import ContractTabs from '#lib/desktop/contracts/ContractTabs.svelte';
 	import Facts from '#lib/desktop/Facts.svelte';
@@ -10,8 +12,14 @@
 	import Note from '#lib/ui/Note.svelte';
 	import Page from '#lib/ui/Page.svelte';
 	import TokenForm from '#lib/ui/TokenForm.svelte';
+	import { here } from '#lib/view.ts';
 
 	const text = $derived(pick(texts));
+
+	// With contracts for tokens, there is a better page
+	$effect(() => {
+		if (app.kit) void goto(here('/tokens'), { replaceState: true });
+	});
 </script>
 
 <Page title={text.title} wide>

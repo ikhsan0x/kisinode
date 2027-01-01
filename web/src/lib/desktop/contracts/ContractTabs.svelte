@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createTokenPath } from '#lib/kit/paths.ts';
 	import type { Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import { here } from '#lib/view.ts';
@@ -20,7 +21,7 @@
 	tabs={[
 		{ href: use, label: text.use },
 		{ href: here('/contracts/deploy'), label: text.deploy },
-		{ href: here('/contracts/token'), label: text.token }
+		{ href: here(createTokenPath()), label: text.token }
 	]}
 	{aside}
 />
