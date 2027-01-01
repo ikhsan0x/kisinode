@@ -469,7 +469,7 @@ async function checkContracts(browser, site) {
 	};
 
 	await page.getByRole('link', { name: 'More' }).click();
-	await page.getByRole('link', { name: /^Contracts/ }).click();
+	await page.getByRole('link', { name: /^Smart contracts/ }).click();
 	await fani.picture('contracts');
 	await page.getByRole('link', { name: 'Create a token' }).click();
 	await page.getByLabel('Name of the token').fill('Kopi Susu');

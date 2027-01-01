@@ -624,6 +624,18 @@ Both websites, from the upgrade with `"services": true` on ([KIP-10](../kips/kip
 - **Payments by scheduled calls** have no transaction. The node in the browser keeps them like own transactions, and the history links to the block.
 - **Scheduled calls and random numbers** are tabs of `/desktop/developer`.
 
+### Tokens, shared wallets and proofs
+
+Pages for the contracts of KIP-16 to 18, approved as a clickable design on January 1, 2027. The logic is in `web/src/lib/kit`, the pages are in `web/src/lib/kit/ui`, and `/app` and `/desktop` show the same ones.
+
+- Phones reach them over **More** on the first page, computers over the menu. Smart contracts are one tap further away than before, because more people need the others.
+- What decides about money comes from the own node. Lists of old things come from the public RPC and are only hints: a shared wallet counts if the factory has made it, and the calls of a proposal count if the contract has their hash. Without them, nobody can agree.
+- Rules of a shared wallet that could cost all money, 1 of 3 and 3 of 3, need a tick below a red warning. 2 of 3 is chosen at first.
+- The last one needed agrees and pays with one transaction. If the wallet does not understand a proposal, that is not offered, and agreeing needs a tick.
+- Pictures of unique tokens are never loaded by themselves, because their website would see who looks. The wallet draws hexagons from the address and the number.
+- The secret of a proof is only in its link, after `#`, which no server sees.
+- A network without these contracts has no `kit` in its `network.json`, and the pages say so.
+
 ### Opening animation (3 seconds)
 
 | Time (seconds) | What happens |
