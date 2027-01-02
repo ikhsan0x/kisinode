@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { app } from '#lib/app.svelte.ts';
 	import { formatUntil } from '#lib/format.ts';
+	import { canHide } from '#lib/hidden.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
 	import type { Call, Key, SessionOffer } from '#lib/node/types.ts';
 	import { payPrivately } from '#lib/requests.ts';
-	import { RpcError, rpc } from '#lib/rpc.ts';
+	import { RpcError } from '#lib/rpc.ts';
 	import HideSwitch from './HideSwitch.svelte';
 	import Unlock from './Unlock.svelte';
 
@@ -28,9 +29,6 @@
 	let failure = $state('');
 	/** Whether only validators may see it before it is in a block. */
 	let hidden = $state(false);
-	/** A new contract needs the node of this browser. A validator sends transactions by
-	 * itself, which would get the same number. */
-	const canHide = $derived(!!rpc.url && calls.every(({ to }) => to) && !app.status?.validator);
 
 	async function unlock(key: Key) {
 		failure = (await check?.()) ?? '';
@@ -65,7 +63,7 @@
 	}
 </script>
 
-{#if canHide}<HideSwitch bind:on={hidden} />{/if}
+{#if canHide(calls, app.status?.validator)}<HideSwitch bind:on={hidden} />{/if}
 {#if failure}<p class="error" role="alert">{failure}</p>{/if}
 {#if session && !hidden}
 	<div class="stack" data-testid="session">

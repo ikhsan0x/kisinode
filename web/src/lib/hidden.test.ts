@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { address, fakeNode, freshSettings } from '../../scripts/fake-node';
 import { app } from './app.svelte';
-import { HiddenError, isOver, isWaiting, sendHidden } from './hidden';
+import { HiddenError, canHide, isOver, isWaiting, sendHidden } from './hidden';
+import type { ValidatorStatus } from './node/types';
 import { RpcError, rpc } from './rpc';
 import { settings } from './settings.svelte';
 
@@ -30,6 +31,20 @@ describe('a private transaction', () => {
 		const [tx] = settings.stored.hidden;
 		expect(tx).toMatchObject({ id, sender: me });
 		expect(tx.until).toBeGreaterThan(now() + 290);
+	});
+
+	test('is offered unless a validator runs in this browser', () => {
+		const calls = [{ to: address('2'), value: '1' }];
+		const validator = (state: ValidatorStatus['state']) => ({ state }) as ValidatorStatus;
+		rpc.url = undefined;
+		expect(canHide(calls, null)).toBe(false);
+		rpc.url = 'https://rpc.example';
+		expect(canHide(calls, null)).toBe(true);
+		// Registered once, or running on a server
+		expect(canHide(calls, validator('off'))).toBe(true);
+		expect(canHide(calls, validator('votes'))).toBe(false);
+		expect(canHide(calls, validator('waits'))).toBe(false);
+		expect(canHide([...calls, { input: '0x00' }], null)).toBe(false);
 	});
 
 	test('never leaves for a node that would tell everybody', async () => {

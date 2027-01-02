@@ -2,8 +2,10 @@
  * block. The node of this browser would tell everybody, so they go through the public RPC,
  * and this keeps track of them. */
 import type { Hex } from 'viem';
+import type { Call, ValidatorStatus } from './node/types';
 import { rpc } from './rpc';
 import { settings, type HiddenTransaction } from './settings.svelte';
+import { isRunning } from './validator';
 
 /** After its time, a validator may still decide on a block that it has started, and no two
  * clocks agree exactly. In seconds. */
@@ -13,6 +15,11 @@ const KEPT = 7 * 86_400;
 
 /** Fails with one of the codes in `errors` of the texts. */
 export class HiddenError extends Error {}
+
+/** Whether these calls can be private. A new contract needs the node of this browser. And while
+ * that one is a validator, it sends transactions by itself, which would get the same number. */
+export const canHide = (calls: Call[], validator: ValidatorStatus | null | undefined): boolean =>
+	!!rpc.url && calls.every(({ to }) => to) && !isRunning(validator);
 
 /** Hands a signed transaction to the validators. Never shows it to anybody else instead. */
 export async function sendHidden(transaction: string, sender: string): Promise<string> {
