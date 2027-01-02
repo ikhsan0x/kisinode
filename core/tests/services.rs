@@ -2766,3 +2766,7 @@ fn nothing_is_lost_at_the_upgrade() {
     );
     chain.ok(USER, KISI_NAMES, kisi_units("100"), register);
 }
+
+/// The game of docs/BOX.md, which needs the same network.
+#[path = "parts/box.rs"]
+mod kisi_box;

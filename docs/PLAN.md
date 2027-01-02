@@ -372,6 +372,11 @@ Decided for step 8 (December 25, 2026):
 - Other websites reach the wallet through a window of its own ([KIP-7](../kips/kip-7.md)), with the library in `sdk/`
 - Two websites at one address: `/app` for phones, `/desktop` for computers. They share the wallet and the node
 
+Decided for games (January 2, 2027):
+
+- Games have their own website, `games.kevincode.space`, with the code in the repository `ikhsan0x/kisinode-games`. A mistake there cannot touch the wallet, and they use the library like every other website
+- The first one is [Kisi Box](BOX.md): fixed chances that nobody can change, and about 96% go back to the players
+
 To be decided before the wallet is released to the public: the final domain (section 15).
 
 ## 12. Rules for the work

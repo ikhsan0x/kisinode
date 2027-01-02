@@ -130,6 +130,8 @@ await session.wait(hash);
 | [`KisiVrfConsumer`](../contracts/src/KisiVrfConsumer.sol) | If a validator could gain from the number: prizes, rare items | The number comes by itself, at least two validators have to show a secret first, and each request is paid for |
 | [`KisiRandom`](../contracts/src/KisiRandom.sol) | For games in which validators are not the opponents | Costs only gas, but somebody has to send a second transaction |
 
+A complete game with a bank, limits and tests is [KisiBox](BOX.md).
+
 `block.prevrandao` is neither: whoever sends a transaction can look at it, and undo everything if they do not like it.
 
 ### On request

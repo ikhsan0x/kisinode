@@ -11,6 +11,7 @@ import { keccak256 } from 'viem';
 const root = import.meta.dir;
 const names = [
 	'Chaos',
+	'KisiBox',
 	'KisiNames',
 	'KisiScheduler',
 	'KisiVrf',
