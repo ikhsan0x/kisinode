@@ -1971,7 +1971,12 @@ async function checkNames(browser, site) {
 	const many = async (amount) => {
 		await go(mira, 'send');
 		return async (asset) => {
-			if (asset) await mira.page.getByLabel('What to send').selectOption({ label: asset });
+			if (asset) {
+				const select = mira.page.getByLabel('What to send');
+				// Its address follows, because anybody can take the same name
+				const value = await select.locator('option', { hasText: asset }).getAttribute('value');
+				await select.selectOption(value);
+			}
 			await mira.button('Paste a list').click();
 			await dialogOf(mira).getByLabel('List').fill(hex.map((to) => `${to}, ${amount}`).join('\n'));
 			await mira.button('Use this list').click();
@@ -1993,7 +1998,7 @@ async function checkNames(browser, site) {
 	await mira.button('Review').click();
 	await sign(mira, 'Deploy now');
 	await done(mira);
-	await (await many('2'))('KOPI · Kopi');
+	await (await many('2'))(/^KOPI · Kopi · kisi\w{4}…\w{4}$/);
 	const history = await mira.page.locator('main').innerText();
 	assert.ok(history.includes('Paid to'), history);
 	const token = await mira.page.evaluate(
