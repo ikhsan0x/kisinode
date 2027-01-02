@@ -640,9 +640,13 @@ async function checkSnapshot(browser) {
 			await page.routeWebSocket(
 				({ href }) => href.startsWith(url),
 				async (socket) => {
-					await (await checkpoint).finished();
-					await new Promise((resolve) => setTimeout(resolve, 200));
-					socket.connectToServer();
+					try {
+						await (await checkpoint).finished();
+						await new Promise((resolve) => setTimeout(resolve, 200));
+						socket.connectToServer();
+					} catch {
+						// The page was closed meanwhile, and must not hide what the test has to say
+					}
 				}
 			);
 		};

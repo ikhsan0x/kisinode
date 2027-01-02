@@ -13,7 +13,7 @@ const TIMEOUT_MS = 5_000;
 const KEEP_MS = 10 * 60_000;
 
 /** And how long if there was none, so that not every visitor makes it ask again. */
-const RETRY_MS = 15_000;
+const RETRY_MS = 5_000;
 
 /** The last answer, as long as this copy of the Worker lives. */
 let known: { found?: Found; until: number } | undefined;
