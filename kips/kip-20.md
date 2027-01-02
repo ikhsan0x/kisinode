@@ -2,7 +2,7 @@
 kip: 20
 title: Stricter rules for stake, random numbers and names
 kind: Chain
-status: Draft
+status: Review
 created: 2027-01-01
 requires: 4, 10, 11, 14
 ---
@@ -75,7 +75,7 @@ The code at the address of [KIP-14](kip-14.md) is replaced. Its storage stays.
 - **Tools:** `kisi_getRules` has `revised`, and the delegations of `kisi_getStaker` have `waiting`, which is the part that earns nothing yet.
 - **Delegations:** nothing changes for stake that is there already. New stake starts to earn up to an hour later.
 - **Validators that replace the key of their account** lose their place for good, because the address of a validator belongs to its first key. Whoever wants to go on needs a new wallet. A wallet that offers to replace a key has to say that. The one of Kisinode does not offer it.
-- **Nodes** need the new program before the slot of the upgrade, validators at least 24 hours before.
+- **Nodes** need the new program before the slot of the upgrade.
 
 ## Security
 
