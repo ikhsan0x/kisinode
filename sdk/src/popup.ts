@@ -3,6 +3,9 @@ import { BLOCKED, ProviderError, REJECTED } from './types';
 
 const SIZE = { width: 420, height: 720 };
 
+/** How often the window has to be found closed before it counts as a refusal. */
+const LAST_LOOK = 4;
+
 /** Has to be called from a click, or the browser does not open the window. So it opens at
  * once, even if `params` take a moment longer. */
 export function askWallet<T>(
@@ -44,9 +47,11 @@ export function askWallet<T>(
 			}
 		};
 		addEventListener('message', hear);
-		// Nobody tells when a window is closed
+		// Nobody tells when a window is closed. The wallet closes its own right after the answer,
+		// which can arrive later than that on a busy computer
+		let looks = 0;
 		const timer = setInterval(() => {
-			if (!popup.closed) return;
+			if (!popup.closed || ++looks < LAST_LOOK) return;
 			end();
 			reject(new ProviderError(REJECTED, 'the user has closed the wallet'));
 		}, 400);
