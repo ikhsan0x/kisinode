@@ -37,6 +37,7 @@ struct Shared {
     /// See [`SharedNode::one_at_a_time`].
     slow: Mutex<()>,
     peers: AtomicUsize,
+    private_peers: AtomicUsize,
     syncing: AtomicBool,
     /// Height of the newest block, and how many transactions wait.
     changes: watch::Sender<(u64, usize)>,
@@ -48,6 +49,7 @@ impl SharedNode {
             node: Mutex::new(node),
             slow: Mutex::new(()),
             peers: AtomicUsize::new(0),
+            private_peers: AtomicUsize::new(0),
             syncing: AtomicBool::new(false),
             changes: watch::Sender::default(),
         }))
@@ -80,6 +82,11 @@ impl SharedNode {
         self.0.peers.load(Ordering::Relaxed)
     }
 
+    /// How many of them get private transactions from this node.
+    pub fn private_peers(&self) -> usize {
+        self.0.private_peers.load(Ordering::Relaxed)
+    }
+
     /// Whether other nodes have blocks that this one lacks.
     pub fn is_syncing(&self) -> bool {
         self.0.syncing.load(Ordering::SeqCst)
@@ -100,8 +107,10 @@ impl SharedNode {
         });
     }
 
-    pub(crate) fn set_network(&self, peers: usize, syncing: bool) {
+    pub(crate) fn set_network(&self, peers: usize, private_peers: usize, syncing: bool) {
         self.0.peers.store(peers, Ordering::Relaxed);
+        let private = &self.0.private_peers;
+        private.store(private_peers, Ordering::Relaxed);
         self.0.syncing.store(syncing, Ordering::SeqCst);
     }
 }

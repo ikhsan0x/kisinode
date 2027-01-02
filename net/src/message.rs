@@ -80,6 +80,11 @@ pub enum Message {
         number: u32,
         entries: Option<Vec<Entry>>,
     },
+
+    /// Transactions that only validators may see before they are in a block, and the Unix
+    /// time at which each one is dropped. Nobody passes them on. Only sent to nodes that
+    /// speak version 6, see [`Hello::node`], and never to one that has called.
+    Private(Vec<(Transaction, u64)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]

@@ -20,6 +20,8 @@ The address is only for KISI on this test network. Other coins sent to it are lo
 
 A transfer is usually recorded within 2 to 10 seconds. **It cannot be undone**, by nobody. The network fee is shown before you send.
 
+**Send privately:** while a transfer waits, everybody can see it. Switch this on before **Send now**, and only our server and the validators see it before it is in a block. Afterwards it is public like every other one. If no block takes it within 5 minutes, it is dropped and nothing is paid. Until then, you cannot send anything else.
+
 If your node is still catching up, wait until it has finished. If it is not connected to other nodes yet, the transfer waits until it is. You can close the tab: the transfer goes on the next time you open Kisinode.
 
 ## See what has happened

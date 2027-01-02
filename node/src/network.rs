@@ -103,7 +103,7 @@ struct Hub {
 /// Also makes validators vote, and a validator that is alone produce blocks. So
 /// this is needed even without any connections.
 pub async fn run(node: SharedNode, config: Config) -> Result<()> {
-    node.set_network(0, !config.peers.is_empty());
+    node.set_network(0, 0, !config.peers.is_empty());
     let (events, receiver) = mpsc::channel(256);
     let hub = Hub {
         events,
@@ -214,7 +214,11 @@ fn decide(
         drop(guard);
 
         waiting_for_peers &= engine.peer_count() == 0 && started.elapsed() < STARTUP_GRACE;
-        node.set_network(engine.peer_count(), behind || waiting_for_peers);
+        node.set_network(
+            engine.peer_count(),
+            engine.private_peers(),
+            behind || waiting_for_peers,
+        );
         let mut answers = 0;
         for action in output {
             match action {

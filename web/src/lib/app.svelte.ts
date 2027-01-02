@@ -2,6 +2,7 @@
 import { isNoise, nameIn } from './activity';
 import { loadCheckpoint, loadConfig, type KitAddresses, type NetworkConfig } from './config';
 import { movedBy, nameOf } from './format';
+import { isWaiting } from './hidden';
 import { t } from './i18n/index.svelte';
 import { kisiscan } from './kisiscan.svelte';
 import { Links, type LinkInfo } from './net/links';
@@ -31,6 +32,16 @@ export type Phase =
 	| 'crashed';
 
 const LOCK = 'kisinode';
+
+/** What gives a transaction a number, see `App.checkHidden`. */
+const SENDING: ReadonlySet<NodeMethod> = new Set<NodeMethod>([
+	'send',
+	'sendInSession',
+	'openSession',
+	'closeSession',
+	'stake',
+	'startValidator'
+]);
 
 interface Waiting {
 	resolve(result: unknown): void;
@@ -190,7 +201,29 @@ class App {
 	}
 
 	/** Asks the worker. Fails with an error whose message is a code. */
-	call<M extends NodeMethod>(
+	async call<M extends NodeMethod>(
+		method: M,
+		...args: Parameters<NodeApi[M]>
+	): Promise<ReturnType<NodeApi[M]>> {
+		if (SENDING.has(method)) await this.checkHidden();
+		return this.ask(method, ...args);
+	}
+
+	/** Fails while a private transaction of this wallet waits. The next one would get the
+	 * same number. */
+	async checkHidden(): Promise<void> {
+		const isIncluded = async (id: string) => {
+			try {
+				return (await this.ask('transaction', id))?.height != null;
+			} catch {
+				// The window for websites has no node
+				return !!(await rpc.ask('eth_getTransactionReceipt', `0x${id}`).catch(() => null));
+			}
+		};
+		if (await isWaiting(this.address, isIncluded)) throw new Error('private_waiting');
+	}
+
+	private ask<M extends NodeMethod>(
 		method: M,
 		...args: Parameters<NodeApi[M]>
 	): Promise<ReturnType<NodeApi[M]>> {

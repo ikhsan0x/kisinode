@@ -151,6 +151,14 @@ export const id = {
 		tokenFails: (name: string) => `Pembayaran ke ${name} tidak berhasil. Hapus dari daftar.`,
 		notEnoughToken: (symbol: string) => `${symbol} Anda tidak cukup.`
 	},
+	hidden: {
+		title: 'Kirim privat',
+		off: 'Semua orang bisa melihat transaksi ini selama menunggu.',
+		on: 'Hanya server kami dan validator yang melihatnya sebelum masuk blok, jadi orang lain tidak bisa menyalipnya. Setelah itu transaksinya terbuka seperti yang lain. Kalau dalam 5 menit tidak masuk blok, transaksi ini dibuang.',
+		waiting: (minutes: number) =>
+			`Hanya server kami dan validator yang mengetahui transaksi ini. Transaksinya muncul di sini begitu masuk blok, paling lambat ${minutes} menit lagi. Kalau tidak, transaksi ini dibuang dan tidak ada yang dibayar.`,
+		over: 'Transaksi privat ini tidak masuk blok tepat waktu, jadi dibuang. Tidak ada yang dibayar.'
+	},
 	contracts: {
 		verified: 'KisiScan sudah memverifikasi kode kontrak ini, jadi inilah fungsi aslinya.',
 		title: 'Smart contract',
@@ -905,6 +913,8 @@ export const id = {
 		session_not_allowed: 'Sesi tidak mengizinkan ini.',
 		too_many_sessions: 'Sudah ada 4 sesi. Akhiri salah satu dulu.',
 		busy: 'Ada transaksi lain yang lebih dulu. Coba lagi.',
+		private_waiting: 'Transaksi privat Anda masih menunggu blok. Coba lagi setelah selesai, paling lambat 6 menit lagi.',
+		no_private: 'Server sedang tidak menerima transaksi privat. Tidak ada yang dikirim.',
 		wrong_password: 'Password salah.',
 		passkey_canceled: 'Passkey dibatalkan atau tidak ditemukan. Coba lagi.',
 		passkey_unsupported: 'Penyimpan passkey ini belum mendukung wallet. Coba penyimpan lain, atau pakai 24 kata.',

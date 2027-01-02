@@ -20,6 +20,12 @@ export class ProviderError extends Error {
 	}
 }
 
+/** How a transaction is sent. */
+export interface Sending {
+	/** Only validators see it before it is in a block. The user can still change this. */
+	private?: boolean;
+}
+
 /** The user has said no, or closed the window. */
 export const REJECTED = 4001;
 /** This site is not connected to the wallet. */

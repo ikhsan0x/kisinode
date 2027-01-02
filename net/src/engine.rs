@@ -16,7 +16,9 @@ const VERSION: u16 = 3;
 const OFFERS_VOTES: u8 = 4;
 /// The version with [`Message::GetSnapshot`].
 const HAS_SNAPSHOTS: u8 = 5;
-const NEWEST: [u8; 4] = [b'k', b'v', b'0', HAS_SNAPSHOTS];
+/// The version with [`Message::Private`].
+const KEEPS_PRIVATE: u8 = 6;
+const NEWEST: [u8; 4] = [b'k', b'v', b'0', KEEPS_PRIVATE];
 
 /// Most blocks per request while catching up. Every node keeps the certificates
 /// of the heights that this divides, so a request always ends at one of them.
@@ -54,6 +56,9 @@ const TRANSACTION_TIMEOUT_MS: u64 = 5_000;
 const MAX_OFFERS: usize = 4;
 /// The same for a proposal or vote, which is needed soon.
 const VOTE_TIMEOUT_MS: u64 = 1_000;
+/// Validators do not confirm private transactions, and can forget them or not accept them
+/// yet. So they get them again after this, until they are in a block.
+const REPEAT_PRIVATE_MS: u64 = 15_000;
 /// How long a peer may take for a block it claims to have. A 100 KB block needs
 /// up to 5 seconds on a very bad connection, see docs/PHASE-0B.md.
 const ANSWER_TIMEOUT_MS: u64 = 10_000;
@@ -160,6 +165,15 @@ pub trait Chain {
     /// Ids of transactions that started waiting since the last call.
     fn take_new_transactions(&mut self) -> Vec<Hash>;
     fn submit(&mut self, tx: Transaction) -> anyhow::Result<TransactionVerdict>;
+
+    /// A transaction that waits for a block and that nobody may hear of.
+    fn hidden(&self, id: &Hash) -> Option<&Transaction>;
+    /// Private transactions that were given to this node, and when each one is dropped.
+    /// Earlier ones of a sender come before later ones.
+    fn own_private(&self) -> Vec<(Hash, u64)>;
+    /// Takes up a private transaction that another node has sent.
+    fn submit_private(&mut self, tx: Transaction, until: u64)
+    -> anyhow::Result<TransactionVerdict>;
 }
 
 /// Something that a node needs to start from a snapshot.
@@ -320,6 +334,9 @@ struct Peer {
     latency: Option<u64>,
     bad_transactions: u32,
     bad_since: u64,
+    /// Whether it may get private transactions, and when it got each one last.
+    private: bool,
+    told: BTreeMap<Hash, u64>,
 }
 
 impl Peer {
@@ -419,7 +436,10 @@ impl<T: Announcement> Assembly<T> {
             next_at: now + ASK_ANOTHER_AFTER_MS,
             pause: ASK_ANOTHER_AFTER_MS,
             id: header.id(),
-            transactions: ids.iter().map(|id| chain.waiting(id).cloned()).collect(),
+            transactions: ids
+                .iter()
+                .map(|id| chain.waiting(id).or_else(|| chain.hidden(id)).cloned())
+                .collect(),
             everything: false,
             announced,
         }
@@ -576,6 +596,12 @@ impl Engine {
         nodes.collect::<BTreeSet<_>>().len()
     }
 
+    /// How many peers this node gives private transactions to: only those that it has called
+    /// itself, since anybody can call it and pretend to be a validator.
+    pub fn private_peers(&self) -> usize {
+        self.peers.values().filter(|peer| peer.private).count()
+    }
+
     /// Milliseconds that a message to each peer and its answer take together.
     /// Leaves out peers that were not measured yet.
     pub fn latencies(&self) -> impl Iterator<Item = (PeerId, u64)> {
@@ -651,6 +677,8 @@ impl Engine {
             latency: None,
             bad_transactions: 0,
             bad_since: now,
+            private: false,
+            told: BTreeMap::new(),
         };
         self.turns += 1;
         self.peers.insert(id, peer);
@@ -986,10 +1014,23 @@ impl Engine {
                         TransactionVerdict::Invalid => self.peer(id).bad_transactions += 1,
                     }
                 }
-                if self.peer(id).bad_transactions > MAX_BAD_TRANSACTIONS {
-                    return Err(misbehaved("too many invalid transactions"));
-                }
+                self.check_bad(id)?;
             }
+            Message::Private(transactions) => {
+                for (tx, until) in transactions {
+                    if chain.submit_private(tx, until)? == TransactionVerdict::Invalid {
+                        self.peer(id).bad_transactions += 1;
+                    }
+                }
+                self.check_bad(id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_bad(&mut self, id: PeerId) -> Result<(), Failure> {
+        if self.peer(id).bad_transactions > MAX_BAD_TRANSACTIONS {
+            return Err(misbehaved("too many invalid transactions"));
         }
         Ok(())
     }
@@ -1072,6 +1113,7 @@ impl Engine {
         peer.snapshots = speaks(HAS_SNAPSHOTS);
         peer.node = Some(hello.node);
         peer.votes = hello.votes;
+        peer.private = outgoing && hello.votes && speaks(KEEPS_PRIVATE);
         (peer.height, peer.claim) = (height, claim);
         peer.first_block = hello.first_block;
         Ok(())
@@ -1714,7 +1756,39 @@ impl Engine {
                 remember(&mut peer.known, news);
             }
         }
+        self.send_private(chain, now);
         Ok(())
+    }
+
+    /// Brings private transactions to the validators, again and again until they are gone.
+    fn send_private(&mut self, chain: &impl Chain, now: u64) {
+        let own = chain.own_private();
+        for (id, peer) in self.peers.iter_mut().filter(|(_, peer)| peer.private) {
+            peer.told
+                .retain(|tx, _| own.iter().any(|(own, _)| own == tx));
+            let (mut some, mut bytes) = (Vec::new(), 0);
+            for (hash, until) in &own {
+                let last = peer.told.get(hash);
+                if last.is_some_and(|last| now < last + REPEAT_PRIVATE_MS) {
+                    continue;
+                }
+                let Some(tx) = chain.hidden(hash) else {
+                    continue;
+                };
+                peer.told.insert(*hash, now);
+                let len = tx.encode().len();
+                if bytes + len > MAX_ANSWER_BYTES && !some.is_empty() {
+                    let full = Message::Private(std::mem::take(&mut some));
+                    self.output.push(Output::Send(*id, full));
+                    bytes = 0;
+                }
+                bytes += len;
+                some.push((tx.clone(), *until));
+            }
+            if !some.is_empty() {
+                self.output.push(Output::Send(*id, Message::Private(some)));
+            }
+        }
     }
 
     /// Whether this node has asked the peer for exactly this. Does not wait for it anymore

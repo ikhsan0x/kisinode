@@ -60,6 +60,23 @@ await wallet.sendCalls({ account, calls: [
 ] });
 ```
 
+## Private transactions
+
+While a transaction waits, everybody can see it, and somebody could send one that comes first. With `private: true`, only the server and the validators see it before it is in a block. The user sees this choice, and can change it.
+
+```js
+await provider.request({
+	method: 'eth_sendTransaction',
+	params: [{ from, to: '0x…', data: '0x…', private: true }]
+});
+```
+
+- viem and ethers drop fields that they do not know, so use `request` of the provider.
+- If no block takes it within 5 minutes, it is dropped. So wait for the receipt, and give up after 6 minutes.
+- If the server cannot keep it private, the request fails and nothing is sent.
+- Sessions always send in public.
+- It protects from other users, and not from the validators. An exchange still needs a limit for the price. See [KIP-21](../kips/kip-21.md).
+
 ## Signing in
 
 ```ts

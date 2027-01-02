@@ -154,6 +154,14 @@ export const en: Messages = {
 		tokenFails: (name) => `The payment to ${name} does not work. Remove it from the list.`,
 		notEnoughToken: (symbol) => `You do not have enough ${symbol}.`
 	},
+	hidden: {
+		title: 'Send privately',
+		off: 'Everybody can see this transaction while it waits.',
+		on: 'Only our server and the validators see it before it is in a block, so nobody else can jump ahead of it. Afterwards it is public like every other one. If no block takes it within 5 minutes, it is dropped.',
+		waiting: (minutes) =>
+			`Only our server and the validators know this transaction. It appears here as soon as it is in a block, in ${plural(minutes, 'minute')} at the latest. Otherwise it is dropped, and nothing is paid.`,
+		over: 'No block has taken this private transaction in time, so it was dropped. Nothing was paid.'
+	},
 	contracts: {
 		title: 'Smart contracts',
 		verified: 'KisiScan has verified the source code of this contract, so these are its real functions.',
@@ -908,6 +916,8 @@ export const en: Messages = {
 		session_not_allowed: 'The session does not allow this.',
 		too_many_sessions: 'There are 4 sessions already. End one of them first.',
 		busy: 'Another transaction came first. Try again.',
+		private_waiting: 'A private transaction of yours is still waiting for a block. Try again once it is through, in 6 minutes at the latest.',
+		no_private: 'The server does not take private transactions right now. Nothing was sent.',
 		wrong_password: 'Wrong password.',
 		passkey_canceled: 'The passkey was canceled or not found. Try again.',
 		passkey_unsupported: 'Whatever keeps this passkey does not support wallets yet. Try another place for it, or use 24 words.',

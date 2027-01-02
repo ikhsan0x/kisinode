@@ -1049,3 +1049,123 @@ fn logs_without_content_count_too() {
     assert!(len < 11_000_000, "the answer has {len} bytes");
     assert_eq!(ask("0x4").unwrap_err().code, super::LIMIT_EXCEEDED);
 }
+
+/// What a wallet signs for these tests, as it is sent.
+fn signed(nonce: u64, fee: u64) -> (Transaction, Value) {
+    let account = account();
+    let body = TransactionBody {
+        chain_id: 5_494,
+        nonce,
+        sender: account.address(),
+        gas_limit: 8_000_000,
+        max_fee_per_gas: Amount::from_units(fee.into()),
+        max_tip_per_gas: Amount::ZERO,
+        action: Action::Call {
+            to: Address::from_bytes([5; 20]),
+            value: Amount::ONE_KISI,
+            input: Vec::new(),
+        },
+    };
+    let tx = account.sign(body, nonce == 0, &[0; 32]);
+    let encoded = json!(bytes(&tx.encode()));
+    (tx, encoded)
+}
+
+/// Everything that anybody can ask says the same with and without it.
+#[test]
+fn nobody_hears_of_a_private_transaction() {
+    let shared = SharedNode::new(node());
+    let filters = Filters::default();
+    let filters = filters.of(LOCAL);
+    let ask = |method: &str, params: Value| methods::call(&shared, &filters, method, &params);
+    let filter = ask("eth_newPendingTransactionFilter", json!([])).unwrap();
+    let sender = json!(address(account().address()));
+    let (tx, encoded) = signed(0, 100_000_000_000);
+    let id = json!(bytes(&tx.body.id()));
+    let call = json!({ "from": sender, "to": sender });
+    let questions = [
+        ("txpool_status", json!([])),
+        ("eth_getTransactionByHash", json!([id])),
+        ("eth_getTransactionReceipt", json!([id])),
+        ("eth_getTransactionBySenderAndNonce", json!([sender, "0x0"])),
+        ("eth_getTransactionCount", json!([sender, "pending"])),
+        ("kisi_prepareTransaction", json!([call])),
+        ("eth_estimateGas", json!([call])),
+        ("eth_getFilterChanges", json!([filter])),
+    ];
+    let answers = || {
+        let all = questions.iter().map(|(method, params)| {
+            let answer = ask(method, params.clone());
+            answer.unwrap_or_else(|error| panic!("{method}: {}", error.message))
+        });
+        all.collect::<Vec<_>>()
+    };
+    let before = answers();
+    let changes = *shared.changes().borrow();
+    let wish = json!([encoded, { "private": true }]);
+    assert_eq!(ask("kisi_sendTransaction", wish.clone()).unwrap(), id);
+    assert_eq!(answers(), before);
+    assert_eq!(*shared.changes().borrow(), changes);
+    // Only whoever knows its hash can ask how long it waits
+    let waiting = ask("kisi_getPrivateTransaction", json!([id])).unwrap();
+    assert_eq!(waiting["hash"], id);
+    let other = json!([bytes(&[7; 32])]);
+    let unknown = ask("kisi_getPrivateTransaction", other).unwrap();
+    assert_eq!(unknown, Value::Null);
+
+    // The block shows it to everybody
+    shared.lock().tick(1, true).unwrap();
+    let found = ask("eth_getTransactionByHash", json!([id])).unwrap();
+    assert_eq!(found["blockNumber"], "0x1");
+    let waiting = ask("kisi_getPrivateTransaction", json!([id])).unwrap();
+    assert_eq!(waiting, Value::Null);
+}
+
+/// The only thing worse than an error would be to send it to everybody.
+#[test]
+fn a_private_transaction_that_cannot_be_private_is_not_sent_at_all() {
+    let filters = Filters::default();
+    let filters = filters.of(LOCAL);
+    let (_, encoded) = signed(0, 100_000_000_000);
+    let refused = |shared: &SharedNode, params: Value| {
+        let answer = methods::call(shared, &filters, "kisi_sendTransaction", &params);
+        let error = answer.expect_err("must be refused");
+        assert!(shared.lock().waiting_ids().is_empty());
+        assert_eq!(shared.lock().waiting(), 0);
+        error.message
+    };
+    // A misspelled wish, or one of a later version
+    let shared = SharedNode::new(node());
+    for wish in [
+        json!({ "Private": true }),
+        json!({ "private": "true" }),
+        json!({ "private": true, "blocks": 3 }),
+        json!(true),
+    ] {
+        let message = refused(&shared, json!([encoded, wish]));
+        assert!(message.contains("argument 1"), "{message}");
+    }
+    let (_, cheap) = signed(0, 1);
+    refused(&shared, json!([cheap, { "private": true }]));
+    shared.set_network(5, 5, true);
+    let message = refused(&shared, json!([encoded, { "private": true }]));
+    assert!(message.contains("Nothing was sent"), "{message}");
+
+    // A node that only follows, without anybody to give it to
+    let spec = node().spec().clone();
+    let shared = SharedNode::new(Node::with_store(spec, Store::in_memory().unwrap()).unwrap());
+    shared.set_network(5, 0, false);
+    let message = refused(&shared, json!([encoded, { "private": true }]));
+    assert!(message.contains("Nothing was sent"), "{message}");
+    shared.set_network(5, 1, false);
+    let wish = json!([encoded, { "private": true }]);
+    methods::call(&shared, &filters, "kisi_sendTransaction", &wish).unwrap();
+    assert_eq!(shared.lock().waiting(), 0);
+
+    // Without the wish, everything is as before
+    for wish in [json!([encoded, { "private": false }]), json!([encoded])] {
+        let shared = SharedNode::new(node());
+        methods::call(&shared, &filters, "kisi_sendTransaction", &wish).unwrap();
+        assert_eq!(shared.lock().waiting(), 1);
+    }
+}

@@ -3,6 +3,8 @@
 import { hashMessage, hexToString, isHex, type Hex } from 'viem';
 import { app } from './app.svelte';
 import { fromUnits, visible } from './format';
+import { HiddenError, sendHidden } from './hidden';
+import { compareFee } from './node/fee';
 import type { Call, Key, Permissions, Prepared, Wish } from './node/types';
 import { RpcError, rpc } from './rpc';
 import { Refused, readTargets } from './sessionTargets';
@@ -27,7 +29,8 @@ export class RequestError extends Error {
 
 export type Asked =
 	| { kind: 'connect' }
-	| { kind: 'send'; calls: Call[] }
+	/** `hidden` tells whether only validators may see it before it is in a block. */
+	| { kind: 'send'; calls: Call[]; hidden: boolean }
 	| { kind: 'message'; text: string; hash: Hex }
 	/** Only what is signed. `fields` are shown as they are. */
 	| { kind: 'typed'; type: string; domain: Record<string, unknown>; contract?: string; fields: string; hash: Hex }
@@ -70,7 +73,7 @@ export async function read(origin: string, method: string, params: any): Promise
 					// In one spelling, since the names of functions are looked up by it
 					input: data === undefined ? '0x' : isHex(data, { strict: true }) ? (data.toLowerCase() as Hex) : fail()
 				}));
-				return { kind: 'send', calls: await Promise.all(calls) };
+				return { kind: 'send', calls: await Promise.all(calls), hidden: params.private === true };
 			}
 			case 'signMessage': {
 				// Anything else could look like one text and be hashed as another
@@ -178,10 +181,41 @@ export async function carryOut(asked: Asked, origin: string, key: Key, prepared?
 	if (asked.kind === 'open' && prepared.nonce !== asked.number) {
 		throw new RequestError(TRY_AGAIN, 'another transaction came first, ask again');
 	}
+	try {
+		await app.checkHidden();
+	} catch {
+		throw new RequestError(TRY_AGAIN, 'a private transaction of this account is still waiting');
+	}
 	const transaction = await app.call('signWish', key, prepared, wish);
 	if (asked.kind === 'open') {
 		await app.call('noteSession', asked.number, new URL(origin).host, asked.permissions.expires);
 	}
+	if (asked.kind === 'send' && asked.hidden) return sendPrivately(transaction);
 	const hash = await rpc.ask<Hex>('kisi_sendTransaction', transaction);
 	return asked.kind === 'open' ? { hash, number: asked.number } : hash;
+}
+
+/** What the network takes if its price stays the same. The highest price leaves room for twice
+ * the base fee, and the tip comes on top of both. See `suggested_fee` in chain/src/transfer.rs. */
+function likelyFee({ gas, maxFeePerGas, maxPriorityFeePerGas }: Prepared): string {
+	return fromUnits((BigInt(gas) * (BigInt(maxFeePerGas) + BigInt(maxPriorityFeePerGas))) / 2n);
+}
+
+async function sendPrivately(transaction: string): Promise<Hex> {
+	try {
+		return `0x${await sendHidden(transaction, app.address)}`;
+	} catch (error) {
+		if (!(error instanceof HiddenError)) throw error;
+		throw new RequestError(UNSUPPORTED, 'the node does not take private transactions. Nothing was sent');
+	}
+}
+
+/** Signs these calls and only shows them to the validators. `shown` is the fee that the user
+ * has seen. Resolves to the id of the transaction. */
+export async function payPrivately(key: Key, calls: Call[], shown: string): Promise<string> {
+	await app.checkHidden();
+	const wish: Wish = { calls: calls.map((call) => ({ ...call, input: call.input ?? '0x' })) };
+	const prepared = await prepare(wish);
+	compareFee(likelyFee(prepared), shown);
+	return sendHidden(await app.call('signWish', key, prepared, wish), app.address);
 }

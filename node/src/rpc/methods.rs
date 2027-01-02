@@ -5,8 +5,8 @@ use std::{
 
 use anyhow::Context;
 use kisi_chain::{
-    Checkpoint, Fee, Pending, Storage, SubmitError, explorer::signers, revert_reason,
-    suggested_fee, transaction_len,
+    Checkpoint, Fee, MAX_PRIVATE_SECONDS, Pending, Storage, SubmitError, explorer::signers,
+    revert_reason, suggested_fee, transaction_len,
 };
 use kisi_core::{
     Address, Amount, Genesis, Transaction,
@@ -29,7 +29,7 @@ use super::{
     simulate::simulate,
     views::{self, bytes, quantity},
 };
-use crate::{Node, SharedNode, Store};
+use crate::{Node, SharedNode, Store, unix_time};
 
 /// Blocks that one request for logs can cover.
 const MAX_LOG_RANGE: u64 = 10_000;
@@ -87,7 +87,7 @@ pub fn call(shared: &SharedNode, filters: &OwnFilters<'_>, method: &str, params:
     }
     let mut node = shared.lock();
     if method == "kisi_sendTransaction" {
-        let sent = send(&mut node, &params);
+        let sent = send(shared, &mut node, syncing, &params);
         shared.announce(&node);
         return sent;
     }
@@ -132,7 +132,7 @@ fn apart(shared: &SharedNode, method: &str, params: &Params<'_>) -> Reply {
     // the waiting transactions, which a view does not have
     let pending = match method {
         "eth_estimateGas" | "kisi_prepareTransaction" => {
-            guarded(|| Ok(Some(node.pending(params.action(0)?.0)?)))?
+            guarded(|| Ok(Some(node.public_pending(params.action(0)?.0)?)))?
         }
         _ => None,
     };
@@ -212,7 +212,7 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
         "eth_getTransactionCount" => {
             let address = params.address(0)?;
             if params.0[1] == "pending" {
-                return Ok(quantity(node.pending(address)?.next_nonce));
+                return Ok(quantity(node.public_pending(address)?.next_nonce));
             }
             let header = params.state(node, 1)?;
             let account = Ledger::at(&header, node.store()).account(address)?;
@@ -236,6 +236,15 @@ fn read(node: &Node, syncing: bool, method: &str, params: &Params<'_>) -> Reply 
             // Nobody may skip a number, so none waits for an earlier one
             "queued": "0x0",
         })),
+        // Also tells wallets that this node knows private transactions. Older ones ignore
+        // the wish and show the transaction to everybody
+        "kisi_getPrivateTransaction" => {
+            let id = params.hash(0)?;
+            let until = node.private_until(&id);
+            Ok(until
+                .map(|until| json!({ "hash": bytes(&id), "expires": quantity(until) }))
+                .into())
+        }
         "kisi_getValidators" => {
             let stakes = node.stakes()?;
             Ok(stakes.map(|stakes| views::stakes(&stakes, node)).into())
@@ -389,12 +398,35 @@ fn refuse_ethereum() -> RpcError {
     )
 }
 
-fn send(node: &mut Node, params: &Params<'_>) -> Reply {
+fn send(shared: &SharedNode, node: &mut Node, syncing: bool, params: &Params<'_>) -> Reply {
+    let is_private = match &params.0[1] {
+        Value::Null => false,
+        // Whoever misspells this must not find out from the public
+        Value::Object(wishes) if wishes.keys().all(|key| key == "private") => {
+            let wish = wishes.get("private").unwrap_or(&Value::Bool(false));
+            wish.as_bool()
+                .ok_or_else(|| params.wrong(1, "{ private: true }"))?
+        }
+        _ => return Err(params.wrong(1, "{ private: true }")),
+    };
+    // Never sends it to everybody instead. That is for the sender to decide
+    if is_private && (syncing || !node.is_validator() && shared.private_peers() == 0) {
+        let message = "this node cannot reach a validator for private transactions right now. \
+                       Nothing was sent";
+        return Err(RpcError::new(SERVER_ERROR, message));
+    }
     let encoded = parse_bytes(&params.0[0]).ok_or_else(|| params.wrong(0, "a transaction"))?;
     let tx = Transaction::decode(&encoded)
         .map_err(InvalidTransaction::from)
         .map_err(SubmitError::from);
-    match tx.and_then(|tx| node.submit(tx)) {
+    let sent = tx.and_then(|tx| {
+        if !is_private {
+            return node.submit(tx);
+        }
+        let until = unix_time().as_secs() + MAX_PRIVATE_SECONDS;
+        node.submit_private(tx, until, true)
+    });
+    match sent {
         Ok(id) => Ok(bytes(&id)),
         Err(SubmitError::Storage(error)) => Err(error.into()),
         Err(error) => Err(RpcError::new(SERVER_ERROR, error.to_string())),

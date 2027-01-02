@@ -413,7 +413,9 @@ async function startNode(name, peers) {
 		process.kill(-child.pid);
 	};
 	const http = (port) => `http://127.0.0.1:${port}`;
-	return { api: http(api), rpc: http(rpc), url: `ws://127.0.0.1:${p2p}`, stop };
+	/** With `SIGSTOP`, its connections stay open, but it says and does nothing. */
+	const signal = (name) => process.kill(-child.pid, name);
+	return { api: http(api), rpc: http(rpc), url: `ws://127.0.0.1:${p2p}`, stop, signal };
 }
 
 /** The server knows about new rules, and the browser does not. */
@@ -1475,6 +1477,104 @@ async function checkSessions(browser, site) {
 }
 
 /** A website of somebody else, which uses the library and never sees a key. */
+/** Payments that only the validator may see (kips/kip-21.md). The wallet talks to a server,
+ * which has another neighbor. */
+async function checkHidden(browser, site) {
+	cli('init', 'hidden', '--wallet', 'v0.kisi', '--slot-seconds', '2');
+	writeFileSync(join(dir, 'hidden.kisi'), readFileSync(join(dir, 'v0.kisi')));
+	const genesis = JSON.parse(readFileSync(join(dir, 'hidden/genesis.json'), 'utf8'));
+	const upgrades = [{ slot: 1, contracts: true, extended: true }];
+	writeFileSync(join(dir, 'hidden/upgrades.json'), JSON.stringify(upgrades));
+	for (const name of ['server', 'neighbor']) {
+		cli('wallet', 'create', `${name}.kisi`);
+		mkdirSync(join(dir, name));
+		for (const file of ['genesis.json', 'upgrades.json']) {
+			writeFileSync(join(dir, name, file), readFileSync(join(dir, 'hidden', file)));
+		}
+	}
+	const validator = await startNode('hidden', []);
+	const server = await startNode('server', [validator.url]);
+	const neighbor = await startNode('neighbor', [validator.url, server.url]);
+	const outside = 'https://rpc.kevincode.space';
+	const network = { genesis, upgrades, nodes: [server.url], iceServers: [], rpc: outside };
+	const hana = await Person.open(browser, site, 'Hana', network);
+	const { page } = hana;
+	const methods = [];
+	await page.context().route(`${outside}/**`, async (route) => {
+		if (route.request().method() !== 'POST') return route.continue();
+		const body = route.request().postData();
+		methods.push(JSON.parse(body).method);
+		const answer = await fetch(server.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+		await route.fulfill({ json: await answer.json(), headers: { 'access-control-allow-origin': '*' } });
+	});
+	await hana.createWallet();
+	cli('wallet', 'send', 'v0.kisi', hana.address, '20', '--node', validator.api);
+	await hana.balance('20');
+	const other = /kisi\w{33}/.exec(cli('wallet', 'show', 'neighbor.kisi', '--node', neighbor.api))[0];
+	const ask = async (node, method, ...params) => {
+		const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+		const headers = { 'content-type': 'application/json' };
+		return (await (await fetch(node.rpc, { method: 'POST', headers, body })).json()).result;
+	};
+	const dialog = page.getByRole('dialog');
+	const review = async (amount) => {
+		await hana.open(`send?to=${other}`);
+		await page.getByLabel('Amount').fill(amount);
+		await hana.button('Review').click();
+		await dialog.getByLabel('Password').fill(PASSWORD);
+	};
+	const hide = () => dialog.getByRole('switch', { name: 'Send privately' }).click();
+
+	validator.signal('SIGSTOP');
+	await review('3');
+	await dialog.getByText('Everybody can see this transaction while it waits.').waitFor();
+	await hide();
+	await dialog.getByText('Only our server and the validators see it').waitFor();
+	await hana.picture('hidden-review');
+	await hana.button('Send now').click();
+	await page.getByText('Only our server and the validators know').waitFor();
+	await hana.picture('hidden-waiting');
+	const id = `0x${new URL(page.url()).searchParams.get('id')}`;
+	assert.ok(await ask(server, 'kisi_getPrivateTransaction', id));
+	await page.waitForTimeout(3_000);
+	for (const node of [server, neighbor]) {
+		assert.equal((await ask(node, 'txpool_status')).pending, '0x0');
+		assert.equal(await ask(node, 'eth_getTransactionByHash', id), null);
+	}
+	assert.equal(await ask(neighbor, 'kisi_getPrivateTransaction', id), null);
+	// The next one would get the same number, whether it is private or not
+	for (const isPrivate of [false, true]) {
+		await review('1');
+		if (isPrivate) await hide();
+		await hana.button('Send now').click();
+		await dialog.getByText('A private transaction of yours is still waiting').waitFor();
+	}
+	await hana.open(`transaction?id=${id.slice(2)}`);
+	await page.getByText('Only our server and the validators know').waitFor();
+	validator.signal('SIGCONT');
+	await page.locator('[data-included=true]').waitFor();
+	assert.equal(BigInt((await ask(neighbor, 'eth_getTransactionByHash', id)).value), 3n * 10n ** 18n);
+	await review('1');
+	await hana.button('Send now').click();
+	await hana.included();
+
+	// Without a validator, nothing is sent at all. Least of all to everybody
+	validator.stop();
+	await page.waitForTimeout(1_000);
+	const sent = methods.filter((method) => method === 'kisi_sendTransaction').length;
+	await review('2');
+	await hide();
+	await hana.button('Send now').click();
+	await dialog.getByText('Nothing was sent').waitFor();
+	assert.equal(methods.filter((method) => method === 'kisi_sendTransaction').length, sent + 1);
+	assert.equal((await ask(server, 'txpool_status')).pending, '0x0');
+	assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('kisinode-settings')).hidden.length), 1);
+	await page.context().close();
+	server.stop();
+	neighbor.stop();
+	log('private payments are only seen by validators');
+}
+
 async function checkConnect(browser, site) {
 	cli('init', 'dapp', '--wallet', 'v0.kisi', '--slot-seconds', '2');
 	const genesis = JSON.parse(readFileSync(join(dir, 'dapp/genesis.json'), 'utf8'));
@@ -2155,6 +2255,7 @@ async function main() {
 		if (process.argv[4] === 'connect') return await checkConnect(browser, site);
 		if (process.argv[4] === 'desktop') return await checkDesktop(browser, site);
 		if (process.argv[4] === 'names') return await checkNames(browser, site);
+		if (process.argv[4] === 'hidden') return await checkHidden(browser, site);
 		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
 		if (process.argv[4] === 'snapshot') return await checkSnapshot(browser);
 		const ani = await Person.open(browser, site, 'Ani', withServer);
@@ -2253,6 +2354,7 @@ async function main() {
 		await checkConnect(browser, site);
 		await checkDesktop(browser, site);
 		await checkNames(browser, site);
+		await checkHidden(browser, site);
 
 		await checkLanding(browser, site);
 		log('the landing page explains itself in both languages');

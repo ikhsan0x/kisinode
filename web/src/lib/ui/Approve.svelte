@@ -3,6 +3,9 @@
 	import { formatUntil } from '#lib/format.ts';
 	import { explain, t } from '#lib/i18n/index.svelte.ts';
 	import type { Call, Key, SessionOffer } from '#lib/node/types.ts';
+	import { payPrivately } from '#lib/requests.ts';
+	import { RpcError, rpc } from '#lib/rpc.ts';
+	import HideSwitch from './HideSwitch.svelte';
 	import Unlock from './Unlock.svelte';
 
 	interface Props {
@@ -23,10 +26,25 @@
 
 	let busy = $state(false);
 	let failure = $state('');
+	/** Whether only validators may see it before it is in a block. */
+	let hidden = $state(false);
+	/** A new contract needs the node of this browser. A validator sends transactions by
+	 * itself, which would get the same number. */
+	const canHide = $derived(!!rpc.url && calls.every(({ to }) => to) && !app.status?.validator);
 
 	async function unlock(key: Key) {
 		failure = (await check?.()) ?? '';
 		if (failure) return;
+		if (hidden) {
+			try {
+				return await onsent(await payPrivately(key, calls, fee));
+			} catch (error) {
+				if (!(error instanceof RpcError)) throw error;
+				// The node has refused it, in its own words
+				failure = error.message;
+				return;
+			}
+		}
 		await onsent(await app.call('send', key, calls, fee));
 	}
 
@@ -47,8 +65,9 @@
 	}
 </script>
 
+{#if canHide}<HideSwitch bind:on={hidden} />{/if}
 {#if failure}<p class="error" role="alert">{failure}</p>{/if}
-{#if session}
+{#if session && !hidden}
 	<div class="stack" data-testid="session">
 		<button class="button" type="button" disabled={busy} onclick={() => sign(session!)}>
 			{busy ? t().send.working : submit}

@@ -165,6 +165,10 @@ A server that was off for more than 5 days, and gets no newer checkpoint, prints
 
 These messages exist since version 5 of the protocol. Nodes of older versions are never asked.
 
+## Private transactions
+
+Somebody can ask a server to show a transaction to validators only ([KIP-21](../kips/kip-21.md)). `Mempool` marks these, and hides them together with everything of the same sender that comes after them. The message `Private` exists since version 6. **It only goes to nodes that the sender has called itself**, because every node can say in its `Hello` that it wants votes.
+
 ## What is missing
 
 - **Light nodes** that only follow headers and certificates. Browsers check everything, which is safer, and cheap as long as there are few blocks. The Android app will need them ([PLAN.md](PLAN.md#how-light-nodes-stay-light)).

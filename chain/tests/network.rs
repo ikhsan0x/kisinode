@@ -7,8 +7,8 @@ use std::{
 };
 
 use kisi_chain::{
-    ChainView, Checkpoint, Device, Duty, Fault, Node, RecentStore, Storage, SubmitError, Writes,
-    mentions,
+    ChainView, Checkpoint, Device, Duty, Fault, MAX_PRIVATE_SECONDS, Node, PoolError, RecentStore,
+    Storage, SubmitError, Writes, mentions,
 };
 use kisi_core::{
     Action, Address, Amount, ChainSpec, Genesis, KISI_NAMES, KISI_SCHEDULER, KISI_VRF, MULTI_SEND,
@@ -704,6 +704,7 @@ fn name(message: &Message) -> &'static str {
         Message::Snapshot { .. } => "Snapshot",
         Message::GetSnapshotPart { .. } => "GetSnapshotPart",
         Message::SnapshotPart { .. } => "SnapshotPart",
+        Message::Private(_) => "Private",
     }
 }
 
@@ -3108,6 +3109,7 @@ fn damaged_messages_never_crash_a_node() {
         Message::GetWaiting,
         Message::HaveTransactions(vec![tx.body.id()]),
         Message::GetTransactions(vec![tx.body.id()]),
+        Message::Private(vec![(tx.clone(), START + 100)]),
         Message::Transactions(vec![tx]),
         Message::GetSnapshot(id),
         Message::Snapshot {
@@ -5108,4 +5110,245 @@ fn a_peer_with_proven_blocks_counts_as_ahead() {
     say_to(&mut network, 1, STRANGER, &proof);
     assert!(behind(&mut network));
     assert_eq!(network.members[1].engine.best_height(), 16);
+}
+
+/// Four validators, a server that takes transactions (4) and calls them, and a spy (5) that
+/// says it is a validator, and calls everybody.
+fn network_with_spy(seed: u8) -> Network {
+    let mut network = Network::of_validators(4, seed);
+    for _ in 0..2 {
+        network.join_as(load(&spec(4), usize::MAX, Disk::new()), None);
+    }
+    let unix = network.unix();
+    for member in [4, 5] {
+        let Member { node, engine, .. } = &mut network.members[member];
+        *engine = Engine::new([member as u8 + 1; 16], true, &ChainView::at(node, unix));
+    }
+    (0..4).for_each(|validator| network.connect(4, validator));
+    (0..5).for_each(|other| network.connect(5, other));
+    network.run(2_000);
+    network
+}
+
+impl Network {
+    fn submit_private(&mut self, member: usize, tx: Transaction) -> u64 {
+        let until = self.unix() + MAX_PRIVATE_SECONDS;
+        let node = &mut self.members[member].node;
+        node.submit_private(tx, until, true).unwrap();
+        until
+    }
+
+    fn holds_private(&self, member: usize, id: &Hash) -> bool {
+        self.members[member].node.private_until(id).is_some()
+    }
+}
+
+#[test]
+fn a_private_transaction_reaches_the_validators_and_nobody_else() {
+    let mut network = network_with_spy(61);
+    let (first, second) = (transfer(0, 0, 0), transfer(0, 1, 0));
+    // The public one behind it would tell that there is something before it
+    let (id, next) = (first.body.id(), second.body.id());
+    network.submit_private(4, first);
+    network.submit(4, second);
+    let mut was_held = false;
+    while network.members[5].node.tip().height < 1 {
+        network.run(100);
+        assert!(network.now < 60_000);
+        let spy = &network.members[5].node;
+        assert!(!network.holds_private(5, &id));
+        // Once a validator has the block, the next one is no secret anymore
+        if network.heights().iter().all(|height| *height == 0) {
+            assert_eq!((spy.waiting(), network.sent("HaveTransactions")), (0, 0));
+            for member in &network.members {
+                let node = &member.node;
+                let sender = account(0).address();
+                assert!(node.waiting_transaction(&id).is_none() && node.waiting_ids().is_empty());
+                assert_eq!(node.public_pending(sender).unwrap().next_nonce, 0);
+            }
+            was_held |= (0..4).all(|validator| network.holds_private(validator, &id));
+        }
+    }
+    assert!(was_held);
+    network.run(30_000);
+    network.assert_agreement();
+    for member in &network.members {
+        let sender = member.node.account(account(0).address()).unwrap();
+        assert_eq!((sender.nonce, member.node.waiting()), (2, 0));
+        assert!(member.node.private_until(&id).is_none());
+        assert!(member.node.waiting_transaction(&next).is_none());
+        assert!(member.disconnects.is_empty());
+    }
+}
+
+#[test]
+fn a_private_transaction_is_dropped_after_its_time() {
+    let mut network = network_with_spy(62);
+    // Nothing can be decided with two
+    network.crash(0);
+    network.crash(1);
+    let tx = transfer(0, 0, 0);
+    let id = tx.body.id();
+    let until = network.submit_private(4, tx.clone());
+    network.run(5_000);
+    assert!((2..5).all(|member| network.holds_private(member, &id)));
+    while network.unix() + 1 < until {
+        network.run(1_000);
+    }
+    assert!((2..5).all(|member| network.holds_private(member, &id)));
+    network.run(2_000);
+    assert!((2..6).all(|member| !network.holds_private(member, &id)));
+    assert_eq!(network.sent("HaveTransactions"), 0);
+    // The number is free again
+    network.submit(4, tx);
+    let spec = spec(4);
+    network.restart(0, &spec);
+    (1..5).for_each(|other| network.connect(0, other));
+    network.run_until_height(1, &[0, 2, 3, 4, 5]);
+}
+
+impl Network {
+    fn run_until_height(&mut self, height: u64, members: &[usize]) {
+        let start = self.now;
+        while !(members.iter()).all(|member| self.members[*member].node.tip().height >= height) {
+            assert!(self.now < start + 120_000, "{:?}", self.heights());
+            self.run(100);
+        }
+    }
+}
+
+/// A validator that starts again has forgotten it, and nobody else may tell it.
+#[test]
+fn a_validator_gets_a_private_transaction_again_after_a_restart() {
+    let mut network = network_with_spy(63);
+    network.crash(0);
+    network.crash(1);
+    let tx = transfer(0, 0, 0);
+    let id = tx.body.id();
+    network.submit_private(4, tx);
+    network.run(3_000);
+    let spec = spec(4);
+    for validator in [0, 1] {
+        network.restart(validator, &spec);
+    }
+    network.connect(0, 1);
+    for validator in [0, 1] {
+        (2..4).for_each(|other| network.connect(validator, other));
+        network.connect(4, validator);
+    }
+    network.run_until(1);
+    let included = network.members[0].node.store().block(1).unwrap().unwrap();
+    assert_eq!(included.transactions[0].body.id(), id);
+    assert_eq!(network.sent("HaveTransactions"), 0);
+
+    // Nor does it matter if it loses one without anybody noticing
+    let tx = transfer(0, 1, 0);
+    let id = tx.body.id();
+    network.crash(2);
+    network.crash(3);
+    network.submit_private(4, tx.clone());
+    network.run(3_000);
+    assert!(network.holds_private(0, &id));
+    let mut lost = load(&spec, usize::MAX, network.members[0].disk.clone());
+    std::mem::swap(&mut network.members[0].node, &mut lost);
+    let seed = sha3_256(&[b"again"]);
+    network.members[0]
+        .node
+        .vote_with(validator_key(0), seed)
+        .unwrap();
+    assert!(!network.holds_private(0, &id));
+    network.run(20_000);
+    assert!(network.holds_private(0, &id));
+}
+
+/// Whoever has the signed transaction may show it, for example because it takes too long.
+#[test]
+fn a_private_transaction_can_be_made_public() {
+    let mut network = network_with_spy(64);
+    network.crash(0);
+    network.crash(1);
+    let tx = transfer(0, 0, 0);
+    let id = tx.body.id();
+    network.submit_private(4, tx.clone());
+    network.run(3_000);
+    assert_eq!(network.members[5].node.waiting(), 0);
+    network.submit(4, tx.clone());
+    network.run(3_000);
+    for member in 2..6 {
+        let node = &mut network.members[member].node;
+        assert!(node.waiting_transaction(&id).is_some() && node.private_until(&id).is_none());
+        // And not the other way round
+        let again = node.submit_private(tx.clone(), u64::MAX, true);
+        let Err(SubmitError::Pool(PoolError::AlreadyKnown)) = again else {
+            panic!("{again:?}");
+        };
+    }
+}
+
+#[test]
+fn only_new_nodes_that_were_called_get_private_transactions() {
+    let mut node = new_node(usize::MAX);
+    let mut chain = ChainView::at(&mut node, START);
+    let hello = |version: u8, votes: bool, number: u8| {
+        let mut id = [number; 16];
+        id[12..].copy_from_slice(&[b'k', b'v', b'0', version]);
+        let hello = Hello {
+            version: 3,
+            genesis: spec(1).hash(),
+            rules: spec(1).fingerprint(0),
+            node: id,
+            votes,
+            tip: None,
+            first_block: 0,
+        };
+        Message::Hello(hello).encode()
+    };
+    for (outgoing, version, votes, expected) in [
+        (true, 6, true, 1),
+        // It would take the message for nonsense, and ban this node
+        (true, 5, true, 0),
+        (true, 6, false, 0),
+        // Anybody can call and say this
+        (false, 6, true, 0),
+    ] {
+        let mut engine = Engine::new([9; 16], true, &chain);
+        engine.connected(1, outgoing, &chain, 0).unwrap();
+        assert_eq!(engine.private_peers(), 0);
+        let hello = hello(version, votes, 1);
+        engine.received(1, &hello, &mut chain, 0).unwrap();
+        assert_eq!(
+            engine.private_peers(),
+            expected,
+            "{outgoing} {version} {votes}"
+        );
+    }
+}
+
+#[test]
+fn a_private_transaction_needs_a_price_and_a_limit_of_time() {
+    let mut network = network_with_spy(65);
+    let now = network.unix();
+    let tx = transfer(0, 0, 0);
+    let mut cheap = tx.body.clone();
+    cheap.max_fee_per_gas = Amount::from_units(1);
+    let cheap = account(0).sign(cheap, true, &[0; 32]);
+    let node = &mut network.members[4].node;
+    let refused = node.submit_private(cheap, now + 10, true);
+    let Err(SubmitError::Invalid(InvalidTransaction::FeeTooLow)) = refused else {
+        panic!("{refused:?}");
+    };
+    // Validators do not believe that one may wait for longer
+    for (until, expected) in [
+        (now + MAX_PRIVATE_SECONDS + 60, false),
+        (now, false),
+        (now + 60, true),
+    ] {
+        let mut chain = ChainView::at(&mut network.members[0].node, now);
+        kisi_net::Chain::submit_private(&mut chain, tx.clone(), until).unwrap();
+        assert_eq!(network.holds_private(0, &tx.body.id()), expected);
+    }
+    // And nobody else keeps one that was sent to them
+    let mut chain = ChainView::at(&mut network.members[5].node, now);
+    kisi_net::Chain::submit_private(&mut chain, tx.clone(), now + 60).unwrap();
+    assert!(!network.holds_private(5, &tx.body.id()));
 }

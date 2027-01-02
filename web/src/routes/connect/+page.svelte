@@ -24,6 +24,7 @@
 	import AddressText from '#lib/ui/AddressText.svelte';
 	import Fact from '#lib/ui/Fact.svelte';
 	import Group from '#lib/ui/Group.svelte';
+	import HideSwitch from '#lib/ui/HideSwitch.svelte';
 	import Icon from '#lib/ui/Icon.svelte';
 	import Note from '#lib/ui/Note.svelte';
 	import SessionFacts from '#lib/ui/SessionFacts.svelte';
@@ -44,6 +45,8 @@
 	/** Who has opened the session that is to be closed. */
 	let opened = $state<string>();
 	let prepared = $state.raw<Prepared>();
+	/** Whether only validators may see it before it is in a block. The website proposes. */
+	let hidden = $state(false);
 	/** Why the network would refuse it. */
 	let refusal = $state('');
 
@@ -109,7 +112,10 @@
 		} catch (error) {
 			return fail(error);
 		}
-		if (asked.kind === 'send') void explain(asked.calls);
+		if (asked.kind === 'send') {
+			hidden = asked.hidden;
+			void explain(asked.calls);
+		}
 		if (asked.kind === 'close') opened = await app.call('sessionName', asked.number);
 		const wish = wishOf(asked);
 		if (!wish) return;
@@ -150,7 +156,8 @@
 	async function unlock(key: Key): Promise<void> {
 		if (!asked) return;
 		try {
-			answer({ result: await carryOut(asked, origin, key, prepared) });
+			const wanted = asked.kind === 'send' ? { ...asked, hidden } : asked;
+			answer({ result: await carryOut(wanted, origin, key, prepared) });
 		} catch (error) {
 			if (error instanceof RequestError) return fail(error);
 			// A wrong password, or something that the user can read
@@ -276,6 +283,7 @@
 			{#if refusal}
 				<p class="error" role="alert">{text.refused} <span class="wrap">{refusal}</span></p>
 			{:else if (prepared || !wishOf(asked)) && (explained || asked.kind !== 'send')}
+				{#if asked.kind === 'send'}<HideSwitch bind:on={hidden} />{/if}
 				<Unlock submit={text.confirm} working={t().send.working} onunlock={unlock} />
 			{/if}
 		{/if}

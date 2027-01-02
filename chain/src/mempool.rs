@@ -25,6 +25,9 @@ const SCARCE_BYTES: usize = MAX_BYTES / 2;
 /// A replacement must pay at least this much more, in percent. Otherwise nodes
 /// would have to forward endless replacements that cost next to nothing.
 const MIN_FEE_BUMP: u64 = 10;
+/// Room within [`MAX_BYTES`] for private transactions (kips/kip-21.md). Nodes send them
+/// again and again until they are in a block.
+const MAX_PRIVATE_BYTES: usize = 1_000_000;
 
 /// Valid transactions that wait for a block.
 ///
@@ -40,6 +43,20 @@ pub struct Mempool {
     free_bytes: usize,
     /// Accepted since the last call of [`Mempool::take_new`].
     new: Vec<Hash>,
+    /// Which ones are private, by sender and nonce. Nobody may hear of these, nor of later
+    /// ones of the same sender: the gap would tell that there is something in between.
+    private: BTreeMap<(Address, u64), Private>,
+}
+
+/// A transaction that only validators may see before it is in a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Private {
+    pub id: Hash,
+    /// Unix time at which everybody drops it.
+    pub until: u64,
+    /// Whether it was given to this node, which then has to bring it to the validators.
+    /// Those who got it from another node keep it to themselves.
+    pub own: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -58,6 +75,10 @@ pub enum PoolError {
     Full,
     #[error("the transaction is longer than {MAX_TRANSACTION_LEN} bytes")]
     TooLong,
+    #[error("too many private transactions are waiting")]
+    TooManyPrivate,
+    #[error("a transaction that pays nothing cannot be private")]
+    FreeIsPublic,
 }
 
 /// What the pool knows about a sender on top of the ledger.
@@ -83,13 +104,78 @@ pub struct Known {
 }
 
 impl Mempool {
+    /// How many wait, private ones included.
     pub fn len(&self) -> usize {
         self.ids.len()
     }
 
+    /// Also finds private ones, so the answer is not for others.
     pub fn get(&self, id: &Hash) -> Option<&Transaction> {
         let (sender, nonce) = self.ids.get(id)?;
         self.senders.get(sender)?.get(nonce)
+    }
+
+    /// How many wait that others may hear of.
+    pub fn public_len(&self) -> usize {
+        let hidden = self.first_private().into_iter().map(|(sender, nonce)| {
+            let waiting = self.senders.get(&sender);
+            waiting.map_or(0, |waiting| waiting.range(nonce..).count())
+        });
+        self.ids.len() - hidden.sum::<usize>()
+    }
+
+    /// Like [`Mempool::get`], but only finds what others may hear of.
+    pub fn get_public(&self, id: &Hash) -> Option<&Transaction> {
+        self.get(id).filter(|_| !self.is_hidden(id))
+    }
+
+    /// Nonce of the first private transaction of this sender. What comes before it is
+    /// public.
+    pub fn first_private_of(&self, sender: Address) -> Option<u64> {
+        let mut of_sender = self.private.range((sender, 0)..=(sender, u64::MAX));
+        of_sender.next().map(|((_, nonce), _)| *nonce)
+    }
+
+    fn first_private(&self) -> BTreeMap<Address, u64> {
+        // In falling order, so that the lowest nonce stays
+        let private = self.private.keys().rev();
+        private.copied().collect()
+    }
+
+    fn is_hidden(&self, id: &Hash) -> bool {
+        self.ids.get(id).is_some_and(|(sender, nonce)| {
+            let first = self.first_private_of(*sender);
+            first.is_some_and(|first| first <= *nonce)
+        })
+    }
+
+    /// What is known about a private transaction that waits.
+    pub fn private(&self, id: &Hash) -> Option<Private> {
+        self.private.get(self.ids.get(id)?).copied()
+    }
+
+    /// Private ones that this node has to bring to the validators, in the order in which
+    /// they can accept them.
+    pub fn own_private(&self) -> impl Iterator<Item = Private> {
+        let private = self.private.values().copied();
+        private.filter(|private| private.own)
+    }
+
+    /// Drops private transactions whose time is over, and everything after them.
+    pub fn expire(&mut self, now: u64) {
+        let over = self.private.iter().filter(|(_, p)| p.until <= now);
+        let over: Vec<_> = over.map(|(position, _)| *position).collect();
+        for (sender, nonce) in over {
+            self.remove_from(sender, nonce);
+        }
+    }
+
+    fn private_bytes(&self) -> usize {
+        let waiting = self.private.keys().filter_map(|(sender, nonce)| {
+            let tx = self.senders.get(sender)?.get(nonce)?;
+            Some(tx.encode().len())
+        });
+        waiting.sum()
     }
 
     /// Whether the sender already waits for this to happen.
@@ -234,18 +320,28 @@ impl Mempool {
         Amount::from_units(fees.map(Amount::units).fold(0, u128::saturating_add))
     }
 
-    /// Sorted by sender and nonce, so that others can accept them one by one.
+    /// What others may hear of, sorted by sender and nonce, so that they can accept them
+    /// one by one.
     pub fn ids_in_order(&self) -> Vec<Hash> {
-        let mut ids: Vec<_> = self.ids.iter().collect();
+        let private = self.first_private();
+        let is_public = |(sender, nonce): &(Address, u64)| {
+            let first = private.get(sender);
+            first.is_none_or(|first| nonce < first)
+        };
+        let ids = self.ids.iter();
+        let mut ids: Vec<_> = ids.filter(|(_, at)| is_public(at)).collect();
         ids.sort_by_key(|(_, position)| **position);
         ids.into_iter().map(|(id, _)| *id).collect()
     }
 
-    /// Ids of the transactions that arrived since the last call and still wait.
+    /// Ids of the transactions that arrived since the last call and still wait. A public
+    /// one behind a private one is only told once that one is gone.
     pub fn take_new(&mut self) -> Vec<Hash> {
         let mut new = std::mem::take(&mut self.new);
-        new.retain(|id| self.ids.contains_key(id));
-        new
+        new.retain(|id| self.ids.contains_key(id) && self.private(id).is_none());
+        let (later, now) = new.into_iter().partition(|id| self.is_hidden(id));
+        self.new = later;
+        now
     }
 
     /// State of `sender` right before its transaction `nonce`, given the values
@@ -291,6 +387,15 @@ impl Mempool {
 
     /// Adds a transaction whose signature, nonce and balance were checked.
     pub fn insert(&mut self, tx: Transaction) -> Result<(), PoolError> {
+        self.add(tx, None)
+    }
+
+    /// The same for one that others must not hear of.
+    pub fn insert_private(&mut self, tx: Transaction, private: Private) -> Result<(), PoolError> {
+        self.add(tx, Some(private))
+    }
+
+    fn add(&mut self, tx: Transaction, private: Option<Private>) -> Result<(), PoolError> {
         let len = tx.encode().len();
         // The rules of a block allow more, but no node passes on or takes up such a one
         if len > MAX_TRANSACTION_LEN {
@@ -300,6 +405,12 @@ impl Mempool {
         let mut replaces = false;
         if let Some(old) = waiting.and_then(|waiting| waiting.get(&tx.body.nonce)) {
             if old.body == tx.body {
+                let position = (tx.body.sender, tx.body.nonce);
+                // Whoever has the signed transaction has decided to show it
+                if private.is_none() && self.private.remove(&position).is_some() {
+                    self.new.push(tx.body.id());
+                    return Ok(());
+                }
                 return Err(PoolError::AlreadyKnown);
             }
             if !pays_enough_more(old, &tx) {
@@ -311,6 +422,14 @@ impl Mempool {
             replaces = true;
         } else if waiting.is_some_and(|waiting| waiting.len() >= MAX_PER_SENDER) {
             return Err(PoolError::TooManyFromSender);
+        }
+        if private.is_some() {
+            if tx.body.action.is_free() {
+                return Err(PoolError::FreeIsPublic);
+            }
+            if self.private_bytes() + len > MAX_PRIVATE_BYTES {
+                return Err(PoolError::TooManyPrivate);
+            }
         }
         if tx.body.action.is_free() {
             self.check_free(&tx, len)?;
@@ -329,7 +448,13 @@ impl Mempool {
         }
         let id = tx.body.id();
         self.ids.insert(id, (tx.body.sender, tx.body.nonce));
-        self.new.push(id);
+        match private {
+            Some(private) => {
+                let position = (tx.body.sender, tx.body.nonce);
+                self.private.insert(position, private);
+            }
+            None => self.new.push(id),
+        }
         self.senders
             .entry(tx.body.sender)
             .or_default()
@@ -425,6 +550,7 @@ impl Mempool {
                 self.free_bytes -= len;
             }
             self.ids.remove(&tx.body.id());
+            self.private.remove(&(sender, tx.body.nonce));
         }
         if self.senders.get(&sender).is_some_and(BTreeMap::is_empty) {
             self.senders.remove(&sender);
@@ -828,5 +954,70 @@ mod tests {
         assert!(pool.bytes - pool.free_bytes <= MAX_BYTES - FREE_BYTES);
         pool.remove_from(tx(3, 0, 1, 1).body.sender, 0);
         assert_eq!(pool.free_bytes, 0);
+    }
+
+    fn hide(pool: &mut Mempool, tx: Transaction, until: u64) -> Result<(), PoolError> {
+        let (id, own) = (tx.body.id(), true);
+        pool.insert_private(tx, Private { id, until, own })
+    }
+
+    #[test]
+    fn nobody_hears_of_what_waits_behind_a_private_transaction() {
+        let (first, second, third) = (tx(0, 0, 100, 1), tx(0, 1, 100, 1), tx(0, 2, 100, 1));
+        let other = tx(1, 0, 100, 1);
+        let sender = first.body.sender;
+        let id = |tx: &Transaction| tx.body.id();
+        let mut pool = pool([first.clone()]);
+        hide(&mut pool, second.clone(), 10).unwrap();
+        pool.insert(third.clone()).unwrap();
+        pool.insert(other.clone()).unwrap();
+        let mut public = vec![id(&first), id(&other)];
+        assert_eq!(pool.take_new(), public);
+        public.sort_by_key(|id| pool.get(id).unwrap().body.sender);
+        assert_eq!(pool.ids_in_order(), public);
+        assert_eq!((pool.len(), pool.public_len()), (4, 2));
+        assert_eq!(pool.first_private_of(sender), Some(1));
+        for hidden in [&second, &third] {
+            assert!(pool.get_public(&id(hidden)).is_none() && pool.get(&id(hidden)).is_some());
+        }
+        // A validator builds its block from all of them
+        assert_eq!(pool.best(Amount::from_units(10)).len(), 4);
+        assert!(pool.take_new().is_empty());
+        // Others need the third one as soon as the second one is in a block
+        pool.advance(sender, 2);
+        assert_eq!(pool.take_new(), [id(&third)]);
+        assert_eq!((pool.len(), pool.public_len()), (2, 2));
+        assert!(pool.private.is_empty());
+    }
+
+    #[test]
+    fn private_transactions_end_and_have_limited_room() {
+        let mut pool = pool([]);
+        hide(&mut pool, tx(0, 0, 100, 1), 10).unwrap();
+        pool.insert(tx(0, 1, 100, 1)).unwrap();
+        hide(&mut pool, tx(1, 0, 100, 1), 20).unwrap();
+        pool.expire(9);
+        assert_eq!(pool.len(), 3);
+        pool.expire(10);
+        assert_eq!((pool.len(), pool.private.len()), (1, 1));
+        // Replaced by a public one, which everybody may know
+        pool.insert(tx(1, 0, 110, 2)).unwrap();
+        assert_eq!((pool.public_len(), pool.private.len()), (1, 0));
+        assert_eq!(pool.own_private().count(), 0);
+
+        let mut nonce = 0;
+        while hide(&mut pool, large(2, nonce, 1_000), 10).is_ok() {
+            nonce += 1;
+        }
+        let refused = hide(&mut pool, large(3, 0, 1_000), 10);
+        assert_eq!(refused, Err(PoolError::TooManyPrivate));
+        assert!(pool.private_bytes() <= MAX_PRIVATE_BYTES);
+        assert_eq!(pool.insert(large(3, 0, 1_000)), Ok(()));
+        // The whole room is there again
+        pool.expire(10);
+        assert_eq!(hide(&mut pool, large(2, 0, 1_000), 20), Ok(()));
+
+        let free = hide(&mut pool, check_in(4, 0), 20);
+        assert_eq!(free, Err(PoolError::FreeIsPublic));
     }
 }

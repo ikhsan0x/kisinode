@@ -4,6 +4,7 @@
 	import { findTransaction } from '#lib/explorer.svelte.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { here } from '#lib/view.ts';
+	import HiddenState from '#lib/ui/details/HiddenState.svelte';
 	import TransactionEvents from '#lib/ui/details/TransactionEvents.svelte';
 	import TransactionFacts from '#lib/ui/details/TransactionFacts.svelte';
 	import TransactionFailure from '#lib/ui/details/TransactionFailure.svelte';
@@ -71,7 +72,7 @@
 			<ExplorerLink path="/tx/{tx.id}" />
 		{/if}
 	{:else if tx === null}
-		<p class="muted">{t().transaction.notFound}</p>
+		<HiddenState {id} />
 		<ExplorerLink path="/tx/{encodeURIComponent(id)}" />
 	{:else if app.status?.syncing}
 		<p class="muted">{t().home.catchingUp}</p>

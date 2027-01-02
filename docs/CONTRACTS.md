@@ -76,7 +76,7 @@ await client.readContract({ address: '0x…', abi: erc20Abi, functionName: 'tota
 | Events | `eth_getLogs`, at most 10,000 blocks per request, filters, and `eth_subscribe` over WebSocket |
 | Trying out | `eth_simulateV1`, `eth_createAccessList`, `debug_traceTransaction`, `debug_traceCall`, `debug_traceBlockBy…` |
 | Others | `web3_sha3`, `txpool_status`, `eth_getTransactionBySenderAndNonce` |
-| Kisinode | `kisi_prepareTransaction` (nonce, gas and price), `kisi_sendTransaction` (a transaction in `borsh` as hex), `kisi_getRules` (gas limit, prices and upgrades), `kisi_getSessions`, `kisi_getRandomness`, `kisi_getAutomaticCalls`, and those for [stakes](STAKING.md#rpc) |
+| Kisinode | `kisi_prepareTransaction` (nonce, gas and price), `kisi_sendTransaction` (a transaction in `borsh` as hex, and `{"private": true}` if only validators may see it, see [KIP-21](../kips/kip-21.md)), `kisi_getPrivateTransaction`, `kisi_getRules` (gas limit, prices and upgrades), `kisi_getSessions`, `kisi_getRandomness`, `kisi_getAutomaticCalls`, and those for [stakes](STAKING.md#rpc) |
 
 - Limits and reasons are in [KIP-8](../kips/kip-8.md). Websites that also want to send use [the library](DAPPS.md).
 - The state is only there for the last 1,000 blocks.

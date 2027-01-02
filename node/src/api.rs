@@ -215,7 +215,7 @@ async fn account(
     })?;
     run(node, move |node| {
         let account = node.account(address)?;
-        let pending = node.pending(address)?;
+        let pending = node.public_pending(address)?;
         Ok(AccountInfo {
             address: address.to_string(),
             balance: account.balance.to_string(),

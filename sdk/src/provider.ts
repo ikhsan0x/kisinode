@@ -3,7 +3,7 @@ import { plainCalls, quantity } from './encode';
 import { RPC, WALLET, kisinode } from './network';
 import { askWallet } from './popup';
 import { client, type Ask } from './rpc';
-import { ProviderError, UNAUTHORIZED, UNSUPPORTED, type Call, type Hex } from './types';
+import { ProviderError, UNAUTHORIZED, UNSUPPORTED, type Call, type Hex, type Sending } from './types';
 
 export interface Options {
 	/** Another wallet than the public one, for tests. */
@@ -68,8 +68,9 @@ export class KisinodeProvider {
 		return account;
 	}
 
-	private send(from: string | undefined, calls: Call[]): Promise<Hex> {
-		return this.askWallet<Hex>('send', { from: this.from(from), calls: plainCalls(calls) });
+	private send(from: string | undefined, calls: Call[], sending: Sending): Promise<Hex> {
+		const wish = { from: this.from(from), calls: plainCalls(calls), private: sending.private === true };
+		return this.askWallet<Hex>('send', wish);
 	}
 
 	request = async ({ method, params = [] }: Request): Promise<any> => {
@@ -92,7 +93,11 @@ export class KisinodeProvider {
 					const message = 'a website cannot deploy contracts. Use the wallet, or a factory';
 					throw new ProviderError(UNSUPPORTED, message);
 				}
-				return this.send(first.from, [{ to: first.to, value: first.value, data: first.data ?? first.input }]);
+				return this.send(
+					first.from,
+					[{ to: first.to, value: first.value, data: first.data ?? first.input }],
+					first
+				);
 			}
 			case 'personal_sign':
 				return this.askWallet<Hex>('signMessage', { from: this.from(second), message: first });
@@ -105,7 +110,7 @@ export class KisinodeProvider {
 			case 'wallet_getCapabilities':
 				return { [CHAIN]: { atomic: { status: 'supported' } } };
 			case 'wallet_sendCalls':
-				return { id: await this.send(first.from, first.calls) };
+				return { id: await this.send(first.from, first.calls, first) };
 			case 'wallet_getCallsStatus': {
 				const receipt = await this.ask('eth_getTransactionReceipt', first);
 				const status = receipt ? (receipt.status === '0x1' ? 200 : 500) : 100;

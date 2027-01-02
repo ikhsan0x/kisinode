@@ -63,6 +63,16 @@ interface Stored {
 	/** Proofs that this device has issued. Only the links have their secrets, so they are
 	 * lost together with this. */
 	proofs: IssuedProof[];
+	/** Private transactions of the last days, the newest first. */
+	hidden: HiddenTransaction[];
+}
+
+/** See `hidden.ts`. */
+export interface HiddenTransaction {
+	id: string;
+	sender: string;
+	/** Unix time in seconds at which everybody drops it. */
+	until: number;
 }
 
 /** See `kit/proofs.ts`. */
@@ -113,7 +123,8 @@ const DEFAULTS: Stored = {
 	ownNames: [],
 	registrations: [],
 	shared: [],
-	proofs: []
+	proofs: [],
+	hidden: []
 };
 
 /** Until December 2026, every browser stored Indonesian even if nobody had chosen it. So
@@ -169,11 +180,11 @@ class Settings {
 
 	/** Forgets everything that belongs to the wallet. How the site looks stays. */
 	forgetWallet(): void {
-		const { contacts, contracts, sites, paidNames, ownNames, registrations, shared, proofs } = DEFAULTS;
+		const { contacts, contracts, sites, paidNames, ownNames, registrations, shared, proofs, hidden } = DEFAULTS;
 		const { wordsSeen, onMap } = DEFAULTS;
 		this.set(
 			structuredClone({
-				contacts, contracts, sites, paidNames, ownNames, registrations, shared, proofs, wordsSeen, onMap
+				contacts, contracts, sites, paidNames, ownNames, registrations, shared, proofs, hidden, wordsSeen, onMap
 			})
 		);
 	}

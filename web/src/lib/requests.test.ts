@@ -3,8 +3,8 @@ import { hashMessage } from 'viem';
 import { address, fakeNode, freshSettings, hexAddress } from '../../scripts/fake-node';
 import { app } from './app.svelte';
 import type { Key, Permissions, Prepared } from './node/types';
-import { carryOut, connect, highestFee, isConnected, isTrustworthy, prepare, read, wishOf, type Asked } from './requests';
-import { rpc } from './rpc';
+import { carryOut, connect, highestFee, isConnected, isTrustworthy, payPrivately, prepare, read, wishOf, type Asked } from './requests';
+import { RpcError, rpc } from './rpc';
 import { settings } from './settings.svelte';
 
 const SITE = 'https://game.example';
@@ -62,6 +62,7 @@ describe('a request', () => {
 		const calls = [{ to: hexAddress('2'), value: '0xde0b6b3a7640001' }, { to: hexAddress('3'), data: '0xabcd' }];
 		expect(await read(SITE, 'send', { from, calls })).toEqual({
 			kind: 'send',
+			hidden: false,
 			calls: [
 				{ to: address('2'), value: '1.000000000000000001', input: '0x' },
 				{ to: address('3'), value: '0', input: '0xabcd' }
@@ -130,9 +131,50 @@ describe('what was agreed to', () => {
 		const signWish = mock((..._: unknown[]) => '0xsigned');
 		fakeNode({ signWish });
 		const ask = spyOn(rpc, 'ask').mockResolvedValue('0xhash');
-		expect(await carryOut({ kind: 'send', calls }, SITE, key, prepared)).toBe('0xhash');
+		expect(await carryOut({ kind: 'send', calls, hidden: false }, SITE, key, prepared)).toBe('0xhash');
 		expect(signWish).toHaveBeenCalledWith(key, prepared, { calls });
 		expect(ask).toHaveBeenCalledWith('kisi_sendTransaction', '0xsigned');
+	});
+
+	test('stays private if the user wants that', async () => {
+		expect(await read(SITE, 'send', { from, calls: [], private: true })).toMatchObject({ hidden: true });
+		expect(await read(SITE, 'send', { from, calls: [], private: 'yes' })).toMatchObject({ hidden: false });
+		const calls = [{ to: address('2'), value: '1' }];
+		fakeNode({ signWish: () => '0xsigned' });
+		app.checkHidden = async () => {};
+		const ask = spyOn(rpc, 'ask').mockClear().mockResolvedValue('0xab' as never);
+		expect(await carryOut({ kind: 'send', calls, hidden: true }, SITE, key, prepared)).toBe('0xab');
+		expect(ask).toHaveBeenCalledWith('kisi_sendTransaction', '0xsigned', { private: true });
+		expect(ask).not.toHaveBeenCalledWith('kisi_sendTransaction', '0xsigned');
+		// This node does not know private transactions
+		ask.mockClear();
+		ask.mockRejectedValue(new RpcError(-32601, 'unknown method') as never);
+		expect(await codeOf(carryOut({ kind: 'send', calls, hidden: true }, SITE, key, prepared))).toBe(4200);
+		expect(ask.mock.calls.map(([method]) => method)).not.toContain('kisi_sendTransaction');
+	});
+
+	test('does not take the number of a private transaction that waits', async () => {
+		const signWish = mock(() => '0xsigned');
+		fakeNode({ signWish });
+		app.checkHidden = () => Promise.reject(new Error('private_waiting'));
+		const calls = [{ to: address('2'), value: '1' }];
+		expect(await codeOf(carryOut({ kind: 'send', calls, hidden: false }, SITE, key, prepared))).toBe(-32000);
+		await expect(payPrivately(key, calls, '1')).rejects.toThrow('private_waiting');
+		expect(signWish).not.toHaveBeenCalled();
+		app.checkHidden = async () => {};
+	});
+
+	test('costs no more in private than the user has seen', async () => {
+		const signWish = mock(() => '0xsigned');
+		fakeNode({ signWish, encodeWish: () => '0x00' });
+		const answer = { chainId: '0x1562', nonce: '0x7', gas: '0x5208', maxFeePerGas: '0x2386f26fc10000', maxPriorityFeePerGas: '0x0' };
+		spyOn(rpc, 'ask').mockResolvedValue(answer as never);
+		const calls = [{ to: address('2'), value: '1' }];
+		await expect(payPrivately(key, calls, '60')).rejects.toThrow('fee_risen');
+		expect(signWish).not.toHaveBeenCalled();
+		// 21,000 gas at a base fee of half of it
+		await payPrivately(key, calls, '105').catch(() => {});
+		expect(signWish).toHaveBeenCalled();
 	});
 
 	test('opens no session under another number than the website knows', async () => {

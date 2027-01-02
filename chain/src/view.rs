@@ -12,7 +12,7 @@ use kisi_core::{
 };
 use kisi_net::{Chain, ImportError, Message, NewProposal, Piece, Relevance, TransactionVerdict};
 
-use crate::{Node, Storage, SubmitError};
+use crate::{MAX_PRIVATE_SECONDS, Node, Storage, SubmitError};
 
 /// A node at one moment in time, as the network engine sees it.
 pub struct ChainView<'a, S> {
@@ -141,6 +141,7 @@ impl<S: Storage> Chain for ChainView<'_, S> {
 
     fn tick(&mut self, behind: bool, connected: bool) -> Result<()> {
         self.node.notice_false_chain(self.now, connected);
+        self.node.mempool().expire(self.now);
         let genesis = self.node.genesis();
         let Some(slot) = genesis.slot_at(self.now) else {
             return Ok(());
@@ -225,42 +226,72 @@ impl<S: Storage> Chain for ChainView<'_, S> {
     }
 
     fn submit(&mut self, tx: Transaction) -> Result<TransactionVerdict> {
-        use InvalidTransaction as Invalid;
         // Which key has to sign is then decided by transactions that wait, and the
         // peer may hold other ones than this node
         let rests_on_pool = tx.body.action.sponsor().is_some()
             || self.node.has_new_key(tx.body.sender)
             || tx.body.nonce > self.node.account(tx.body.sender)?.nonce;
-        match self.node.submit(tx) {
-            Ok(_) => Ok(TransactionVerdict::Accepted),
-            Err(SubmitError::Invalid(Invalid::NonceTooHigh { .. })) => {
-                Ok(TransactionVerdict::TooEarly)
-            }
-            Err(SubmitError::Invalid(Invalid::Stake(StakeError::InvalidProof))) => {
-                Ok(TransactionVerdict::Invalid)
-            }
-            // Happens to honest nodes that are a block ahead or behind. One that already
-            // knows a new account thinks that sending money there needs less gas
-            Err(SubmitError::Invalid(
-                Invalid::NonceTooLow { .. }
-                | Invalid::InsufficientBalance
-                | Invalid::GasLimitTooLow { .. }
-                | Invalid::SponsorCannotPay
-                | Invalid::Session(_)
-                | Invalid::Malformed(TransactionError::NotSupported),
-            ))
-            | Err(SubmitError::Invalid(Invalid::Stake(_)))
-            | Err(SubmitError::Pool(_)) => Ok(TransactionVerdict::NotNeeded),
-            Err(SubmitError::Invalid(Invalid::Malformed(
-                TransactionError::Signature(_)
-                | TransactionError::MissingPublicKey
-                | TransactionError::RedundantPublicKey
-                | TransactionError::NoSession,
-            ))) if rests_on_pool => Ok(TransactionVerdict::NotNeeded),
-            Err(SubmitError::Invalid(_) | SubmitError::TooLargeForBlock) => {
-                Ok(TransactionVerdict::Invalid)
-            }
-            Err(SubmitError::Storage(error)) => Err(error),
+        let result = self.node.submit(tx);
+        verdict(result, rests_on_pool)
+    }
+
+    fn hidden(&self, id: &Hash) -> Option<&Transaction> {
+        self.node.mempool.get(id)
+    }
+
+    fn own_private(&self) -> Vec<(Hash, u64)> {
+        let own = self.node.mempool.own_private();
+        own.map(|private| (private.id, private.until)).collect()
+    }
+
+    fn submit_private(&mut self, tx: Transaction, until: u64) -> Result<TransactionVerdict> {
+        // Only those who build blocks need it. The clocks of two nodes differ a little
+        let in_time = until > self.now && until <= self.now + MAX_PRIVATE_SECONDS + 30;
+        let is_known = self.node.mempool.get(&tx.body.id()).is_some();
+        if !self.node.is_validator() || !in_time || is_known {
+            return Ok(TransactionVerdict::NotNeeded);
         }
+        match self.node.submit_private(tx, until, false) {
+            // The base fee may have risen since it was sent
+            Err(SubmitError::Invalid(InvalidTransaction::FeeTooLow)) => {
+                Ok(TransactionVerdict::NotNeeded)
+            }
+            result => verdict(result, true),
+        }
+    }
+}
+
+/// What the answer of the pool says about the peer that has sent the transaction.
+/// `rests_on_pool` tells whether an honest one may think that the signature is right.
+fn verdict(result: Result<Hash, SubmitError>, rests_on_pool: bool) -> Result<TransactionVerdict> {
+    use InvalidTransaction as Invalid;
+    match result {
+        Ok(_) => Ok(TransactionVerdict::Accepted),
+        Err(SubmitError::Invalid(Invalid::NonceTooHigh { .. })) => Ok(TransactionVerdict::TooEarly),
+        Err(SubmitError::Invalid(Invalid::Stake(StakeError::InvalidProof))) => {
+            Ok(TransactionVerdict::Invalid)
+        }
+        // Happens to honest nodes that are a block ahead or behind. One that already
+        // knows a new account thinks that sending money there needs less gas
+        Err(SubmitError::Invalid(
+            Invalid::NonceTooLow { .. }
+            | Invalid::InsufficientBalance
+            | Invalid::GasLimitTooLow { .. }
+            | Invalid::SponsorCannotPay
+            | Invalid::Session(_)
+            | Invalid::Malformed(TransactionError::NotSupported),
+        ))
+        | Err(SubmitError::Invalid(Invalid::Stake(_)))
+        | Err(SubmitError::Pool(_)) => Ok(TransactionVerdict::NotNeeded),
+        Err(SubmitError::Invalid(Invalid::Malformed(
+            TransactionError::Signature(_)
+            | TransactionError::MissingPublicKey
+            | TransactionError::RedundantPublicKey
+            | TransactionError::NoSession,
+        ))) if rests_on_pool => Ok(TransactionVerdict::NotNeeded),
+        Err(SubmitError::Invalid(_) | SubmitError::TooLargeForBlock) => {
+            Ok(TransactionVerdict::Invalid)
+        }
+        Err(SubmitError::Storage(error)) => Err(error),
     }
 }

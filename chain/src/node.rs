@@ -21,13 +21,16 @@ use kisi_net::Message;
 use crate::{
     Fault, Storage,
     claim::{self, Claim},
-    mempool::{Known, Mempool, Pending, PoolError},
+    mempool::{Known, Mempool, Pending, PoolError, Private},
     round::{Round, Signer},
     snapshot::Trust,
 };
 
 /// For so many blocks, a signature with the old key of an account is nobody's fault.
 const NEW_KEY_BLOCKS: u64 = 100;
+/// How long a private transaction can wait for a block before everybody drops it. Nobody
+/// else knows it, so nobody else could bring it back.
+pub const MAX_PRIVATE_SECONDS: u64 = 300;
 
 /// The chain of one node together with the transactions waiting for a block.
 pub struct Node<S> {
@@ -168,8 +171,9 @@ impl<S: Storage> Node<S> {
         &self.tip
     }
 
+    /// How many transactions wait, apart from private ones.
     pub fn waiting(&self) -> usize {
-        self.mempool.len()
+        self.mempool.public_len()
     }
 
     pub(crate) fn mempool(&mut self) -> &mut Mempool {
@@ -181,9 +185,15 @@ impl<S: Storage> Node<S> {
         self.mempool.ids_in_order()
     }
 
-    /// A transaction that waits for a block.
+    /// A transaction that waits for a block. Does not find private ones, nor those that
+    /// wait behind one.
     pub fn waiting_transaction(&self, id: &Hash) -> Option<&Transaction> {
-        self.mempool.get(id)
+        self.mempool.get_public(id)
+    }
+
+    /// Until when a private transaction waits for a block, if it still does.
+    pub fn private_until(&self, id: &Hash) -> Option<u64> {
+        self.mempool.private(id).map(|private| private.until)
     }
 
     /// Lowest base fee that the next block can have.
@@ -255,9 +265,15 @@ impl<S: Storage> Node<S> {
         has_due_calls(&self.spec, &self.tip, &self.store, slot)
     }
 
-    /// What a wallet needs for its next transaction, waiting ones included.
+    /// What a wallet needs for its next transaction, waiting ones included. Also counts
+    /// private ones, so the answer is only for whoever has the key.
     pub fn pending(&self, address: Address) -> Result<Pending> {
         self.pending_before(address, None)
+    }
+
+    /// The same for everybody who asks. Says nothing about private transactions.
+    pub fn public_pending(&self, address: Address) -> Result<Pending> {
+        self.pending_before(address, self.mempool.first_private_of(address))
     }
 
     fn pending_before(&self, address: Address, nonce: Option<u64>) -> Result<Pending> {
@@ -273,6 +289,33 @@ impl<S: Storage> Node<S> {
 
     /// Checks a transaction and queues it for the next block.
     pub fn submit(&mut self, tx: Transaction) -> Result<Hash, SubmitError> {
+        self.check_waiting(&tx)?;
+        let id = tx.body.id();
+        self.mempool.insert(tx)?;
+        Ok(id)
+    }
+
+    /// The same for a transaction that only validators may see (kips/kip-21.md). `own`
+    /// tells whether this node has to bring it to them.
+    pub fn submit_private(
+        &mut self,
+        tx: Transaction,
+        until: u64,
+        own: bool,
+    ) -> Result<Hash, SubmitError> {
+        // It would only wait, and nobody can make room for it by paying more
+        if tx.body.max_fee_per_gas < self.base_fee() && !tx.body.action.is_free() {
+            return Err(InvalidTransaction::FeeTooLow.into());
+        }
+        self.check_waiting(&tx)?;
+        let id = tx.body.id();
+        self.mempool
+            .insert_private(tx, Private { id, until, own })?;
+        Ok(id)
+    }
+
+    /// Everything about a new transaction apart from whether there is room for it.
+    fn check_waiting(&self, tx: &Transaction) -> Result<(), SubmitError> {
         // First, before any work is spent on it
         if tx.encode().len() > MAX_TRANSACTION_LEN {
             return Err(PoolError::TooLong.into());
@@ -330,11 +373,11 @@ impl<S: Storage> Node<S> {
             return Err(InvalidTransaction::InsufficientBalance.into());
         }
         let sponsor_key = match body.action.sponsor() {
-            Some(sponsor) => Some(self.sponsor_key(sponsor, &tx)?),
+            Some(sponsor) => Some(self.sponsor_key(sponsor, tx)?),
             None => None,
         };
         let time = self.genesis().slot_time(slot);
-        let session = pending.sessions.charge(&tx, time);
+        let session = pending.sessions.charge(tx, time);
         let session = session.map_err(InvalidTransaction::from)?;
         if let Action::Session(action) = &body.action {
             let result = pending.sessions.apply(body.nonce, time, action);
@@ -351,10 +394,7 @@ impl<S: Storage> Node<S> {
             let sender = (body.sender, key);
             check_stake(&self.spec, &self.tip, &self.store, slot, sender, action)?;
         }
-
-        let id = body.id();
-        self.mempool.insert(tx)?;
-        Ok(id)
+        Ok(())
     }
 
     /// The key of the account that pays for `tx`, if it can.
@@ -534,5 +574,47 @@ mod tests {
             refused,
             Err(SubmitError::Pool(PoolError::TooLong))
         ));
+    }
+
+    /// It would only take the room of others until its time is over.
+    #[test]
+    fn a_private_transaction_pays_at_least_the_price_of_now() {
+        let account = Account::new(&SeedPhrase::from_entropy(&[0; 32]), 0, 0);
+        let genesis = Genesis {
+            chain_id: 1,
+            start_time: 0,
+            rules: Rules::default(),
+            community_pool: Address::from_bytes([0xcc; 20]),
+            validators: vec![account.public_key()],
+            balances: vec![(account.address(), Amount::ONE_KISI)],
+            nonces: vec![],
+        };
+        let spec = ChainSpec::new(genesis, vec![]).unwrap();
+        let store = RecentStore::load(account.address(), 10, Vec::new()).unwrap();
+        let mut node = Node::with_store(spec, store).unwrap();
+        let price = node.base_fee();
+        node.tip.base_fee = price.checked_mul(4).unwrap();
+        assert!(node.base_fee() > price);
+        let tx = |max_fee_per_gas| {
+            let body = TransactionBody {
+                chain_id: 1,
+                nonce: 0,
+                sender: account.address(),
+                gas_limit: 2_000_000,
+                max_fee_per_gas,
+                max_tip_per_gas: Amount::ZERO,
+                action: Action::Call {
+                    to: account.address(),
+                    value: Amount::ZERO,
+                    input: Vec::new(),
+                },
+            };
+            account.sign(body, true, &[0; 32])
+        };
+        let refused = node.submit_private(tx(price), 10, true);
+        let Err(SubmitError::Invalid(InvalidTransaction::FeeTooLow)) = refused else {
+            panic!("{refused:?}");
+        };
+        node.submit_private(tx(node.base_fee()), 10, true).unwrap();
     }
 }

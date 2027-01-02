@@ -20,6 +20,8 @@ Alamat ini hanya untuk KISI di jaringan uji. Koin lain yang dikirim ke sana akan
 
 Kiriman biasanya tercatat dalam 2 sampai 10 detik. **Kiriman tidak bisa dibatalkan** oleh siapa pun. Biaya jaringan ditampilkan sebelum Anda mengirim.
 
+**Kirim privat:** selama menunggu, kiriman bisa dilihat semua orang. Nyalakan pilihan ini sebelum **Kirim sekarang**, maka hanya server kami dan validator yang melihatnya sebelum masuk blok. Setelah itu kiriman terbuka seperti yang lain. Kalau dalam 5 menit tidak masuk blok, kiriman dibuang dan tidak ada yang dibayar. Selama menunggu, Anda tidak bisa mengirim yang lain.
+
 Kalau node Anda masih menyusul, tunggu sampai selesai. Kalau belum terhubung ke node lain, kiriman menunggu sampai terhubung. Tab boleh ditutup: kiriman dilanjutkan saat Kisinode dibuka lagi.
 
 ## Melihat riwayat
