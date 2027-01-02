@@ -150,8 +150,8 @@ repair_tunnel() {
 
 # Only tells. A slow server can still follow the chain
 speed_test() {
-	say "Testing how fast this server is (up to 20 seconds)..."
-	if result=$(timeout 20 "$TMP/kisinode" speed --time 1 --only change_slot,clear_slot,blake2,hash_short --dir "$TMP" 2>/dev/null); then
+	say "Testing how fast this server is (up to a minute)..."
+	if result=$(timeout 60 "$TMP/kisinode" speed --time 1 --only change_slot,clear_slot,blake2,hash_short --dir "$TMP" 2>/dev/null); then
 		verdict=$(printf '%s\n' "$result" | tail -n 1)
 		case $verdict in
 		*'too slow'*) warn "$verdict" ;;
