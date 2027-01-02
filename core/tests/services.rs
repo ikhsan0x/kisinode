@@ -2057,10 +2057,8 @@ fn createx_deploys_to_the_address_that_it_predicts() {
 }
 
 /// A small generator of numbers that look random.
-#[cfg(not(target_arch = "wasm32"))]
 struct Dice(u64);
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Dice {
     fn roll(&mut self, sides: u64) -> u64 {
         self.0 ^= self.0 << 13;

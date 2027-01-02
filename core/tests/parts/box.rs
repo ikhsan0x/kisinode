@@ -2,6 +2,8 @@
 //! its money is counted after every block, and people try to cheat.
 
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 const PRICES: [&str; 3] = ["1", "5", "25"];
 const CALLBACK_GAS: u64 = 1_000_000;
