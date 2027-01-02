@@ -2754,7 +2754,7 @@ fn strangers_are_turned_away() {
         DisconnectReason::OtherNetwork
     );
     // Connected to itself
-    let itself = *b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01kv0\x05";
+    let itself = *b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01kv0\x06";
     assert_eq!(reason(&|h| h.node = itself), DisconnectReason::Duplicate);
 
     assert!(misbehaved(&Attack::new().send(&Message::GetWaiting)));
@@ -4848,7 +4848,7 @@ fn a_connection_that_a_node_has_opened_is_not_closed_by_a_call() {
         let link = *network.members[own].links.keys().next().unwrap();
         // Somebody who says that it is the other node
         let mut hello = Attack::new().hello();
-        hello.node = *b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01kv0\x05";
+        hello.node = *b"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01kv0\x06";
         hello.node[..12].fill(other as u8 + 1);
         hello.votes = true;
         add_peer(&mut network, own, STRANGER, false, hello);
@@ -5274,8 +5274,8 @@ fn a_private_transaction_can_be_made_public() {
     assert_eq!(network.members[5].node.waiting(), 0);
     network.submit(4, tx.clone());
     network.run(3_000);
-    for member in 2..6 {
-        let node = &mut network.members[member].node;
+    for member in &mut network.members[2..6] {
+        let node = &mut member.node;
         assert!(node.waiting_transaction(&id).is_some() && node.private_until(&id).is_none());
         // And not the other way round
         let again = node.submit_private(tx.clone(), u64::MAX, true);
