@@ -1,7 +1,7 @@
 // Runs a whole network on this computer: four validators, the signaling room, and
 // real browsers with a wallet each. Needs `playwright` and a finished build.
-// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [storage|contracts|stakes|validator|sessions|connect|desktop|names|landing]
-// The last word runs only that part.
+// Usage: bun tests/browsers.js <kisinode binary> [directory for screenshots] [part, or 2/3 for the second of three shares]
+// The parts are in PARTS.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { serve } from '../scripts/serve.ts';
+import { choose } from './parts.js';
 import { bech32m } from '@scure/base';
 
 const kisinode = resolve(process.argv[2]);
@@ -2215,6 +2216,115 @@ const errors = [];
 /** How often somebody saw the countdown. */
 let countdowns = 0;
 
+/** People with wallets who pay each other, in the browser and through WebRTC. In the end all
+ * validators are stopped, so the other parts have their own. */
+async function checkWallets(browser, site, { genesis, rich, validators }) {
+	const [{ api, url }] = validators;
+	const pay = (to, amount) => cli('wallet', 'send', 'v0.kisi', to, amount, '--node', api);
+	const withServer = { genesis, upgrades: [], nodes: [url], iceServers: [] };
+	// Has to learn everything from other browsers
+	const alone = { ...withServer, nodes: [] };
+	const ani = await Person.open(browser, site, 'Ani', withServer);
+	await ani.button('Create with 24 words').waitFor();
+	await ani.picture('welcome');
+	await ani.createWallet();
+	await ani.balance('0');
+	await ani.picture('home-empty');
+	log('Ani has a wallet');
+	pay(ani.address, '100');
+	await ani.balance('100');
+	log('Ani received 100 from the command line wallet');
+
+	const budi = await Person.open(browser, site, 'Budi', alone);
+	await budi.createWallet();
+	await budi.page.getByText('1 connected').waitFor();
+	log('Budi is connected to Ani through WebRTC only');
+	validators.pop().stop();
+	await ani.send(budi.address, '25.5');
+	log('Ani sent 25.5 to Budi, with one validator down');
+	await budi.balance('25.5');
+	await budi.picture('home');
+	log('Budi received it');
+
+	// The first transaction of an account carries its public key, so it costs 0.0013
+	// instead of 0.0008. Budi can only reach the validator through Ani
+	await budi.send(ani.address, '0.5');
+	await budi.home();
+	await budi.balance('24.9987');
+	log('Budi sent 0.5 back, relayed by Ani');
+
+	await ani.checkDetails();
+	log('blocks and transactions show all their details');
+	await checkPasskeys(browser, site, withServer, pay);
+	log('passkeys create, open, restore and lock wallets');
+
+	// The server is gone, and so is Budi. What Ani has is on her disk
+	await budi.page.context().close();
+	validators.forEach((validator) => validator.stop());
+	await ani.home();
+	await ani.balance('74.9987');
+	await ani.page.getByRole('link', { name: 'Explore' }).click();
+	await ani.page.getByRole('link', { name: '3', exact: true }).waitFor();
+	await ani.picture('explore');
+	await ani.checkExplorer(rich);
+	log('Ani still has everything after reloading without a server');
+
+	// A new device with the same words, and Ani as the only source
+	const phone = await Person.open(browser, site, 'Ani on another device', alone);
+	await phone.restoreWallet(ani.words);
+	assert.equal(phone.address, ani.address);
+	await phone.balance('74.9987');
+	log('24 words restored the wallet on another device');
+
+	// Nobody is on the map until they agree
+	const { page } = phone;
+	await page.getByRole('link', { name: 'Map' }).click();
+	await page.getByText('No node is on the map yet.').waitFor();
+	await phone.button('Show my node').click();
+	await page.getByText('Your node is on the map.').waitFor();
+	await page.getByText('1 node on the map').waitFor();
+	await page.getByRole('button', { name: 'Bandung, 1 node' }).waitFor();
+	await phone.picture('map');
+	log('the map shows one node after its owner agreed');
+
+	// Settings that people rely on in an emergency
+	await phone.checkSecurity();
+	log('words, password and contacts work');
+	await phone.checkOldData();
+	log('data and links of older versions work');
+	await phone.checkEveryPage();
+	log('every page fits, in both themes and languages');
+
+	// A second tab must not touch the same data
+	const second = await page.context().newPage();
+	await second.route('**/network.json', (route) => route.fulfill({ json: alone }));
+	await second.goto(`${site}/app`);
+	await second.getByRole('button', { name: 'Use this tab' }).click();
+	await second.getByTestId('balance').getByText('74.9987').waitFor();
+	await page.getByText('Kisinode is open in another tab').waitFor();
+	const stored = await second.evaluate(storedChain);
+	assert.ok(stored.records > 0 && stored.old === 0 && stored.matched, JSON.stringify(stored));
+}
+
+/** Every part with its usual seconds in CI, and what it has shown in the end. */
+const PARTS = {
+	wallets: { seconds: 46, done: 'a second tab takes over properly' },
+	contracts: { seconds: 23, done: 'people create tokens and use contracts' },
+	stakes: { seconds: 38, done: 'people delegate stake, earn rewards, and get their money back' },
+	validator: { seconds: 58, done: 'a browser is a validator, and leaves without a trace' },
+	sessions: { seconds: 11, done: 'sessions pay without a password, and only within their limits' },
+	connect: { seconds: 46, done: 'websites only get what the wallet allows' },
+	desktop: { seconds: 45, done: 'the website for computers works like the one for phones' },
+	names: { seconds: 106, done: 'names and scheduled payments work' },
+	hidden: { seconds: 12, done: 'private payments stay private' },
+	landing: { seconds: 24, done: 'the landing page explains itself in both languages' },
+	snapshot: { seconds: 20, done: 'devices that lack too much start with a snapshot' },
+	storage: { seconds: 15, done: 'the chain survives crashes and moves over from older versions' },
+	upgrade: { seconds: 4, done: 'a page that missed an upgrade asks to be loaded again' }
+};
+const seconds = Object.fromEntries(Object.entries(PARTS).map(([name, part]) => [name, part.seconds]));
+const parts = choose(seconds, process.argv[4]);
+
 async function main() {
 	const created = cli('wallet', 'create', 'v0.kisi');
 	const rich = /kisi\w{33}/.exec(created)[0];
@@ -2236,139 +2346,34 @@ async function main() {
 	stopSite = await serve(web);
 	log('four validators and signaling are running');
 
-	const [{ api, url }] = validators;
-	const pay = (to, amount) => cli('wallet', 'send', 'v0.kisi', to, amount, '--node', api);
 	const site = `http://localhost:${web}`;
-	const withServer = { genesis, upgrades: [], nodes: [url], iceServers: [] };
 	await checkRoom(site);
 	log('the room keeps out strangers and nonsense');
-	// Has to learn everything from other browsers
-	const alone = { ...withServer, nodes: [] };
+	// The other parts have validators of their own
+	if (!parts.includes('wallets')) validators.forEach((validator) => validator.stop());
 	// Browsers hide local addresses behind names that need multicast to resolve
 	const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 	try {
-		if (process.argv[4] === 'storage') return await checkStorage(site);
-		if (process.argv[4] === 'contracts') return await checkContracts(browser, site);
-		if (process.argv[4] === 'stakes') return await checkStakes(browser, site);
-		if (process.argv[4] === 'validator') return await checkValidator(browser, site);
-		if (process.argv[4] === 'sessions') return await checkSessions(browser, site);
-		if (process.argv[4] === 'connect') return await checkConnect(browser, site);
-		if (process.argv[4] === 'desktop') return await checkDesktop(browser, site);
-		if (process.argv[4] === 'names') return await checkNames(browser, site);
-		if (process.argv[4] === 'hidden') return await checkHidden(browser, site);
-		if (process.argv[4] === 'landing') return await checkLanding(browser, site);
-		if (process.argv[4] === 'snapshot') return await checkSnapshot(browser);
-		const ani = await Person.open(browser, site, 'Ani', withServer);
-		await ani.button('Create with 24 words').waitFor();
-		await ani.picture('welcome');
-		await ani.createWallet();
-		await ani.balance('0');
-		await ani.picture('home-empty');
-		log('Ani has a wallet');
-		pay(ani.address, '100');
-		await ani.balance('100');
-		log('Ani received 100 from the command line wallet');
-
-		const budi = await Person.open(browser, site, 'Budi', alone);
-		await budi.createWallet();
-		await budi.page.getByText('1 connected').waitFor();
-		log('Budi is connected to Ani through WebRTC only');
-		validators.pop().stop();
-		await ani.send(budi.address, '25.5');
-		log('Ani sent 25.5 to Budi, with one validator down');
-		await budi.balance('25.5');
-		await budi.picture('home');
-		log('Budi received it');
-
-		// The first transaction of an account carries its public key, so it costs 0.0013
-		// instead of 0.0008. Budi can only reach the validator through Ani
-		await budi.send(ani.address, '0.5');
-		await budi.home();
-		await budi.balance('24.9987');
-		log('Budi sent 0.5 back, relayed by Ani');
-
-		await ani.checkDetails();
-		log('blocks and transactions show all their details');
-		await checkPasskeys(browser, site, withServer, pay);
-		log('passkeys create, open, restore and lock wallets');
-
-		// The server is gone, and so is Budi. What Ani has is on her disk
-		await budi.page.context().close();
-		validators.forEach((validator) => validator.stop());
-		await ani.home();
-		await ani.balance('74.9987');
-		await ani.page.getByRole('link', { name: 'Explore' }).click();
-		await ani.page.getByRole('link', { name: '3', exact: true }).waitFor();
-		await ani.picture('explore');
-		await ani.checkExplorer(rich);
-		log('Ani still has everything after reloading without a server');
-
-		// A new device with the same words, and Ani as the only source
-		const phone = await Person.open(browser, site, 'Ani on another device', alone);
-		await phone.restoreWallet(ani.words);
-		assert.equal(phone.address, ani.address);
-		await phone.balance('74.9987');
-		log('24 words restored the wallet on another device');
-
-		// Nobody is on the map until they agree
-		const { page } = phone;
-		await page.getByRole('link', { name: 'Map' }).click();
-		await page.getByText('No node is on the map yet.').waitFor();
-		await phone.button('Show my node').click();
-		await page.getByText('Your node is on the map.').waitFor();
-		await page.getByText('1 node on the map').waitFor();
-		await page.getByRole('button', { name: 'Bandung, 1 node' }).waitFor();
-		await phone.picture('map');
-		log('the map shows one node after its owner agreed');
-
-		// Settings that people rely on in an emergency
-		await phone.checkSecurity();
-		log('words, password and contacts work');
-		await phone.checkOldData();
-		log('data and links of older versions work');
-		await phone.checkEveryPage();
-		log('every page fits, in both themes and languages');
-
-		// A second tab must not touch the same data
-		const second = await page.context().newPage();
-		await second.route('**/network.json', (route) => route.fulfill({ json: alone }));
-		await second.goto(`${site}/app`);
-		await second.getByRole('button', { name: 'Use this tab' }).click();
-		await second.getByTestId('balance').getByText('74.9987').waitFor();
-		await page.getByText('Kisinode is open in another tab').waitFor();
-		const stored = await second.evaluate(storedChain);
-		assert.ok(stored.records > 0 && stored.old === 0 && stored.matched, JSON.stringify(stored));
-		log('a second tab takes over properly');
-
-		await checkContracts(browser, site);
-		log('people create tokens and use contracts');
-
-		await checkStakes(browser, site);
-		log('people delegate stake, earn rewards, and get their money back');
-
-		await checkValidator(browser, site);
-		log('a browser is a validator, and leaves without a trace');
-
-		await checkSessions(browser, site);
-		log('sessions pay without a password, and only within their limits');
-		await checkConnect(browser, site);
-		await checkDesktop(browser, site);
-		await checkNames(browser, site);
-		await checkHidden(browser, site);
-
-		await checkLanding(browser, site);
-		log('the landing page explains itself in both languages');
-
-		await checkSnapshot(browser);
-		log('devices that lack too much start with a snapshot');
-
-		await checkStorage(site);
-		log('the chain survives crashes and moves over from older versions');
-
-		await checkUpgrade(browser, site, genesis);
-		log('a page that missed an upgrade asks to be loaded again');
-
-		assert.ok(countdowns > 0, 'nobody saw a countdown');
+		const checks = {
+			wallets: () => checkWallets(browser, site, { genesis, rich, validators }),
+			contracts: () => checkContracts(browser, site),
+			stakes: () => checkStakes(browser, site),
+			validator: () => checkValidator(browser, site),
+			sessions: () => checkSessions(browser, site),
+			connect: () => checkConnect(browser, site),
+			desktop: () => checkDesktop(browser, site),
+			names: () => checkNames(browser, site),
+			hidden: () => checkHidden(browser, site),
+			landing: () => checkLanding(browser, site),
+			snapshot: () => checkSnapshot(browser),
+			storage: () => checkStorage(site),
+			upgrade: () => checkUpgrade(browser, site, genesis)
+		};
+		for (const part of parts) {
+			await checks[part]();
+			log(PARTS[part].done);
+		}
+		if (parts.includes('wallets')) assert.ok(countdowns > 0, 'nobody saw a countdown');
 		assert.deepEqual(errors, []);
 	} finally {
 		await browser.close();

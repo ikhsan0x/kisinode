@@ -2,7 +2,14 @@ name: CI
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  # Everything once a week, also without changes: the machines of GitHub, browsers and known
+  # security problems change by themselves. It also keeps the caches of `main` fresh, which
+  # are the only ones that new branches can use
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,13 +22,54 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
+  # Which jobs the changes since the last good commit need, see .github/scripts/changes.py.
+  # A commit that was good on another branch needs none
+  changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      rust: ${{ steps.decide.outputs.rust }}
+      web: ${{ steps.decide.outputs.web }}
+      install: ${{ steps.decide.outputs.install }}
+      spikes: ${{ steps.decide.outputs.spikes }}
+      browsers: ${{ steps.decide.outputs.browsers }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - run: python3 .github/scripts/changes.py --test
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # Only pushes to this repository count. Others can change what CI does
+            good=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&status=success&per_page=100" \
+              --jq '.workflow_runs[].head_sha') || good=
+            for commit in $good; do
+              if git merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then base=$commit; break; fi
+            done
+          fi
+          echo "Compared with: ${base:-nothing, so everything runs}"
+          python3 .github/scripts/changes.py $base | tee -a "$GITHUB_OUTPUT"
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       # Installs the version and targets from rust-toolchain.toml
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
@@ -38,11 +86,16 @@ jobs:
       - run: cargo audit
 
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           # Must match the version pinned in Cargo.toml
@@ -75,11 +128,16 @@ jobs:
         working-directory: dashboard
 
   browser-check:
+    needs: changes
+    if: needs.changes.outputs.spikes == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: wasm-bindgen@0.2.130
@@ -100,12 +158,18 @@ jobs:
           LOSS: 0.02
           DELAY_MS: 50
 
-  browsers:
+  # What the browsers need, built once for all of them
+  build:
+    needs: changes
+    if: needs.changes.outputs.browsers != '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: wasm-bindgen@0.2.130
@@ -117,20 +181,49 @@ jobs:
         working-directory: sdk
       - run: bun install --frozen-lockfile && bun run wasm && bun run build
         working-directory: web
-      - run: bun install --no-save playwright@1.63.0 && bun --bun x playwright install --with-deps chromium
+      # An archive, because an artifact forgets that a file is a program
+      - run: tar -czf built.tgz target/release/kisinode web/build sdk/build sdk/dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: built
+          path: built.tgz
+          retention-days: 1
+          compression-level: 0
+
+  # Four validators, the signaling room, and real browsers
+  browsers:
+    needs: [changes, build]
+    name: browsers (${{ matrix.part.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.changes.outputs.browsers) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: web/package.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: built
+      - run: tar -xzf built.tgz
+      - run: bun install --frozen-lockfile
+        working-directory: sdk
+      # Without --with-deps: the machines have a Chrome, and with it all that Chromium needs.
+      # Asking apt for it again took up to three minutes
+      - run: bun install --frozen-lockfile && bun install --no-save playwright@1.63.0 && bun --bun x playwright install chromium
         working-directory: web
-      - name: viem and ethers with a real node
-        run: bun install --frozen-lockfile && bun run check && bun test.ts ../target/release/kisinode
-        working-directory: contracts
-      - name: Browsers, four validators and the signaling room
-        run: bun web/tests/browsers.js target/release/kisinode
-      - name: Pages for tokens, shared wallets and proofs
-        run: bun web/tests/kit.js target/release/kisinode
-      - name: The dashboard of a validator
-        run: NODE_PATH=web/node_modules bun dashboard/browser.js target/release/kisinode
+      - run: ${{ matrix.part.run }}
+        env:
+          NODE_PATH: web/node_modules
 
   # Ready to download, for people without Rust
   programs:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    timeout-minutes: 60
     strategy:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
@@ -139,6 +232,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo build --locked --release -p kisinode
       - run: cargo test --locked --release -p kisinode
       # Not what somebody proposes, because people download these
@@ -153,6 +248,9 @@ jobs:
 
   # web/static/install.sh on real servers with systemd, also the oldest ones it takes
   install:
+    needs: changes
+    if: needs.changes.outputs.install == 'true'
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -162,6 +260,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo build --locked --release -p kisinode
       - if: matrix.os == 'ubuntu-24.04'
         run: shellcheck --severity=warning web/static/install.sh deploy/test-install.sh
@@ -169,6 +269,9 @@ jobs:
       - run: sudo env KISINODE_TEST=1 sh deploy/test-install.sh target/release/kisinode
 
   android-bench:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    timeout-minutes: 40
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -182,6 +285,7 @@ jobs:
       - run: rustup toolchain install && rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.event_name != 'pull_request' }}
           key: ${{ matrix.target }}
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
