@@ -23,9 +23,9 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | [17](kip-17.md) | Shared wallets | Interface | Last Call |
 | [18](kip-18.md) | Proofs | Interface | Last Call |
 | [19](kip-19.md) | Stake in the Ethereum view, and limits of the public RPC | Interface | Draft |
-| [20](kip-20.md) | Stricter rules for stake, random numbers and names | Chain | Last Call |
+| [20](kip-20.md) | Stricter rules for stake, random numbers and names | Chain | Final |
 
-KIP-20 is planned for slot 122550 (January 2, 2027, 09:35 UTC). Its last call is shorter than usual, because all validators of the test network still belong to one person, and it closes what the audit has found.
+KIP-20 started at slot 122550 (January 2, 2027, 09:35 UTC). Its last call was shorter than usual, because all validators of the test network still belonged to one person, and it closes what the audit had found. The first block with these rules is block 860.
 
 KIP-10 to KIP-14 started together at slot 67200 (December 29, 2026, 13:20 UTC), with one entry in `upgrades` of `web/static/network.json`. The first block with these rules is block 498.
 

@@ -482,7 +482,7 @@ R8 does not shrink native libraries in Rust. `Cargo.toml` sets their size, and `
 - Contracts exist since slot 2498 (December 25, 2026, 01:30 UTC), with the first upgrade of this network.
 - Staking exists since slot 4800 (December 25, 2026, 05:20 UTC), with the second one.
 - The third one started at slot 35400 (December 27, 2026, 08:20 UTC, first block 286): batches, sessions, random numbers and new prices, see [KIP-2](../kips/kip-2.md) to [KIP-6](../kips/kip-6.md).
-- The fifth one is planned for slot 122550 (January 2, 2027, 09:35 UTC): the stricter rules of [KIP-20](../kips/kip-20.md).
+- The fifth one started at slot 122550 (January 2, 2027, 09:35 UTC, first block 860): the stricter rules of [KIP-20](../kips/kip-20.md).
 - The fourth one started at slot 67200 (December 29, 2026, 13:20 UTC, first block 498): the contracts of [KIP-10](../kips/kip-10.md) to [KIP-14](../kips/kip-14.md).
 - **Only the Durable Object has the key of the faucet.** Its address is part of the rules of the network, so deleting the object would mean changing the address with an upgrade.
 - **Decide on the final domain before the wallet is released to the public.** Browsers tie data to the address of a website, so moving means that every user has to restore the wallet from its words. Passkeys are tied even more: the old ones cannot be used at all on a new domain, so only the 24 words help.

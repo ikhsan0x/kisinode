@@ -167,9 +167,9 @@ They exist on the public network since block 498 (December 29, 2026), and on oth
 
 ### Stricter rules
 
-[KIP-20](../kips/kip-20.md) is planned for slot 122550 (January 2, 2027, 09:35 UTC), and for other networks with an upgrade `"revised": true`. It puts new code at the addresses of `KisiVrf` and `KisiNames`. All names, requests and balances stay.
+[KIP-20](../kips/kip-20.md) is active since slot 122550 (January 2, 2027, 09:35 UTC, first block 860), and on other networks with an upgrade `"revised": true`. It has put new code at the addresses of `KisiVrf` and `KisiNames`. All names, requests and balances stay.
 
-- **Names:** the two steps of a registration have to be 60 seconds apart. Today, one block is enough, so whoever builds blocks could hold a registration back and take the name.
+- **Names:** the two steps of a registration have to be 60 seconds apart. Before, one block was enough, so whoever built blocks could hold a registration back and take the name.
 - **Random numbers on request:** what is decided is always delivered, and at most 64 requests of one contract can wait.
 - **`0x4b04`:** tells which of the last 256 random numbers are new, for 2,100 gas.
 
