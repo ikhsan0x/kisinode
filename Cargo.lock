@@ -2528,7 +2528,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "borsh",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-chain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "borsh",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-consensus"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "borsh",
  "kisi-core",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "borsh",
@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-sdk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "borsh",
  "kisi-core",
@@ -2605,7 +2605,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-spike-state-evm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "hex-literal",
@@ -2618,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-spike-webrtc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "kisi-wasm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "borsh",
@@ -2648,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "kisinode"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alloy-dyn-abi",
  "alloy-json-abi",
