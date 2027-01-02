@@ -137,9 +137,9 @@ fn four_validators_go_on_without_one() {
         std::fs::copy(dir.join("v0/genesis.json"), copy).unwrap();
     }
     // Everyone connects to those that were started before
-    let start = |name: &str, listen: &str, peers: &[String]| {
+    let start = |name: &str, peers: &[String]| {
         let wallet = format!("{name}.kisi");
-        let mut args = vec![name, "--wallet", &wallet, "--p2p", listen];
+        let mut args = vec![name, "--wallet", &wallet, "--p2p", "127.0.0.1:0"];
         for peer in peers {
             args.extend(["--peer", peer]);
         }
@@ -147,7 +147,7 @@ fn four_validators_go_on_without_one() {
     };
     let (mut running, mut addresses) = (Vec::new(), Vec::new());
     for name in names {
-        let node = start(name, "127.0.0.1:0", &addresses);
+        let node = start(name, &addresses);
         addresses.push(node.p2p.clone());
         running.push(node);
     }
@@ -168,8 +168,8 @@ fn four_validators_go_on_without_one() {
     (2..=4).for_each(|height| {
         assert!(send(&running[1]).contains(&format!("in block {height}")));
     });
-    let address = addresses[3].trim_start_matches("ws://");
-    running.push(start("v3", address, &addresses[..3]));
+    // At a new port, because another test may have taken the old one by now
+    running.push(start("v3", &addresses[..3]));
     let last = |n: usize| running[n].status().block;
     wait_until("the last one catches up", || last(3) == last(0));
 

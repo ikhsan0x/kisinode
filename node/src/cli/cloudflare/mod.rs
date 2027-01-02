@@ -556,7 +556,8 @@ impl<'a> Setup<'a> {
         self.system.say(&format!(
             "\nDone. Open https://{name}\n\
              Cloudflare first sends a code to your email address. Then the dashboard asks for its own\n\
-             login code (a new one: curl -fsSL https://kisinode.kevincode.space/install.sh | sudo sh -s -- code).\n\
+             login code. To get a new one, run this here on the server, not on your computer:\n\
+             \x20 curl -fsSL https://kisinode.kevincode.space/install.sh | sudo sh -s -- code\n\
              A new DNS name can take a minute.\n\n\
              Now delete the API token, it is not needed anymore: {TOKENS_PAGE}"
         ));
