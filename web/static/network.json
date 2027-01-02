@@ -60,7 +60,8 @@
 				"community_percent": 30
 			}
 		},
-		{ "slot": 67200, "services": true }
+		{ "slot": 67200, "services": true },
+		{ "slot": 122550, "revised": true }
 	],
 	"nodes": [
 		"wss://node.kevincode.space",

@@ -2,7 +2,7 @@
 kip: 20
 title: Stricter rules for stake, random numbers and names
 kind: Chain
-status: Review
+status: Last Call
 created: 2027-01-01
 requires: 4, 10, 11, 14
 ---
