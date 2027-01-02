@@ -165,12 +165,16 @@ async function test(browser) {
 	await page.getByLabel('Login code').fill(code);
 	await button('Set up fingerprint').click();
 	await page.getByText(/^Linux since/).waitFor();
+	// The cookie alone is not even a login, and with the secret of the page a proof is missing
 	const forged = await page.evaluate(async () => {
-		const headers = { 'content-type': 'application/json' };
-		const body = JSON.stringify({ action: { kind: 'stop' } });
-		return (await fetch('/api/action', { method: 'POST', headers, body })).status;
+		const act = async (more) => {
+			const headers = { 'content-type': 'application/json', ...more };
+			const body = JSON.stringify({ action: { kind: 'stop' } });
+			return (await fetch('/api/action', { method: 'POST', headers, body })).status;
+		};
+		return [await act({}), await act({ 'x-kisi-page': localStorage.getItem('x-kisi-page') })];
 	});
-	assert.equal(forged, 403);
+	assert.deepEqual(forged, [401, 403]);
 	await button('Log out').last().click();
 	await button('Log in with fingerprint').click();
 	await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();

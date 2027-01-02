@@ -492,7 +492,7 @@ async function checkContracts(browser, site) {
 	// A payment in the new token, with the address of Gita in the other format
 	await fani.home();
 	const tokens = 'main a[href*="/app/token?a="]';
-	assert.match(await page.locator(tokens).innerText(), /Kopi Susu\s+1,000 KOPI/);
+	assert.match(await page.locator(tokens).innerText(), /Kopi Susu\s+kisi\w{4}…\w{4}\s+1,000 KOPI/);
 	await page.locator(tokens).click();
 	await gita.page.getByRole('link', { name: 'Receive' }).click();
 	await gita.page.getByRole('button', { name: /^Copy: 0x/ }).click();
