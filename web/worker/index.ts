@@ -5,8 +5,9 @@ import type { Env } from './room';
 
 export { Room } from './room';
 
-/** How long an answer for the map is good enough. Each one looks at all connections. */
-const MAP_MS = 5_000;
+/** How long an answer for the map is good enough. Each one looks at all connections. Far less
+ * than `CHANGE_MS` of the page, which wants to see its own node when it asks again. */
+const MAP_MS = 1_000;
 let map: { network: string; places: Place[]; until: number } | undefined;
 
 /** Serves only what static files cannot do. See `run_worker_first`. */
