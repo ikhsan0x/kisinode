@@ -7,9 +7,9 @@
 # which was cut off does nothing.
 
 # Filled in for every release, see .github/workflows/release.yml
-VERSION=0.1.2
-SHA256_X86_64=9c8bedf98dfa54bce02092b4e424ae1ec7fed443ffe7abfcf8f558e26a1aa3b6
-SHA256_AARCH64=523973136af7ecc1050bbeb3b72c092a5ba8343d3bd43bc0edea75dcbe8fc2a9
+VERSION=0.1.3
+SHA256_X86_64=b657df3d7dc4737bc4fb007e21e6b86f825a1e48d433bff621df48283fb2f202
+SHA256_AARCH64=dfc89819e3b9db6722b5a991892d56845dd0f7f014616388e4a87398c96d568a
 REPO=ikhsan0x/kisinode
 
 INSTALLER=https://kisinode.kevincode.space/install.sh

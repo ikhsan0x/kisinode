@@ -24,7 +24,7 @@ Every change of the rules that nodes, wallets or contracts rely on starts here a
 | [18](kip-18.md) | Proofs | Interface | Last Call |
 | [19](kip-19.md) | Stake in the Ethereum view, and limits of the public RPC | Interface | Draft |
 | [20](kip-20.md) | Stricter rules for stake, random numbers and names | Chain | Final |
-| [21](kip-21.md) | Private transactions | Interface | Review |
+| [21](kip-21.md) | Private transactions | Interface | Final |
 
 KIP-20 started at slot 122550 (January 2, 2027, 09:35 UTC). Its last call was shorter than usual, because all validators of the test network still belonged to one person, and it closes what the audit had found. The first block with these rules is block 860.
 

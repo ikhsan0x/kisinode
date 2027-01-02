@@ -2,7 +2,7 @@
 kip: 21
 title: Private transactions
 kind: Interface
-status: Review
+status: Final
 created: 2027-01-02
 requires: 7, 8
 ---
